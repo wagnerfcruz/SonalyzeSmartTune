@@ -54,7 +54,7 @@ export function VirtualDspPanel({
     
     setIsCalculating(true);
     try {
-      const response = await fetch('http://localhost:5050/api/VirtualDsp/align', {
+      const response = await fetch('http://127.0.0.1:5050/api/VirtualDsp/align', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

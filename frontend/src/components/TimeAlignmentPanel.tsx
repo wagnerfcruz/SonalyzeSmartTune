@@ -17,7 +17,7 @@ export function TimeAlignmentPanel({ history, onApplyDelay, simulations }: any) 
     if (!mainTrace) return;
 
     try {
-      const res = await fetch('http://localhost:5050/api/timealignment/analyze', {
+      const res = await fetch('http://127.0.0.1:5050/api/timealignment/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

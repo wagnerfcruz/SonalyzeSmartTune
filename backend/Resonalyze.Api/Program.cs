@@ -211,7 +211,7 @@ app.MapPost("/api/measure", async ( MeasureRequest req, CancellationToken ct) =>
     }
 });
 
-app.Run("http://localhost:5050");
+app.Run("http://127.0.0.1:5050");
 
 
 public class MeasureRequest
