@@ -1,0 +1,24 @@
+@@ -69,19 +69,21 @@
+ 
+         var measurement = new MeasurementAdapter(result.ImpulseResponse, result.PeakIndex, sampleRate);
+ 
++        double peakMs = (result.PeakIndex * 1000.0) / sampleRate;
++
+         // Impulse Points
+         var irPoints = new List<double[]>();
+         int plotSamples = Math.Min(result.ImpulseResponse.Length, 4000);
+         int step = Math.Max(1, result.ImpulseResponse.Length / plotSamples);
+         for (int i = 0; i < result.ImpulseResponse.Length; i += step)
+         {
+-            if (double.IsFinite(result.ImpulseResponse[i])) irPoints.Add(new double[] { Math.Round((i * 1000.0) / sampleRate, 3), result.ImpulseResponse[i] * 100 });
++            if (double.IsFinite(result.ImpulseResponse[i])) irPoints.Add(new double[] { Math.Round(((i * 1000.0) / sampleRate) - peakMs, 3), result.ImpulseResponse[i] * 100 });
+         }
+ 
+         // Frequency Response Points
+         var freqOptions = new FrequencyResponseOptions { SmoothingInverseOctaves = 6 };
+         var primarySpectrum = DataHelper.GetPrimarySpectrum(measurement, freqOptions, null);
+         var magPoints = primarySpectrum.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) }).ToList();
+ 
+         // Phase Points
+-        var phaseSettings = new PhaseAnalysisSettings(PhaseWindowMode.Fixed, 6, PhaseDetrendMode.Off, 0, 0, 5, 200, 5, true, 6);
++        var phaseSettings = new PhaseAnalysisSettings(PhaseWindowMode.Fixed, 6, PhaseDetrendMode.Auto, 0, 0, 5, 200, 5, true, 6);

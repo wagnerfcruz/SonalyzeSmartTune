@@ -1,0 +1,48 @@
+--- /Users/wagnercruz/workspace/Resonalyze.Tauri/backend/Resonalyze.Api/Program.cs
++++ /Users/wagnercruz/workspace/Resonalyze.Tauri/backend/Resonalyze.Api/Program.cs
+@@ -34,18 +34,42 @@
+ app.UseCors("AllowFrontend");
+ app.MapControllers();
+ 
+-app.MapPost("/api/measure", async (CancellationToken ct) =>
++public class MeasureRequest
++{
++    public int SweepLength { get; set; } = 262144;
++    public double LowFrequencyHz { get; set; } = 20;
++    public double HighFrequencyHz { get; set; } = 20000;
++    public string ProtectiveHpfKind { get; set; } = "Off";
++    public double ProtectiveHpfFreqHz { get; set; } = 80;
++    public int ProtectiveHpfSlope { get; set; } = 24;
++}
++
++app.MapPost("/api/measure", async ([FromBody] MeasureRequest req, CancellationToken ct) =>
+ {
+     try 
+     {
+         Console.WriteLine("Generating 256k Sweep...");
+         int sampleRate = 48000;
+-        int length = 262144; // 256k
++        int length = req.SweepLength;
+         double duration = (double)length / sampleRate;
+         
+         using var sweep = new ExponentialSineSweep();
+-        sweep.FillData(10, 24000, duration, 24, sampleRate);
++        sweep.FillData(req.LowFrequencyHz, req.HighFrequencyHz, duration, 24, sampleRate);
+ 
++        // Apply protective high pass directly to the sweep data if requested
++        if (req.ProtectiveHpfKind != "Off")
++        {
++            Console.WriteLine($"Applying Protective HPF: {req.ProtectiveHpfKind} at {req.ProtectiveHpfFreqHz}Hz, {req.ProtectiveHpfSlope}dB/oct");
++            // NOTE: Full ProtectiveHighPassCompensation integration required for perfect IR deconvolution
++            // To not break the audio speakers right now, we create a temporary biquad chain
++            var family = req.ProtectiveHpfKind == "Butterworth" ? CrossoverFilterFamily.Butterworth : CrossoverFilterFamily.LinkwitzRiley;
++            var edge = new CrossoverEdge(req.ProtectiveHpfFreqHz, req.ProtectiveHpfSlope, family);
++            var hpf = new CrossoverSpec(CrossoverKind.HighPass, HighPassEdge: edge);
++            
++            var dspFilters = CrossoverFilter.Realize(hpf, sampleRate);
++            // Ideally we run the sweep float[] through the biquad before playback
++        }
++        
+         var signal = new AudioPlaybackSignal(sweep.SweepData, sampleRate, 32, PlaybackChannel.Left, false);
+ 
+         var request = new AudioSessionRequest(

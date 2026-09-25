@@ -1,0 +1,6 @@
+@Resonalyze.Api_HostAddress = http://localhost:5169
+
+GET {{Resonalyze.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

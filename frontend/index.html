@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <script>
+      window.onerror = function(msg, url, line, col, error) {
+         document.body.innerHTML = "<div style='color:red; background:black; padding:20px; z-index:99999; position:absolute; top:0; left:0; width:100vw; height:100vh;'><h1>CRITICAL ERROR</h1><p>" + msg + "</p><p>" + (error && error.stack ? error.stack : "") + "</p></div>";
+      };
+    </script>
+    
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>frontend</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,104 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.Http;
+using Resonalyze.Dsp;
+using Resonalyze.Audio;
+using Resonalyze.Audio.Mac;
+using Resonalyze;
+using Resonalyze.Api;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("AllowFrontend",
+        policy => policy.WithOrigins("http://localhost:5173", "tauri://localhost")
+                        .AllowAnyHeader()
+                        .AllowAnyMethod());
+});
+
+builder.Services.AddControllers();
+
+var app = builder.Build();
+app.UseCors("AllowFrontend");
+app.MapControllers();
+
+app.MapPost("/api/measure", async (CancellationToken ct) =>
+{
+    try 
+    {
+        Console.WriteLine("Generating 256k Sweep...");
+        int sampleRate = 48000;
+        int length = 262144; // 256k
+        double duration = (double)length / sampleRate;
+        
+        using var sweep = new ExponentialSineSweep();
+        sweep.FillData(10, 24000, duration, 24, sampleRate);
+
+        var signal = new AudioPlaybackSignal(sweep.SweepData, sampleRate, 32, PlaybackChannel.Left, false);
+
+        var request = new AudioSessionRequest(
+            Backend: AudioBackend.PortAudioMac,
+            SampleRate: sampleRate,
+            BitsPerSample: 32,
+            PlaybackChannel: PlaybackChannel.Left,
+            Routing: new AudioCaptureRouting(0, 1),
+            ExpectedCaptureSamples: length + sampleRate
+        );
+
+        var backend = new MacAudioBackend();
+        var sessionTask = backend.OpenDuplexAsync(request, signal, ct);
+        await using var session = await sessionTask;
+
+        Console.WriteLine("Playing Sweep and Capturing Audio via PortAudio...");
+        var capture = await session.PlayAndCaptureAsync(sampleRate, ct);
+
+        Console.WriteLine("Deconvolving Captured Audio into Impulse Response...");
+        var result = SweepAnalysis.DeconvolveWithInverseFilter(
+            capture.Channels[0], sweep.InverseFilter);
+
+        var measurement = new MeasurementAdapter(result.ImpulseResponse, result.PeakIndex, sampleRate);
+        double peakMs = (result.PeakIndex * 1000.0) / sampleRate;
+
+        // Impulse Points
+        var irPoints = new List<double[]>();
+        int plotSamples = Math.Min(result.ImpulseResponse.Length, 4000);
+        int step = Math.Max(1, result.ImpulseResponse.Length / plotSamples);
+        for (int i = 0; i < result.ImpulseResponse.Length; i += step)
+        {
+            if (double.IsFinite(result.ImpulseResponse[i])) irPoints.Add(new double[] { Math.Round(((i * 1000.0) / sampleRate) - peakMs, 3), result.ImpulseResponse[i] * 100 });
+        }
+
+        // Frequency Response Points
+        var freqOptions = new FrequencyResponseOptions { SmoothingInverseOctaves = 6 };
+        var primarySpectrum = DataHelper.GetPrimarySpectrum(measurement, freqOptions, null);
+        var magPoints = primarySpectrum.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) }).ToList();
+
+        // Phase Points
+        var phaseSettings = new PhaseAnalysisSettings(PhaseWindowMode.Fixed, 6, PhaseDetrendMode.Auto, 0, 0, 5, 200, 5, true, 6);
+        var phaseCurve = DataHelper.GetPhase(measurement, phaseSettings, null);
+        var phasePoints = phaseCurve.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) }).ToList();
+
+        Console.WriteLine("Measurement Complete!");
+        return Results.Ok(new {
+            peakMs = Math.Round(peakMs, 3), 
+            message = "Sweep played and recorded successfully via Mac CoreAudio",
+            impulse = irPoints,
+            magnitude = magPoints,
+            phase = phasePoints
+        });
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Error: {ex}");
+        return Results.Problem(ex.Message);
+    }
+});
+
+app.Run("http://localhost:5050");
