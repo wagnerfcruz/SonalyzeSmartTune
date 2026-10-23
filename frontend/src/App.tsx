@@ -222,6 +222,8 @@ function MeasurementOptions({
   setSweepLength,
   sweepCount,
   setSweepCount,
+  sweepLevelDbfs,
+  setSweepLevelDbfs,
   lowFreq,
   setLowFreq,
   highFreq,
@@ -235,7 +237,7 @@ function MeasurementOptions({
 }: any) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px' }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: '8px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1.1fr', gap: '8px' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
           <label style={{ fontWeight: 'bold', color: '#ccc' }}>Comprimento do Sweep</label>
           <select className="dark-select" value={sweepLength} onChange={(e) => setSweepLength(e.target.value)}>
@@ -243,6 +245,18 @@ function MeasurementOptions({
             <option value="262144">256k (5.4s @ 48kHz)</option>
             <option value="524288">512k (10.9s @ 48kHz)</option>
             <option value="1048576">1M (21.8s @ 48kHz)</option>
+          </select>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <label style={{ fontWeight: 'bold', color: '#ccc' }} title="Volume digital (dBFS) enviado para a placa de som tanto no botão 'Testar Nível' quanto no 'MEDIR CANAL'. O padrão do REW é -12 dBFS.">
+            Volume Sweep (dBFS)
+          </label>
+          <select className="dark-select" value={sweepLevelDbfs} onChange={(e) => setSweepLevelDbfs(Number(e.target.value))}>
+            <option value={-24}>-24 dBFS (Baixo / Tweeter)</option>
+            <option value={-18}>-18 dBFS (Moderado)</option>
+            <option value={-12}>-12 dBFS (Padrão REW)</option>
+            <option value={-6}>-6 dBFS (Alto)</option>
+            <option value={-3}>-3 dBFS (Máximo)</option>
           </select>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -325,6 +339,7 @@ function App() {
 
   const [sweepLength, setSweepLength] = useState('262144');
   const [sweepCount, setSweepCount] = useState<number>(1);
+  const [sweepLevelDbfs, setSweepLevelDbfs] = useState<number>(-12);
   const [lowFreq, setLowFreq] = useState(20);
   const [highFreq, setHighFreq] = useState(20000);
   const [hpfType, setHpfType] = useState('Off');
@@ -364,16 +379,24 @@ function App() {
   };
 
   const checkAudioLevel = async () => {
+    const activePreset = CAR_SPEAKER_SEQUENCE[sequenceStepIdx] || CAR_SPEAKER_SEQUENCE[0];
     setLevelMeter((prev) => ({
       ...prev,
       isChecking: true,
-      message: 'Emitindo pulso de teste seguro (-12 dBFS) e lendo picos Mic/Loopback...'
+      message: `Emitindo pulso de teste (${sweepLevelDbfs} dBFS) e lendo picos Mic/Loopback...`
     }));
     try {
       const response = await fetch('http://127.0.0.1:5050/api/measure/check-level', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          SuggestedRole: activePreset.role || undefined,
+          SweepLevelDbfs: sweepLevelDbfs,
+          LowFrequencyHz: lowFreq,
+          HighFrequencyHz: highFreq,
+          ProtectiveHpfKind: hpfType,
+          ProtectiveHpfFreqHz: hpfFreq,
+          ProtectiveHpfSlope: Number(hpfSlope),
           InputDeviceId: inDevice,
           OutputDeviceId: outDevice,
           MicChannel: micChan,
@@ -462,6 +485,7 @@ function App() {
           SuggestedZone: activePreset.zone || undefined,
           SweepLength: Number(sweepLength),
           SweepCount: sweepCount,
+          SweepLevelDbfs: sweepLevelDbfs,
           LowFrequencyHz: lowFreq,
           HighFrequencyHz: highFreq,
           ProtectiveHpfKind: hpfType,
@@ -984,6 +1008,21 @@ function App() {
                   </div>
                 </div>
 
+                <select
+                  className="dark-select"
+                  style={{ width: '92px', fontSize: '10.5px', padding: '3px 5px' }}
+                  value={sweepLevelDbfs}
+                  onChange={(e) => setSweepLevelDbfs(Number(e.target.value))}
+                  disabled={isMeasuring || levelMeter.isChecking}
+                  title="Nível digital (dBFS) do Sweep e do Teste de Nível. -12 dBFS é o padrão do REW."
+                >
+                  <option value={-24}>-24 dBFS</option>
+                  <option value={-18}>-18 dBFS</option>
+                  <option value={-12}>-12 dBFS (REW)</option>
+                  <option value={-6}>-6 dBFS</option>
+                  <option value={-3}>-3 dBFS</option>
+                </select>
+
                 <button
                   onClick={checkAudioLevel}
                   disabled={isMeasuring || levelMeter.isChecking}
@@ -998,7 +1037,7 @@ function App() {
                     cursor: 'pointer',
                     whiteSpace: 'nowrap'
                   }}
-                  title={`Toca um pulso curto (-12 dBFS) para validar o ganho sem clipar.\nStatus: ${levelMeter.message}`}
+                  title={`Toca um pulso curto (${sweepLevelDbfs} dBFS, mesmo volume do Sweep) para validar o ganho sem clipar.\nStatus: ${levelMeter.message}`}
                 >
                   {levelMeter.isChecking ? '⏳ Lendo...' : 'Testar Nível'}
                 </button>
@@ -1102,6 +1141,8 @@ function App() {
               setSweepLength={setSweepLength}
               sweepCount={sweepCount}
               setSweepCount={setSweepCount}
+              sweepLevelDbfs={sweepLevelDbfs}
+              setSweepLevelDbfs={setSweepLevelDbfs}
               lowFreq={lowFreq}
               setLowFreq={setLowFreq}
               highFreq={highFreq}

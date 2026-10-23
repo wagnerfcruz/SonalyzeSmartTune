@@ -103,11 +103,14 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct) =>
 
         int length = req.SweepLength > 0 ? req.SweepLength : 262144;
         int sweepCount = Math.Clamp(req.SweepCount > 0 ? req.SweepCount : 1, 1, 8);
+        double sweepLevelDbfs = double.IsFinite(req.SweepLevelDbfs) && req.SweepLevelDbfs < 0
+            ? Math.Clamp(req.SweepLevelDbfs, -48.0, -0.5)
+            : ExponentialSineSweep.DefaultPlaybackLevelDbfs;
         double duration = (double)length / sampleRate;
-        Console.WriteLine($"Generating Sweep from {req.LowFrequencyHz}Hz to {req.HighFrequencyHz}Hz over {duration:0.00}s at {sampleRate}Hz (Sweeps={sweepCount})...");
+        Console.WriteLine($"Generating Sweep from {req.LowFrequencyHz}Hz to {req.HighFrequencyHz}Hz over {duration:0.00}s at {sampleRate}Hz (Level={sweepLevelDbfs:0.0}dBFS, Sweeps={sweepCount})...");
 
         using var sweep = new ExponentialSineSweep();
-        sweep.FillData(req.LowFrequencyHz, req.HighFrequencyHz, duration, 24, sampleRate);
+        sweep.FillData(req.LowFrequencyHz, req.HighFrequencyHz, duration, 24, sampleRate, sweepLevelDbfs);
 
         var signal = new AudioPlaybackSignal(sweep.SweepData, sampleRate, 32, PlaybackChannel.Left, false);
 
@@ -265,6 +268,40 @@ app.MapPost("/api/measure/check-level", async (MeasureRequest req, CancellationT
         int sampleRate = req.SampleRate > 0 ? req.SampleRate : (int)inInfo.defaultSampleRate;
         if (sampleRate <= 0) sampleRate = 48000;
 
+        double sweepLevelDbfs = double.IsFinite(req.SweepLevelDbfs) && req.SweepLevelDbfs < 0
+            ? Math.Clamp(req.SweepLevelDbfs, -48.0, -0.5)
+            : ExponentialSineSweep.DefaultPlaybackLevelDbfs;
+        double targetPeakAmp = Math.Pow(10.0, sweepLevelDbfs / 20.0);
+
+        double fLow = req.LowFrequencyHz > 0 ? req.LowFrequencyHz : 20.0;
+        if (!string.IsNullOrEmpty(req.ProtectiveHpfKind) && req.ProtectiveHpfKind != "Off" && req.ProtectiveHpfFreqHz > fLow)
+        {
+            fLow = req.ProtectiveHpfFreqHz;
+        }
+        double fHigh = Math.Max(fLow + 20.0, req.HighFrequencyHz > 0 ? req.HighFrequencyHz : 20000.0);
+
+        // Choose safe in-band probe frequencies (protects tweeters and excites subwoofers accurately)
+        double f1 = 100.0, f2 = 1000.0, f3 = 3500.0;
+        if (string.Equals(req.SuggestedRole, "Subwoofer", StringComparison.OrdinalIgnoreCase) || fHigh <= 300.0)
+        {
+            f1 = Math.Clamp(45.0, fLow, fHigh);
+            f2 = Math.Clamp(65.0, fLow, fHigh);
+            f3 = Math.Clamp(90.0, fLow, fHigh);
+        }
+        else if (string.Equals(req.SuggestedRole, "Tweeter", StringComparison.OrdinalIgnoreCase) || fLow >= 600.0)
+        {
+            double safeLow = Math.Max(fLow, 1500.0);
+            f1 = Math.Clamp(safeLow * 1.3, safeLow, fHigh);
+            f2 = Math.Clamp(4000.0, safeLow, fHigh);
+            f3 = Math.Clamp(8000.0, safeLow, fHigh);
+        }
+        else
+        {
+            f1 = Math.Clamp(100.0, fLow, fHigh);
+            f2 = Math.Clamp(1000.0, fLow, fHigh);
+            f3 = Math.Clamp(3500.0, fLow, fHigh);
+        }
+
         int probeLength = Math.Max(8192, (int)(sampleRate * 0.45));
         float[] probeSignal = new float[probeLength];
         int fadeSamples = Math.Max(256, probeLength / 10);
@@ -275,10 +312,10 @@ app.MapPost("/api/measure/check-level", async (MeasureRequest req, CancellationT
             if (i < fadeSamples) env = 0.5 * (1.0 - Math.Cos(Math.PI * i / fadeSamples));
             else if (i > probeLength - fadeSamples) env = 0.5 * (1.0 - Math.Cos(Math.PI * (probeLength - 1 - i) / fadeSamples));
 
-            double wave = 0.35 * Math.Sin(2.0 * Math.PI * 100.0 * t)
-                        + 0.35 * Math.Sin(2.0 * Math.PI * 1000.0 * t)
-                        + 0.30 * Math.Sin(2.0 * Math.PI * 3500.0 * t);
-            probeSignal[i] = (float)(0.25 * env * wave);
+            double wave = 0.35 * Math.Sin(2.0 * Math.PI * f1 * t)
+                        + 0.35 * Math.Sin(2.0 * Math.PI * f2 * t)
+                        + 0.30 * Math.Sin(2.0 * Math.PI * f3 * t);
+            probeSignal[i] = (float)(targetPeakAmp * env * wave);
         }
 
         var signal = new AudioPlaybackSignal(probeSignal, sampleRate, 32, PlaybackChannel.Left, false);
@@ -382,6 +419,7 @@ public class MeasureRequest
     public string? SuggestedZone { get; set; }
     public int SweepLength { get; set; } = 262144;
     public int SweepCount { get; set; } = 1;
+    public double SweepLevelDbfs { get; set; } = -12.0;
     public double LowFrequencyHz { get; set; } = 20;
     public double HighFrequencyHz { get; set; } = 20000;
     public string ProtectiveHpfKind { get; set; } = "Off";

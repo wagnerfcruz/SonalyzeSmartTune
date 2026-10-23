@@ -71,14 +71,18 @@ public sealed class ExponentialSineSweep : IDisposable
     /// <summary>Applied where requests resolve into sweeps, so a preview never promises a length the run shortens.</summary>
     public const double MaxDurationSeconds = 100.0;
 
-    /// <summary>-6 dBFS headroom (matches generator/noise defaults; avoids inter-sample overs). See docs/tech/sweep-measurement.md#sweep-generation.</summary>
+    /// <summary>-6 dBFS legacy constant; actual synthesis uses <see cref="ActivePlaybackAmplitude"/> (default -12 dBFS like REW).</summary>
     public const double PlaybackAmplitude = 0.5;
+    public const double DefaultPlaybackLevelDbfs = -12.0;
 
     private bool disposed;
     private bool generated;
     private float[] sweepData = Array.Empty<float>();
     private float[] inverseFilter = Array.Empty<float>();
     private ExpSweepSpec spec;
+
+    public double PlaybackLevelDbfs { get; private set; } = DefaultPlaybackLevelDbfs;
+    public double ActivePlaybackAmplitude { get; private set; } = Math.Pow(10.0, DefaultPlaybackLevelDbfs / 20.0);
 
     public float[] SweepData
     {
@@ -249,7 +253,8 @@ public sealed class ExponentialSineSweep : IDisposable
         double highFrequencyHz,
         double requestedDuration,
         int bitsPerSample = 24,
-        int sampleRate = 44_100)
+        int sampleRate = 44_100,
+        double playbackLevelDbfs = DefaultPlaybackLevelDbfs)
     {
         ThrowIfDisposed();
         ValidateGenerationParameters(
@@ -270,6 +275,11 @@ public sealed class ExponentialSineSweep : IDisposable
                 "The sweep band cannot be resolved for the given duration and sample rate.");
         }
 
+        double clampedDbfs = double.IsFinite(playbackLevelDbfs)
+            ? Math.Clamp(playbackLevelDbfs, -48.0, -0.5)
+            : DefaultPlaybackLevelDbfs;
+        PlaybackLevelDbfs = clampedDbfs;
+        ActivePlaybackAmplitude = Math.Pow(10.0, clampedDbfs / 20.0);
         BitsPerSample = bitsPerSample;
         RequestedDuration = requestedDuration;
         spec = resolved;
@@ -352,15 +362,15 @@ public sealed class ExponentialSineSweep : IDisposable
             {
                 envelope = (sampleCount - 1 - i) / (double)fadeOut;
             }
-            sweepData[i] = (float)(Math.Sin(phase) * envelope * PlaybackAmplitude);
+            sweepData[i] = (float)(Math.Sin(phase) * envelope * ActivePlaybackAmplitude);
         }
 
-        // Envelope compensates less time per Hz at high frequencies. PlaybackAmplitude divided out twice (reversed-sweep headroom
+        // Envelope compensates less time per Hz at high frequencies. ActivePlaybackAmplitude divided out twice (reversed-sweep headroom
         // and the attenuated excitation), keeping the IR at full-scale level; drop either and results step down 6 dB. The
         // passband gain is fs/(2·beta·fHigh) per unit of scale whatever the band, so the scale is its reciprocal.
         double octaveSpan = beta / Math.Log(2.0);
         double inverseScale = 2.0 * beta * spec.HighFrequencyHz / spec.SampleRate /
-            (PlaybackAmplitude * PlaybackAmplitude);
+            (ActivePlaybackAmplitude * ActivePlaybackAmplitude);
         double perSampleDecay = Math.Pow(2.0, octaveSpan / sampleCount);
         for (int i = 0; i < sampleCount; i++)
         {
