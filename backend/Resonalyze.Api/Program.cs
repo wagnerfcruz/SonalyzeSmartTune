@@ -7,6 +7,7 @@ using Resonalyze.Audio;
 using Resonalyze.Audio.Mac;
 using Resonalyze;
 using Resonalyze.Api;
+using Resonalyze.Api.Services;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Linq;
@@ -26,33 +27,85 @@ builder.Services.AddCors(options =>
 
 builder.Services.AddControllers();
 
-
 try { PortAudioSharp.PortAudio.Initialize(); } catch { }
 var app = builder.Build();
 app.UseCors("AllowFrontend");
 app.MapControllers();
 
-app.MapPost("/api/measure", async ( MeasureRequest req, CancellationToken ct) =>
+static ExcitationBandGate BuildExcitationGate(ExponentialSineSweep sweep, int effectiveSampleRate)
 {
-    try 
+    double nyquist = (effectiveSampleRate > 0 ? effectiveSampleRate : sweep.SampleRate) / 2.0;
+    if (!(nyquist > 0))
     {
-        
-        
-        
-        // Audio Engineering Fix (V3 - THE REW METHOD):
-        // To absolutely guarantee no pitch shifting (Vooou vs Piii), we must generate the Sweep 
-        // at the EXACT sample rate that the Input Device dictates, and force the Output to match it.
-        // CoreAudio will handle resampling the output if needed, but the clock will be stable!
+        return ExcitationBandGate.FullBand;
+    }
+
+    ExpSweepSpec spec = sweep.Spec;
+    double lowZero = Math.Clamp(sweep.LowFrequencyHz / nyquist, 0.0, 1.0);
+    double highZero = Math.Clamp(sweep.HighFrequencyHz / nyquist, 0.0, 1.0);
+    double lowFull = Math.Clamp(spec.FullAmplitudeLowFrequencyHz / nyquist, lowZero, 1.0);
+    double highFull = Math.Clamp(spec.FullAmplitudeHighFrequencyHz / nyquist, 0.0, highZero);
+    if (!(highFull > lowFull))
+    {
+        lowFull = lowZero;
+        highFull = highZero;
+    }
+
+    return new ExcitationBandGate(lowZero, lowFull, highFull, highZero);
+}
+
+static double ComputePeakDbfs(float[]? samples)
+{
+    if (samples is null || samples.Length == 0)
+    {
+        return -120.0;
+    }
+
+    float maxAbs = 0f;
+    for (int i = 0; i < samples.Length; i++)
+    {
+        float a = Math.Abs(samples[i]);
+        if (a > maxAbs)
+        {
+            maxAbs = a;
+        }
+    }
+
+    return maxAbs <= 1e-6f ? -120.0 : Math.Round(20.0 * Math.Log10(maxAbs), 1);
+}
+
+static double ComputeRmsDbfs(float[]? samples)
+{
+    if (samples is null || samples.Length == 0)
+    {
+        return -120.0;
+    }
+
+    double sumSq = 0.0;
+    for (int i = 0; i < samples.Length; i++)
+    {
+        double s = samples[i];
+        sumSq += s * s;
+    }
+
+    double rms = Math.Sqrt(sumSq / samples.Length);
+    return rms <= 1e-6 ? -120.0 : Math.Round(20.0 * Math.Log10(rms), 1);
+}
+
+app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct) =>
+{
+    try
+    {
         int inputDevice = req.InputDeviceId >= 0 ? req.InputDeviceId : PortAudioSharp.PortAudio.DefaultInputDevice;
         var inInfo = PortAudioSharp.PortAudio.GetDeviceInfo(inputDevice);
-        int sampleRate = (int)inInfo.defaultSampleRate;
-        if (sampleRate <= 0) sampleRate = 48000; // Safe fallback for Mac
+        int sampleRate = req.SampleRate > 0 ? req.SampleRate : (int)inInfo.defaultSampleRate;
+        if (sampleRate <= 0) sampleRate = 48000;
 
-        
-        int length = req.SweepLength;
+        int length = req.SweepLength > 0 ? req.SweepLength : 262144;
+        int sweepCount = Math.Clamp(req.SweepCount > 0 ? req.SweepCount : 1, 1, 8);
         double duration = (double)length / sampleRate;
-        Console.WriteLine($"Generating Sweep from {req.LowFrequencyHz}Hz to {req.HighFrequencyHz}Hz over {duration}s at {sampleRate}Hz...");
-        
+        Console.WriteLine($"Generating Sweep from {req.LowFrequencyHz}Hz to {req.HighFrequencyHz}Hz over {duration:0.00}s at {sampleRate}Hz (Sweeps={sweepCount})...");
+
         using var sweep = new ExponentialSineSweep();
         sweep.FillData(req.LowFrequencyHz, req.HighFrequencyHz, duration, 24, sampleRate);
 
@@ -70,139 +123,131 @@ app.MapPost("/api/measure", async ( MeasureRequest req, CancellationToken ct) =>
         );
 
         var backend = new MacAudioBackend();
-        var sessionTask = backend.OpenDuplexAsync(request, signal, ct);
-        await using var session = await sessionTask;
-
-        Console.WriteLine("Playing Sweep and Capturing Audio via PortAudio...");
-        var capture = await session.PlayAndCaptureAsync(sampleRate, ct);
-
-        Console.WriteLine("Deconvolving Captured Audio into Impulse Response...");
-        
-        SweepDeconvolutionResult result;
-        double[] irData;
-        int pIndex;
-        
-        if (capture.Channels.Length > 1 && request.Routing.LoopbackChannel != null)
+        var captures = new List<AudioCaptureResult>(sweepCount);
+        for (int run = 0; run < sweepCount; run++)
         {
-            Console.WriteLine("Loopback channel detected! Using Transfer Deconvolution (H1 Estimator)...");
-            
-            float[] micSamples = capture.Channels[request.Routing.MicrophoneChannel];
-            float[] loopSamples = capture.Channels[request.Routing.LoopbackChannel.Value];
-            
-            // Replicate the exact way Windows app builds the relative IR
-            var frames = new[] { new TransferFunctionFrame(
-                loopSamples.Select(x => (double)x).ToArray(),
-                micSamples.Select(x => (double)x).ToArray()
-            )};
-            
-            var gate = new ExcitationBandGate(
-                (req.LowFrequencyHz * 0.5) / (sampleRate * 0.5),
-                req.LowFrequencyHz / (sampleRate * 0.5),
-                req.HighFrequencyHz / (sampleRate * 0.5),
-                Math.Min(1.0, (req.HighFrequencyHz * 2.0) / (sampleRate * 0.5))
-            );
-            
+            await using var session = await backend.OpenDuplexAsync(request, signal, ct);
+            Console.WriteLine($"Playing Sweep {run + 1}/{sweepCount} and Capturing Audio via PortAudio...");
+            var cap = await session.PlayAndCaptureAsync(sampleRate, ct);
+            captures.Add(cap);
+        }
+
+        AudioCaptureResult lastCapture = captures[^1];
+        sampleRate = lastCapture.Diagnostics.CaptureFormat.SampleRate;
+        Console.WriteLine($"Deconvolving Captured Audio into Impulse Response at True Rate: {sampleRate} Hz...");
+
+        double[] irData;
+        double[]? coherence = null;
+        int pIndex;
+        bool hasLoopback = lastCapture.Channels.Length > 1 &&
+                           request.Routing.LoopbackChannel != null &&
+                           request.Routing.LoopbackChannel.Value >= 0 &&
+                           request.Routing.LoopbackChannel.Value != request.Routing.MicrophoneChannel;
+
+        float[] lastMic = lastCapture.Channels[Math.Clamp(request.Routing.MicrophoneChannel, 0, lastCapture.Channels.Length - 1)];
+        float[]? lastLoop = hasLoopback
+            ? lastCapture.Channels[Math.Clamp(request.Routing.LoopbackChannel!.Value, 0, lastCapture.Channels.Length - 1)]
+            : null;
+
+        double micPeakDbfs = ComputePeakDbfs(lastMic);
+        double? loopbackPeakDbfs = hasLoopback ? ComputePeakDbfs(lastLoop) : null;
+        bool clippingDetected = captures.Any(c => (c.Anomalies & AudioCaptureAnomalies.SignalClipping) != 0) ||
+                                micPeakDbfs >= -0.1 ||
+                                (loopbackPeakDbfs.HasValue && loopbackPeakDbfs.Value >= -0.1);
+
+        var warnings = new List<string>();
+        if (!hasLoopback)
+        {
+            warnings.Add("Sem referência de Loopback: o tempo de chegada reflete a latência do buffer de áudio, não o tempo de voo absoluto (t=0). Conecte o Loopback na Entrada 2 para alinhamento temporal entre vias.");
+        }
+        else if (loopbackPeakDbfs.HasValue && loopbackPeakDbfs.Value < -45.0)
+        {
+            warnings.Add($"Sinal de Loopback muito fraco ({loopbackPeakDbfs.Value:0.0} dBFS): verifique o cabo/roteamento entre a Saída e a Entrada de referência.");
+        }
+
+        if (clippingDetected)
+        {
+            warnings.Add($"Clipping detectado na captura (Mic: {micPeakDbfs:0.0} dBFS{(loopbackPeakDbfs.HasValue ? $", Loopback: {loopbackPeakDbfs.Value:0.0} dBFS" : "")}). Reduza o ganho da interface de áudio e repita a medição.");
+        }
+        else if (micPeakDbfs < -55.0)
+        {
+            warnings.Add($"Sinal do microfone muito baixo ({micPeakDbfs:0.0} dBFS): baixa relação sinal-ruído (SNR). Aumente o ganho do pré-amplificador ou o volume do sistema.");
+        }
+
+        if (hasLoopback)
+        {
+            Console.WriteLine($"Loopback channel detected! Using Transfer Deconvolution (H1 Estimator, {captures.Count} frame(s))...");
+
+            var frames = captures.Select(c =>
+            {
+                float[] micSamples = c.Channels[request.Routing.MicrophoneChannel];
+                float[] loopSamples = c.Channels[request.Routing.LoopbackChannel!.Value];
+                return new TransferFunctionFrame(
+                    loopSamples.Select(x => (double)x).ToArray(),
+                    micSamples.Select(x => (double)x).ToArray());
+            }).ToArray();
+
+            ExcitationBandGate gate = BuildExcitationGate(sweep, sampleRate);
+
             var transferResult = TransferFunction.ComputeAveragedRelativeIr(frames, gate);
             irData = transferResult.ImpulseResponse;
+            coherence = transferResult.Coherence;
             pIndex = transferResult.PeakIndex;
-            
+
             if (!string.IsNullOrEmpty(req.ProtectiveHpfKind) && req.ProtectiveHpfKind != "Off")
             {
                 var hpfEdge = new CrossoverEdge(
-                    req.ProtectiveHpfKind.Contains("Butterworth") ? CrossoverFilterFamily.Butterworth : CrossoverFilterFamily.LinkwitzRiley, 
-                    req.ProtectiveHpfFreqHz, 
+                    req.ProtectiveHpfKind.Contains("Butterworth") ? CrossoverFilterFamily.Butterworth : CrossoverFilterFamily.LinkwitzRiley,
+                    req.ProtectiveHpfFreqHz,
                     req.ProtectiveHpfSlope
                 );
-                
-                var compIr = req.ProtectiveHpfKind.Contains("Butterworth") ? transferResult.ImpulseResponse : transferResult.ImpulseResponse;
-                // We must format it as Complex[]
+
                 Complex[] irComplex = new Complex[irData.Length];
-                for(int i = 0; i < irData.Length; i++) irComplex[i] = new Complex(irData[i], 0);
-                
+                for (int i = 0; i < irData.Length; i++) irComplex[i] = new Complex(irData[i], 0);
+
                 var compResult = ProtectiveHighPassCompensation.RemoveFromImpulseResponse(irComplex, hpfEdge, sampleRate, 20);
-                for(int i = 0; i < irData.Length; i++) irData[i] = compResult.ImpulseResponse[i].Real;
+                for (int i = 0; i < irData.Length; i++) irData[i] = compResult.ImpulseResponse[i].Real;
+                pIndex = VirtualCrossoverAnalysis.FindPeakIndex(compResult.ImpulseResponse);
             }
         }
         else
         {
-            Console.WriteLine("Warning: Loopback not found. Using standard single-channel deconvolution...");
-            result = SweepAnalysis.DeconvolveWithInverseFilter(
-                capture.Channels[0], sweep.InverseFilter);
+            Console.WriteLine("Warning: Loopback not found. Using single-channel deconvolution...");
+            SweepDeconvolutionResult result = SweepAnalysis.DeconvolveWithInverseFilter(
+                lastMic, sweep.InverseFilter, 2.0 / sweep.InverseFilter.Length);
             irData = result.ImpulseResponse;
             pIndex = result.PeakIndex;
         }
-        
-        var measurement = new MeasurementAdapter(irData, pIndex, sampleRate);
-        double peakMs = (pIndex * 1000.0) / sampleRate;
 
-        // Impulse Points
-        var irPoints = new List<double[]>();
-        
-        // REW-style exact sinusoidal rendering: 
-        // Instead of decimating the whole 2-second file (which creates triangles/blocks),
-        // we extract the exact raw samples around the peak (-20ms to +180ms).
-        // At 96kHz, this is 19,200 points, which ECharts handles smoothly and renders as perfect sine waves.
-        int prePeakSamples = (int)(sampleRate * 0.02); // 20ms pre-ringing
-        int postPeakSamples = (int)(sampleRate * 0.18); // 180ms tail
-        
-        int startIdx = Math.Max(0, pIndex - prePeakSamples);
-        int endIdx = Math.Min(irData.Length, pIndex + postPeakSamples);
-        
-        for (int i = startIdx; i < endIdx; i++)
-        {
-            if (double.IsFinite(irData[i]))
-            {
-                double timeMs = Math.Round(((i * 1000.0) / sampleRate) - peakMs, 4); // 4 decimal places for smooth time steps
-                irPoints.Add(new double[] { timeMs, irData[i] * 100 });
-            }
-        }
+        string measurementName = string.IsNullOrWhiteSpace(req.Name)
+            ? $"Medição {DateTime.Now:HH:mm:ss}"
+            : req.Name;
 
-        // Frequency Response Points
-        var freqOptions = new FrequencyResponseOptions { SmoothingInverseOctaves = 6 };
-        var primarySpectrum = DataHelper.GetPrimarySpectrum(measurement, freqOptions, null);
-        var magPoints = primarySpectrum.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) }).ToList();
+        StoredMeasurementRecord stored = MeasurementSessionStore.Save(
+            name: measurementName,
+            sampleRate: sampleRate,
+            impulseResponse: irData,
+            peakIndex: pIndex,
+            coherence: coherence,
+            hasLoopbackReference: hasLoopback,
+            lowFrequencyHz: req.LowFrequencyHz,
+            highFrequencyHz: req.HighFrequencyHz,
+            suggestedRole: req.SuggestedRole,
+            suggestedSide: req.SuggestedSide,
+            suggestedZone: req.SuggestedZone,
+            isSyntheticDemo: false,
+            micPeakDbfs: micPeakDbfs,
+            loopbackPeakDbfs: loopbackPeakDbfs,
+            clippingDetected: clippingDetected,
+            qualityWarnings: warnings.Count > 0 ? warnings.ToArray() : null);
 
-        
-        // Phase Points
-        var phaseSettings = new PhaseAnalysisSettings(PhaseWindowMode.Fixed, 6, PhaseDetrendMode.Auto, 0, 0, 5, 200, 5, true, 6);
-        var phaseCurve = DataHelper.GetPhase(measurement, phaseSettings, null);
-        var phasePoints = phaseCurve.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) }).ToList();
+        MeasurementDisplayDto display = MeasurementSessionStore.BuildDisplayDto(
+            stored,
+            smoothingInverseOctaves: req.SmoothingInverseOctaves > 0 ? req.SmoothingInverseOctaves : 6,
+            fdwCycles: req.FdwCycles > 0 ? req.FdwCycles : 15.0);
 
-        var minPhaseCurve = DataHelper.GetMinimumPhase(measurement, phaseSettings);
-        var minPhasePoints = minPhaseCurve.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) }).ToList();
-
-        var excessPhaseCurve = DataHelper.GetExcessPhase(measurement, phaseSettings, null);
-        var excessPhasePoints = excessPhaseCurve.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) }).ToList();
-
-        // Group Delay
-        var gdCurves = DataHelper.GetGroupDelayCurves(measurement, 0, 5, 0, 200, 6, -30, true);
-        var gdPoints = gdCurves.Measured.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 3) }).ToList();
-        var minGdPoints = gdCurves.Minimum?.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 3) }).ToList() ?? new List<double[]>();
-        var excessGdPoints = gdCurves.Excess?.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 3) }).ToList() ?? new List<double[]>();
-
-        // Impulse, Envelope, Step
-        var irOptions = new ImpulseResponseOptions { ShowEnvelope = true, ShowStep = true, TimeUnit = ImpulseTimeUnit.Milliseconds };
-        var irCurves = DataHelper.GetImpulseCurves(measurement, irOptions, new ImpulseRenderFrame(measurement.PeakIndex));
-        
-        var envelopePoints = irCurves.Envelope?.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 3), Math.Round(p.Y, 2) }).ToList() ?? new List<double[]>();
-        var stepPoints = irCurves.Step?.Points.Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y)).Select(p => new double[] { Math.Round(p.X, 3), Math.Round(p.Y, 2) }).ToList() ?? new List<double[]>();
-
-
-        Console.WriteLine("Measurement Complete!");
-        return Results.Ok(new {
-            peakMs = Math.Round(peakMs, 3), 
-            message = "Sweep played and recorded successfully via Mac CoreAudio",
-            impulse = irPoints,
-            magnitude = magPoints,
-            phase = phasePoints,
-            minimumPhase = minPhasePoints,
-            excessPhase = excessPhasePoints,
-            groupDelay = gdPoints,
-            minimumGroupDelay = minGdPoints,
-            excessGroupDelay = excessGdPoints,
-            envelope = envelopePoints,
-            step = stepPoints
-        });
+        Console.WriteLine($"Measurement Complete! ID={stored.Id}, Arrival={display.AcousticArrivalMs:0.00}ms ({display.AcousticDistanceMeters:0.00}m)");
+        return Results.Ok(display);
     }
     catch (Exception ex)
     {
@@ -211,23 +256,150 @@ app.MapPost("/api/measure", async ( MeasureRequest req, CancellationToken ct) =>
     }
 });
 
-app.Run("http://127.0.0.1:5050");
+app.MapPost("/api/measure/check-level", async (MeasureRequest req, CancellationToken ct) =>
+{
+    try
+    {
+        int inputDevice = req.InputDeviceId >= 0 ? req.InputDeviceId : PortAudioSharp.PortAudio.DefaultInputDevice;
+        var inInfo = PortAudioSharp.PortAudio.GetDeviceInfo(inputDevice);
+        int sampleRate = req.SampleRate > 0 ? req.SampleRate : (int)inInfo.defaultSampleRate;
+        if (sampleRate <= 0) sampleRate = 48000;
 
+        int probeLength = Math.Max(8192, (int)(sampleRate * 0.45));
+        float[] probeSignal = new float[probeLength];
+        int fadeSamples = Math.Max(256, probeLength / 10);
+        for (int i = 0; i < probeLength; i++)
+        {
+            double t = (double)i / sampleRate;
+            double env = 1.0;
+            if (i < fadeSamples) env = 0.5 * (1.0 - Math.Cos(Math.PI * i / fadeSamples));
+            else if (i > probeLength - fadeSamples) env = 0.5 * (1.0 - Math.Cos(Math.PI * (probeLength - 1 - i) / fadeSamples));
+
+            double wave = 0.35 * Math.Sin(2.0 * Math.PI * 100.0 * t)
+                        + 0.35 * Math.Sin(2.0 * Math.PI * 1000.0 * t)
+                        + 0.30 * Math.Sin(2.0 * Math.PI * 3500.0 * t);
+            probeSignal[i] = (float)(0.25 * env * wave);
+        }
+
+        var signal = new AudioPlaybackSignal(probeSignal, sampleRate, 32, PlaybackChannel.Left, false);
+        var request = new AudioSessionRequest(
+            Backend: AudioBackend.PortAudioMac,
+            SampleRate: sampleRate,
+            BitsPerSample: 32,
+            Routing: new AudioCaptureRouting(req.MicChannel, req.LoopbackChannel),
+            WaveInputDeviceNumber: req.InputDeviceId,
+            WaveOutputDeviceNumber: req.OutputDeviceId,
+            PlaybackChannel: (PlaybackChannel)req.OutputChannel,
+            ExpectedCaptureSamples: probeLength + (sampleRate / 4)
+        );
+
+        var backend = new MacAudioBackend();
+        await using var session = await backend.OpenDuplexAsync(request, signal, ct);
+        var cap = await session.PlayAndCaptureAsync(sampleRate / 4, ct);
+
+        bool hasLoopback = cap.Channels.Length > 1 &&
+                           request.Routing.LoopbackChannel != null &&
+                           request.Routing.LoopbackChannel.Value >= 0 &&
+                           request.Routing.LoopbackChannel.Value != request.Routing.MicrophoneChannel;
+        float[] micSamples = cap.Channels[Math.Clamp(request.Routing.MicrophoneChannel, 0, cap.Channels.Length - 1)];
+        float[]? loopSamples = hasLoopback
+            ? cap.Channels[Math.Clamp(request.Routing.LoopbackChannel!.Value, 0, cap.Channels.Length - 1)]
+            : null;
+
+        double micPeakDbfs = ComputePeakDbfs(micSamples);
+        double micRmsDbfs = ComputeRmsDbfs(micSamples);
+        double? loopbackPeakDbfs = hasLoopback ? ComputePeakDbfs(loopSamples) : null;
+        double? loopbackRmsDbfs = hasLoopback ? ComputeRmsDbfs(loopSamples) : null;
+
+        bool clippingDetected = (cap.Anomalies & AudioCaptureAnomalies.SignalClipping) != 0 ||
+                                micPeakDbfs >= -0.3 ||
+                                (loopbackPeakDbfs.HasValue && loopbackPeakDbfs.Value >= -0.3);
+
+        string status = "ok";
+        string message = "Nível ideal para medição (Headroom seguro e boa relação sinal-ruído).";
+        if (clippingDetected)
+        {
+            status = "clip";
+            message = "CLIPPING DETECTADO! Reduza o ganho da interface de áudio antes de medir.";
+        }
+        else if (micPeakDbfs >= -3.0 || (loopbackPeakDbfs.HasValue && loopbackPeakDbfs.Value >= -3.0))
+        {
+            status = "hot";
+            message = "Nível alto (próximo de 0 dBFS). Recomendado reduzir 3 a 6 dB no ganho.";
+        }
+        else if (micPeakDbfs < -50.0)
+        {
+            status = "low";
+            message = "Sinal do microfone muito baixo (< -50 dBFS). Aumente o volume ou ganho do pré.";
+        }
+        else if (hasLoopback && loopbackPeakDbfs.HasValue && loopbackPeakDbfs.Value < -45.0)
+        {
+            status = "low";
+            message = "Loopback muito fraco (< -45 dBFS). Verifique o cabo entre Saída 2 e Entrada 2.";
+        }
+
+        return Results.Ok(new
+        {
+            micPeakDbfs,
+            micRmsDbfs,
+            loopbackPeakDbfs,
+            loopbackRmsDbfs,
+            hasLoopback,
+            clippingDetected,
+            status,
+            message
+        });
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem(ex.Message);
+    }
+});
+
+app.MapPost("/api/measure/simulate-car", ([FromBody] SimulateCarRequest? req) =>
+{
+    int sr = req?.SampleRate is > 0 ? req.SampleRate : 48000;
+    bool rhd = req?.RightHandDrive ?? false;
+    List<MeasurementDisplayDto> suite = MeasurementSessionStore.GenerateAutomotiveSuite(sr, rhd);
+    return Results.Ok(new { success = true, isSyntheticDemo = true, measurements = suite });
+});
+
+app.MapGet("/api/measure/sessions", () =>
+{
+    var list = MeasurementSessionStore.GetAll()
+        .Select(r => MeasurementSessionStore.BuildDisplayDto(r))
+        .ToList();
+    return Results.Ok(list);
+});
+
+app.Run("http://127.0.0.1:5050");
 
 public class MeasureRequest
 {
+    public string? Name { get; set; }
+    public string? SuggestedRole { get; set; }
+    public string? SuggestedSide { get; set; }
+    public string? SuggestedZone { get; set; }
     public int SweepLength { get; set; } = 262144;
+    public int SweepCount { get; set; } = 1;
     public double LowFrequencyHz { get; set; } = 20;
     public double HighFrequencyHz { get; set; } = 20000;
     public string ProtectiveHpfKind { get; set; } = "Off";
     public double ProtectiveHpfFreqHz { get; set; } = 80;
     public int ProtectiveHpfSlope { get; set; } = 24;
-    
-    // Audio device selection added to please the user
+
     public int InputDeviceId { get; set; } = -1;
     public int OutputDeviceId { get; set; } = -1;
     public int MicChannel { get; set; } = 0;
     public int? LoopbackChannel { get; set; } = 1;
     public int OutputChannel { get; set; } = 0;
-    public int SampleRate { get; set; } = 96000;
+    public int SampleRate { get; set; } = 48000;
+    public int SmoothingInverseOctaves { get; set; } = 6;
+    public double FdwCycles { get; set; } = 15.0;
+}
+
+public class SimulateCarRequest
+{
+    public int SampleRate { get; set; } = 48000;
+    public bool RightHandDrive { get; set; } = false;
 }

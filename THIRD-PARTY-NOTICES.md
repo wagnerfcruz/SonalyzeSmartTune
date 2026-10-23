@@ -1,0 +1,61 @@
+# Third-Party Notices
+
+`Resonalyze.Tauri` is distributed under the MIT License (`License.md`) and incorporates the acoustic and digital signal processing engine (`Resonalyze.Dsp`) from upstream **DIMOSUS/Resonalyze** (`v0.8.8`, commit `4de20ec`, Copyright (c) 2023 dimosus, MIT License).
+
+## 1. Upstream Origin & Attribution
+
+- **Project**: [DIMOSUS/Resonalyze](https://github.com/DIMOSUS/Resonalyze)
+- **Baseline Tag / Commit**: `v0.8.8` (`4de20ec8a5496c1f1190c20172f40df5a4cf9b52`)
+- **Author**: Dmitry Budik (`dimosus`)
+- **License**: MIT License (`License.md`)
+
+## 2. Backend (.NET 8) Packages
+
+| Package | Version | License | Copyright Notice |
+|---------|---------|---------|------------------|
+| MathNet.Numerics | 5.0.0 | MIT | Copyright (c) 2002-2022 Math.NET |
+| PortAudioSharp2 | 1.0.6 | MIT | Copyright (c) PortAudioSharp Contributors / Ross Bencina & Phil Burk (PortAudio MIT) |
+| Microsoft.AspNetCore.OpenApi | 8.0.25 | MIT | Copyright (c) .NET Foundation and Contributors |
+| Swashbuckle.AspNetCore | 6.6.2 | MIT | Copyright (c) 2016 Richard Morris |
+| .NET 8 Runtime (`Microsoft.NETCore.App`) | 8.0.x | MIT | Copyright (c) .NET Foundation and Contributors |
+
+## 3. Frontend (React / TypeScript) & Desktop Shell (Tauri / Rust) Packages
+
+| Package | Version | License | Copyright Notice |
+|---------|---------|---------|------------------|
+| React, React-DOM | ^18.2.0 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates |
+| Apache ECharts | ^5.5.0 | Apache-2.0 | Copyright (c) 2017-2024 The Apache Software Foundation |
+| echarts-for-react | ^3.0.2 | MIT | Copyright (c) 2016 Hustcc |
+| Lucide React | ^0.344.0 | ISC | Copyright (c) 2020 Lucide Contributors |
+| @tauri-apps/api, @tauri-apps/cli | ^1.5.x | Apache-2.0 / MIT | Copyright (c) 2019-2024 Tauri Programme within The Commons Conservancy |
+| Tauri Rust Crate (`tauri`) | 1.5 | Apache-2.0 / MIT | Copyright (c) 2019-2024 Tauri Programme within The Commons Conservancy |
+| Serde / Serde_JSON | 1.0 | Apache-2.0 / MIT | Copyright (c) Erick Tryzelaar and David Tolnay |
+
+## 4. Bundled Reference Data (Upstream `Resonalyze.Dsp`)
+
+`backend/Resonalyze.Dsp/Data/GrasFreeFieldCorrections.csv` is an extract of the free-field and random-incidence correction table published by **GRAS Sound & Vibration A/S** ([GRAS_Free-field_and_Random_Incidence_Corrections.xlsx](https://www.grasacoustics.com/fileadmin-gras/downloads/GRAS_Free-field_and_Random_Incidence_Corrections.xlsx), SHA-256 `13ab5f3ccbbf1ab53774496cdcc9765e2d79180a99df50309188a7e502e7620b`). It carries the measured 0°/30°/60°/90° columns of the microphone families Resonalyze scales from; the remaining angles and the random-incidence column are not reproduced. The numbers are GRAS measurement data, used here to estimate the angular behaviour of a user's own microphone, and are neither modified nor presented as Resonalyze's own. GRAS is not affiliated with this project.
+
+## 5. Upstream Windows-Only Packages (Not Bundled in macOS Build)
+
+The upstream Windows WinForms application (`DIMOSUS/Resonalyze`) additionally references `NAudio` (2.3.0, MIT), `OxyPlot` (2.2.0, MIT), `SkiaSharp` / `HarfBuzzSharp` (2.88.8 / 7.3.0.2, MIT), `PDFsharp-GDI` (6.2.4, MIT), `YamlDotNet` (16.2.1, MIT), `NetSparkleUpdater` (3.0.1, MIT), and `Tracy-CSharp` (0.13.1, MIT/BSD-3-Clause in `Tracy` profile only). Those packages are not compiled or distributed in the macOS `Resonalyze.Tauri` binary.
+
+## MIT License
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in the
+Software without restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```

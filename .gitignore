@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# .NET Backend build artifacts
+backend/**/bin/
+backend/**/obj/
+
+# Frontend & Tauri build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/src-tauri/target/
+
+# Scratch / temporary debug scripts
+check_default.py
+test_audio.py

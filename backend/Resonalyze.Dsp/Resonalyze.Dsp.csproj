@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Keep the portable DSP engine aligned with the API runtime. The desktop
+         frontend is platform-specific; this library must remain portable. -->
+    <TargetFramework>net8.0</TargetFramework>
+    <Configurations>Debug;Release;Tracy</Configurations>
+    <Platforms>AnyCPU</Platforms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Resonalyze.Dsp</AssemblyName>
+    <RootNamespace>Resonalyze.Dsp</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Tracy'">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>portable</DebugType>
+    <Optimize>true</Optimize>
+    <DefineConstants>$(DefineConstants);TRACE;TRACY_ENABLE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <PackageReference Include="YamlDotNet" Version="16.2.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Data\GrasFreeFieldCorrections.csv" />
+  </ItemGroup>
+</Project>

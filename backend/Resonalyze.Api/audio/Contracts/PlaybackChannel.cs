@@ -5,8 +5,9 @@ namespace Resonalyze.Audio;
 /// channels. A neutral audio-layer concept: the same value drives PCM and
 /// float playback-stream construction inside the backends.
 /// </summary>
-public enum PlaybackChannel : byte
+public enum PlaybackChannel : int
 {
+    DualStereo = -1,
     Mono = 0,
     Left = 1,
     Right = 2,

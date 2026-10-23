@@ -1,0 +1,897 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sonalyze SmartTune (SonalyzeSmartTune) — Acerto Acústico Inteligente & DSP Studio</title>
+  <style>
+    :root {
+      --bg-main: #090d14;
+      --bg-card: #111824;
+      --bg-card-alt: #162030;
+      --border: #233248;
+      --accent-cyan: #00e5ff;
+      --accent-green: #00e676;
+      --accent-purple: #b388ff;
+      --accent-amber: #ffd54f;
+      --accent-pink: #ff4081;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background-color: var(--bg-main);
+      color: var(--text-primary);
+      line-height: 1.65;
+    }
+
+    a {
+      color: var(--accent-cyan);
+      text-decoration: none;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Navbar */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(9, 13, 20, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      height: 68px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 800;
+      font-size: 1.2rem;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--accent-green);
+      box-shadow: 0 0 12px var(--accent-green);
+    }
+
+    .nav-links {
+      display: flex;
+      gap: 22px;
+      font-size: 0.92rem;
+      font-weight: 600;
+    }
+
+    .nav-links a {
+      color: var(--text-secondary);
+      transition: color 0.2s;
+    }
+
+    .nav-links a:hover {
+      color: var(--accent-cyan);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 48px;
+      text-align: center;
+      background: radial-gradient(circle at 50% 0%, rgba(0, 229, 255, 0.12), transparent 65%);
+    }
+
+    .badge-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+
+    .badge {
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+    }
+
+    .badge.cyan { border-color: rgba(0, 229, 255, 0.45); color: var(--accent-cyan); }
+    .badge.green { border-color: rgba(0, 230, 118, 0.45); color: var(--accent-green); }
+    .badge.purple { border-color: rgba(179, 136, 255, 0.45); color: var(--accent-purple); }
+    .badge.amber { border-color: rgba(255, 213, 79, 0.45); color: var(--accent-amber); }
+
+    .hero h1 {
+      font-size: clamp(2.1rem, 4.2vw, 3.4rem);
+      font-weight: 850;
+      line-height: 1.15;
+      max-width: 980px;
+      margin: 0 auto 20px;
+      letter-spacing: -0.03em;
+    }
+
+    .hero h1 span {
+      background: linear-gradient(90deg, var(--accent-cyan), var(--accent-green));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero p {
+      font-size: 1.14rem;
+      color: var(--text-secondary);
+      max-width: 820px;
+      margin: 0 auto 32px;
+    }
+
+    .hero-metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 16px;
+      margin: 36px 0;
+    }
+
+    .metric-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      text-align: left;
+    }
+
+    .metric-card .val {
+      font-size: 1.65rem;
+      font-weight: 800;
+      color: var(--accent-green);
+      font-family: monospace;
+    }
+
+    .metric-card .lbl {
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+      margin-top: 4px;
+    }
+
+    .hero-showcase {
+      margin-top: 28px;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+      background: #000;
+    }
+
+    .hero-showcase img {
+      width: 100%;
+      display: block;
+    }
+
+    /* Sections */
+    section {
+      padding: 68px 0;
+      border-top: 1px solid rgba(35, 50, 72, 0.6);
+    }
+
+    .section-title {
+      font-size: 2rem;
+      font-weight: 800;
+      margin-bottom: 10px;
+      letter-spacing: -0.02em;
+    }
+
+    .section-subtitle {
+      color: var(--text-secondary);
+      font-size: 1.05rem;
+      margin-bottom: 36px;
+      max-width: 840px;
+    }
+
+    /* Screenshot Grid */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(540px, 1fr));
+      gap: 28px;
+    }
+
+    @media (max-width: 768px) {
+      .gallery-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .screen-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.2s, border-color 0.2s;
+    }
+
+    .screen-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--accent-cyan);
+    }
+
+    .screen-card img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .screen-body {
+      padding: 20px;
+    }
+
+    .screen-tag {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: 4px;
+      margin-bottom: 8px;
+      background: rgba(0, 229, 255, 0.14);
+      color: var(--accent-cyan);
+    }
+
+    .screen-body h3 {
+      font-size: 1.18rem;
+      margin-bottom: 8px;
+    }
+
+    .screen-body p {
+      font-size: 0.92rem;
+      color: var(--text-secondary);
+    }
+
+    /* 6 Phases Pipeline */
+    .pipeline-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 20px;
+    }
+
+    .phase-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent-cyan);
+      border-radius: 10px;
+      padding: 22px;
+    }
+
+    .phase-card.green { border-left-color: var(--accent-green); }
+    .phase-card.purple { border-left-color: var(--accent-purple); }
+    .phase-card.amber { border-left-color: var(--accent-amber); }
+
+    .phase-num {
+      font-family: monospace;
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+
+    .phase-card h3 {
+      font-size: 1.12rem;
+      margin-bottom: 8px;
+    }
+
+    .phase-card p {
+      font-size: 0.9rem;
+      color: var(--text-secondary);
+    }
+
+    /* FAQ Accordion / Cards */
+    .faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .faq-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+    }
+
+    .faq-item h3 {
+      font-size: 1.15rem;
+      color: var(--accent-amber);
+      margin-bottom: 10px;
+    }
+
+    .faq-item p {
+      color: var(--text-secondary);
+      font-size: 0.95rem;
+      margin-bottom: 10px;
+    }
+
+    .faq-item ul {
+      padding-left: 22px;
+      color: var(--text-secondary);
+      font-size: 0.94rem;
+    }
+
+    .faq-item li {
+      margin-bottom: 6px;
+    }
+
+    .faq-item strong {
+      color: var(--text-primary);
+    }
+
+    /* Interactive Measurement Modes Tabs */
+    .mode-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+
+    .mode-tab-btn {
+      padding: 11px 18px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 0.92rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .mode-tab-btn:hover {
+      border-color: var(--accent-cyan);
+      color: var(--text-primary);
+    }
+
+    .mode-tab-btn.active {
+      background: rgba(0, 229, 255, 0.14);
+      border-color: var(--accent-cyan);
+      color: var(--accent-cyan);
+      box-shadow: 0 4px 18px rgba(0, 229, 255, 0.12);
+    }
+
+    .mode-panel {
+      display: none;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 26px;
+    }
+
+    .mode-panel.active {
+      display: block;
+    }
+
+    .mode-panel h3 {
+      font-size: 1.25rem;
+      margin-bottom: 10px;
+      color: var(--text-primary);
+    }
+
+    .mode-panel p {
+      color: var(--text-secondary);
+      font-size: 0.95rem;
+      margin-bottom: 14px;
+    }
+
+    .mode-steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+      margin-top: 16px;
+    }
+
+    .mode-step-box {
+      background: rgba(10, 14, 23, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+
+    .mode-step-box h4 {
+      font-size: 0.98rem;
+      color: var(--accent-cyan);
+      margin-bottom: 8px;
+    }
+
+    .mode-step-box ul {
+      padding-left: 18px;
+      color: var(--text-secondary);
+      font-size: 0.88rem;
+    }
+
+    .mode-step-box li {
+      margin-bottom: 6px;
+    }
+
+    footer {
+      padding: 42px 0;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      color: var(--text-secondary);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="container nav-bar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Sonalyze <span style="color: var(--accent-cyan); font-weight: 600;">SmartTune</span></span>
+      </div>
+      <nav class="nav-links">
+        <a href="#telas">Telas & Gráficos</a>
+        <a href="#pipeline">Motor de 6 Fases</a>
+        <a href="#fluxo">Sequência de Medição</a>
+        <a href="#modos">Modos de Medição (Com/Sem Preset)</a>
+        <a href="#faq">FAQ Científico</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero" style="border-top: none;">
+      <div class="badge-row">
+        <span class="badge cyan">Tauri + React + .NET 8</span>
+        <span class="badge green">Motor Acústico DIMOSUS/Resonalyze v0.8.8</span>
+        <span class="badge purple">Clock DSP 48 / 96 / 192 kHz + Snap Sample</span>
+        <span class="badge amber">Alinhamento Automotivo Multi-Vias (Até 10+ Canais)</span>
+      </div>
+
+      <h1>Engenharia Acústica de Precisão Sub-Amostra para <span>Alinhamento de Tempo & Fase</span> no Carro</h1>
+      <p>
+        Substitua o ajuste na trena ou "no ouvido" por um laboratório DSP completo: deconvolução <strong>Log Sine Sweep (ESS) com Loopback</strong>, detecção de trava modal da cabine (<strong>ArrivalHonestyProbe</strong>), descoberta automática de <strong>Crossovers por Coerência γ²</strong> e otimização global de <strong>6 Estágios</strong> para Subwoofer, Kit 2/3 Vias, Center e Rear Fill.
+      </p>
+
+      <div class="hero-metrics">
+        <div class="metric-card">
+          <div class="val">-11.1 dB → -5.6 dB</div>
+          <div class="lbl">Redução média de Perda por Cancelamento de Fase (SumLoss) nas junções</div>
+        </div>
+        <div class="metric-card">
+          <div class="val">65.536 a 262.144</div>
+          <div class="lbl">Amostras circulares completas preservadas em memória (48 / 96 / 192 kHz)</div>
+        </div>
+        <div class="metric-card">
+          <div class="val">6 Estágios DSP</div>
+          <div class="lbl">Âncora, Caminhada de Junção, Ponte L/R, Trava Interaural, Polaridade 2ᴳ & Haas</div>
+        </div>
+        <div class="metric-card">
+          <div class="val">10 Vias LHD/RHD</div>
+          <div class="lbl">Simulador determinístico integrado + Sequência Guiada com Anti-Clipping dBFS</div>
+        </div>
+      </div>
+
+      <div class="hero-showcase">
+        <img src="assets/01-estudio-6-fases-spl.jpg" alt="Estúdio Automotivo Multi-Vias & Virtual DSP de 6 Fases" />
+      </div>
+    </section>
+
+    <!-- Screenshots Gallery -->
+    <section id="telas">
+      <h2 class="section-title">🖥️ Tour Visual das Telas e Gráficos Reais da Aplicação</h2>
+      <p class="section-subtitle">
+        Capturas reais da aplicação em execução no macOS mostrando o Rack DSP Virtual de 10 vias, as curvas de Soma Antes vs. Depois, a Perda Coerente (SumLoss), o Diagnóstico de Junções e o Alinhamento de Tempo e Fase.
+      </p>
+
+      <div class="gallery-grid">
+        <div class="screen-card">
+          <img src="assets/01-estudio-6-fases-spl.jpg" alt="Rack DSP Virtual e Soma SPL Antes vs Depois" />
+          <div class="screen-body">
+            <span class="screen-tag">Aba 1 • Estúdio Automotivo Multi-Vias</span>
+            <h3>1. Rack DSP Virtual & Resposta Somada (Antes vs. Depois)</h3>
+            <p>
+              Compara a soma acústica original desalinhada (tracejado vermelho cheio de cancelamentos) contra o sistema alinhado pelas 6 fases (verde brilhante), exibindo também o Palco Esquerdo e Direito e a tabela completa de HPF, LPF, All-Pass, Delay (ms/cm/samples), Polaridade e Ganho.
+            </p>
+          </div>
+        </div>
+
+        <div class="screen-card">
+          <img src="assets/02-perda-soma-coerente.jpg" alt="Perda de Soma Coerente SumLossCurve" />
+          <div class="screen-body">
+            <span class="screen-tag">Termômetro de Fase</span>
+            <h3>2. Perda de Soma Coerente (SumLossCurve dB)</h3>
+            <p>
+              Mostra exatamente onde os alto-falantes estavam brigando em contra-fase (vales vermelhos de até -15 dB) e como o alinhamento de fase recupera a energia construtiva aproximando a curva da linha ideal de <strong>0 dB</strong>.
+            </p>
+          </div>
+        </div>
+
+        <div class="screen-card">
+          <img src="assets/03-fase-fdw-vias.jpg" alt="Fase Acústica FDW das Vias no Rack DSP" />
+          <div class="screen-body">
+            <span class="screen-tag">Janelamento Dependente de Frequência</span>
+            <h3>3. Fase Acústica FDW de Todas as Vias</h3>
+            <p>
+              Exibe as curvas de fase com janela dependente da frequência (FDW — 15 ciclos) de todos os canais simultaneamente, permitindo verificar visualmente o paralelismo de fase nos cruzamentos entre Subwoofer, Midbass, Midrange e Tweeter.
+            </p>
+          </div>
+        </div>
+
+        <div class="screen-card">
+          <img src="assets/04-diagnostico-juncoes.jpg" alt="Diagnóstico de Junções e Auto-Sintonizador" />
+          <div class="screen-body">
+            <span class="screen-tag">Otimização de Crossover</span>
+            <h3>4. Diagnóstico de Junções & Auto-Sintonizar Corte</h3>
+            <p>
+              Cada cruzamento (ex.: <em>Sub + Midbass @ 80Hz</em>, <em>Midbass + Midrange @ 319Hz</em>, <em>Midrange + Tweeter @ 3167Hz</em>) recebe um cartão com eficiência de fase em % e o botão <strong>🔧 Auto-Sintonizar Corte na Junção</strong> que testa famílias e slopes (12 a 48 dB/oct) automaticamente.
+            </p>
+          </div>
+        </div>
+
+        <div class="screen-card">
+          <img src="assets/05-time-alignment-chegada.jpg" alt="Alinhamento de Tempo Pares e ArrivalHonestyProbe" />
+          <div class="screen-body">
+            <span class="screen-tag">Aba 2 • TimeAlignmentForm Oficial</span>
+            <h3>5. Chegada Acústica, Banda Compartilhada & ArrivalHonestyProbe</h3>
+            <p>
+              Filtra os impulsos na banda compartilhada (Auto Shared Band), certifica se o pico do Subwoofer é som direto (<strong>✅ Verified</strong>) ou ressonância da cabine (<strong>⚠️ Modal Latch</strong>), e indica intuitivamente se você deve inverter o <strong>MAIN (Subwoofer)</strong> ou o <strong>COMPARE</strong>.
+            </p>
+          </div>
+        </div>
+
+        <div class="screen-card">
+          <img src="assets/06-juncao-fase-lobulo.jpg" alt="Junção de Fase e Lóbulo All-Pass" />
+          <div class="screen-body">
+            <span class="screen-tag">Simulador de Junção Par-a-Par</span>
+            <h3>6. Junção de Fase, Lóbulo & Filtros All-Pass</h3>
+            <p>
+              Permite simular em tempo real crossovers Linkwitz-Riley, Butterworth ou Bessel, rotação de fase (0°–180°) e filtros All-Pass de 1ª ou 2ª ordem entre duas vias, exibindo o ganho líquido em dB na zona de transição.
+            </p>
+          </div>
+        </div>
+
+        <div class="screen-card">
+          <img src="assets/07-analise-spl-coerencia.jpg" alt="Análise Acústica SPL e Coerência" />
+          <div class="screen-body">
+            <span class="screen-tag">Aba 3 • Analisador Acústico</span>
+            <h3>7. Curvas de SPL + Coerência Magnitude-Quadrática (γ²)</h3>
+            <p>
+              Sobrepõe a magnitude suavizada (1/6 de oitava) e a Coerência γ² (0 a 1), garantindo que o motor nunca tente alinhar fase em frequências dominadas por ruído ou cancelamento severo da cabine.
+            </p>
+          </div>
+        </div>
+
+        <div class="screen-card">
+          <img src="assets/08-fase-fdw-group-delay.jpg" alt="Fase FDW, Fase Mínima e Excesso de Fase" />
+          <div class="screen-body">
+            <span class="screen-tag">Decomposição de Hilbert</span>
+            <h3>8. Fase FDW, Fase Mínima, Excesso de Fase & Group Delay</h3>
+            <p>
+              Separa a fase mínima do transdutor/caixa do excesso de fase (tempo de voo puro + reflexões), além de exibir Group Delay (ms), Impulso (%), Envelope ETC (dB) e Step Response.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6-Phase Pipeline -->
+    <section id="pipeline">
+      <h2 class="section-title">⚙️ Como Funciona o Motor Automotivo de 6 Estágios</h2>
+      <p class="section-subtitle">
+        Extraído integralmente da biblioteca científica <code>Resonalyze.Dsp</code> e expandido para geometria automotiva LHD/RHD de até 10+ vias.
+      </p>
+
+      <div class="pipeline-grid">
+        <div class="phase-card">
+          <div class="phase-num">Estágio 01</div>
+          <h3>Eleição da Âncora Acústica</h3>
+          <p>
+            Analisa os canais do lado distante do motorista (Direito em carros LHD; Esquerdo em carros RHD) e elege o <strong>Midrange</strong> com chegada limpa certificada pelo <code>ArrivalHonestyProbe</code> como referência inicial de fase.
+          </p>
+        </div>
+
+        <div class="phase-card">
+          <div class="phase-num">Estágio 02</div>
+          <h3>Caminhada pelas Junções Adjacentes</h3>
+          <p>
+            Propaga o alinhamento em cadeia onde os alto-falantes realmente se cruzam: <strong>Midrange ↔ Tweeter</strong> (agudos), depois <strong>Midrange ↔ Midbass</strong> (médio-graves) e por fim <strong>Midbass ↔ Subwoofer</strong> (subgraves).
+          </p>
+        </div>
+
+        <div class="phase-card green">
+          <div class="phase-num" style="color: var(--accent-green);">Estágio 03</div>
+          <h3>Ponte Estéreo Esquerda / Direita</h3>
+          <p>
+            Calcula o atraso interaural exato entre a âncora distante e a âncora próxima do motorista, somando o <em>Offset de Palco (ms)</em> desejado para cravar a voz no centro do painel.
+          </p>
+        </div>
+
+        <div class="phase-card green">
+          <div class="phase-num" style="color: var(--accent-green);">Estágio 04</div>
+          <h3>Trava Interaural do Lado Oposto</h3>
+          <p>
+            Alinha as vias do lado próximo ao motorista preservando a mesma coerência inter-vias do lado de referência, evitando que o palco desfie ou mude de posição entre graves, médios e agudos.
+          </p>
+        </div>
+
+        <div class="phase-card purple">
+          <div class="phase-num" style="color: var(--accent-purple);">Estágio 05</div>
+          <h3>Busca Global de Polaridade (2ᴳ) + Center & Haas</h3>
+          <p>
+            Testa todas as combinações possíveis de polaridade normal/invertida entre os grupos, executa o refino sub-amostra de delay, alinha o <strong>Canal Central</strong> e aplica o atraso de <strong>Precedência de Haas (+9 a +15 ms)</strong> no Rear Fill.
+          </p>
+        </div>
+
+        <div class="phase-card amber">
+          <div class="phase-num" style="color: var(--accent-amber);">Estágio 06</div>
+          <h3>Normalização Causal (0,00 ms no Subwoofer) & Ganhos</h3>
+          <p>
+            Converte todos os tempos relativos para atrasos positivos causais (definindo a via mais atrasada — o Subwoofer — como <strong>0,00 ms</strong>), aplica quantização opcional <code>Snap Sample</code> (48/96/192 kHz) e equilibra os ganhos em dB.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Guided Sequence & Anti-Clipping -->
+    <section id="fluxo">
+      <h2 class="section-title">🎯 Assistente de Sequência Guiada & Medidor Anti-Clipping (dBFS)</h2>
+      <p class="section-subtitle">
+        Para medir o carro no mundo real sem risco de queimar tweeters ou gravar sinais distorcidos, a barra lateral esquerda conta com automação completa:
+      </p>
+
+      <div class="pipeline-grid">
+        <div class="phase-card green">
+          <div class="phase-num" style="color: var(--accent-green);">Passo 1 • Pré-Sweep</div>
+          <h3>🎚️ Medidor de Nível & Anti-Clipping (Mic / Loopback)</h3>
+          <p>
+            Antes de disparar a varredura, clique em <strong>Testar Nível</strong>. O sistema emite um pulso seguro (-12 dBFS) e exibe barras visuais em dBFS para o Microfone e para o cabo de Loopback, avisando imediatamente se houver risco de saturação digital (0 dBFS) ou se o cabo de referência estiver desconectado.
+          </p>
+        </div>
+
+        <div class="phase-card">
+          <div class="phase-num">Passo 2 • Sequência Automática</div>
+          <h3>🔊 10 Passos Nomeados com Auto-Avanço</h3>
+          <p>
+            Guia você na ordem exata: <strong>1. Subwoofer → 2. Midbass FL → 3. Midbass FR → 4. Midrange FL → 5. Midrange FR → 6. Tweeter FL → 7. Tweeter FR → 8. Center → 9/10. Rear Fill</strong>. Cada medição já recebe o nome correto e as tags de Zona, Lado e Papel no Rack DSP.
+          </p>
+        </div>
+
+        <div class="phase-card amber">
+          <div class="phase-num" style="color: var(--accent-amber);">Passo 3 • Proteção de Tweeter</div>
+          <h3>🛡️ Compensação Automática de HPF Protetor</h3>
+          <p>
+            Ao chegar nos passos <strong>6. Tweeter FL</strong> e <strong>7. Tweeter FR</strong>, o assistente ativa automaticamente a compensação matemática <code>ProtectiveHighPassCompensation</code> (ex.: Butterworth 1200 Hz 24 dB/oct), permitindo medir o Tweeter protegido no DSP sem distorcer sua fase real!
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Measurement Modes Section -->
+    <section id="modos">
+      <h2 class="section-title">🧭 Modos de Medição na Prática (Abas Interativas)</h2>
+      <p class="section-subtitle">
+        Escolha abaixo o seu cenário real — se está fazendo o projeto do zero ou se já tem um preset pronto com EQ e Crossover no seu DSP físico — e veja a sequência exata:
+      </p>
+
+      <div class="mode-tabs">
+        <button class="mode-tab-btn active" onclick="switchModeTab('zero', this)">🟢 Modo 1: Projeto do Zero (Sem Preset)</button>
+        <button class="mode-tab-btn" onclick="switchModeTab('preset', this)">🟣 Modo 2: Já Tenho Preset com EQ &amp; Crossover</button>
+        <button class="mode-tab-btn" onclick="switchModeTab('soma', this)">🧮 Sequência de Soma de Delays (1-Clique vs. Manual)</button>
+      </div>
+
+      <!-- Tab 1: Projeto do Zero -->
+      <div id="mode-zero" class="mode-panel active">
+        <h3>🟢 Modo 1: Medindo do Zero (Resposta Bruta para o Computador Descobrir os Crossovers)</h3>
+        <p>
+          Ideal quando você quer que o Resonalyze.Tauri meça a extensão real de cada alto-falante dentro da cabine e utilize o <strong><code>⚡ 1. Auto-Setup Crossovers</code></strong> e o <strong><code>🔧 Auto-Sintonizar Corte</code></strong> para encontrar os melhores filtros HPF/LPF antes de digitar no DSP físico.
+        </p>
+        <div class="mode-steps">
+          <div class="mode-step-box">
+            <h4>1. O que configurar no DSP Físico</h4>
+            <ul>
+              <li><strong>Delays:</strong> Todos em <code>0,00 ms</code>;</li>
+              <li><strong>Polaridades:</strong> Todas em <code>Normal (+)</code>;</li>
+              <li><strong>Equalizador (EQ):</strong> <code>OFF / Bypass</code> em todas as vias;</li>
+              <li><strong>Crossovers (HPF/LPF):</strong> Desligados no Sub, Midbass e Midrange. Nos <strong>Tweeters</strong>, mantenha um HPF de segurança (ex.: <code>BW 1200 Hz 24 dB/oct</code>).</li>
+            </ul>
+          </div>
+          <div class="mode-step-box">
+            <h4>2. Como medir no Resonalyze</h4>
+            <ul>
+              <li>Use o <strong>Assistente de Sequência Guiada (1 a 10)</strong>;</li>
+              <li>Nos passos <strong>6 e 7 (Tweeters)</strong>, o sistema ativa sozinho o <code>🛡️ HPF Protetor</code> para descontar a fase do filtro de proteção;</li>
+              <li>Meça canal por canal com cabo de Loopback ativo.</li>
+            </ul>
+          </div>
+          <div class="mode-step-box">
+            <h4>3. Como alinhar e exportar</h4>
+            <ul>
+              <li>Abra o <strong>🚗 Estúdio Automotivo (6 Fases)</strong>;</li>
+              <li>Clique em <strong><code>⚡ 1. Auto-Setup Crossovers</code></strong>;</li>
+              <li>Clique em <strong><code>🎯 2. AUTO-ALINHAR (6 FASES)</code></strong>;</li>
+              <li>Copie os <strong>HPF, LPF, Delays (ms/cm), Polaridades e Ganhos</strong> da tabela direto para o seu DSP!</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Já Tenho Preset -->
+      <div id="mode-preset" class="mode-panel">
+        <h3>🟣 Modo 2: Já Tenho um Preset Pronto com EQ e Crossover no DSP Físico</h3>
+        <p>
+          Ideal quando você <strong>já tem os pontos de Crossover (HPF/LPF) e o seu Equalizador (EQ) prontos no processador físico</strong> do carro e quer medir o sistema como está para cravar o <strong>Alinhamento de Tempo, Fase e Polaridade</strong> daquele preset.
+        </p>
+        <div class="mode-steps">
+          <div class="mode-step-box">
+            <h4>1. No DSP Físico antes de medir</h4>
+            <ul>
+              <li><strong>Delays:</strong> Zere todos para <code>0,00 ms</code> e deixe as Polaridades em <code>+</code>;</li>
+              <li><strong>Crossovers (HPF/LPF):</strong> <strong>MANTENHA LIGADOS!</strong> O microfone já vai gravar cada falante com a rotação de fase real do seu crossover físico (desmarque o <em>HPF Protetor</em> na barra esquerda);</li>
+              <li><strong>Equalizador (EQ):</strong> Se tiver filtros individuais muito agressivos bem em cima do corte, dê <em>Bypass</em> temporário durante o sweep e religue ao final.</li>
+            </ul>
+          </div>
+          <div class="mode-step-box">
+            <h4>2. Evite o "Duplo Crossover" no App</h4>
+            <ul>
+              <li>Como o som já veio filtrado pelo DSP do carro, <strong>não aplique outro filtro virtual por cima no computador</strong>;</li>
+              <li>No <strong>🚗 Estúdio 6 Fases</strong>, clique no botão rápido <strong><code>🧹 Já Cortado no DSP (HPF/LPF Off)</code></strong> — ele limpa todos os filtros virtuais para <code>Off</code> em 1 clique!</li>
+              <li>Ou na aba <strong>2. Junção de Fase</strong>, selecione <strong><code>Filtro Virtual: Sem Filtro Adicional (Acústico Puro)</code></strong>.</li>
+            </ul>
+          </div>
+          <div class="mode-step-box">
+            <h4>3. Alinhamento em 1 Clique</h4>
+            <ul>
+              <li>Clique em <strong><code>🎯 2. AUTO-ALINHAR (6 FASES)</code></strong>;</li>
+              <li>O motor analisa as transições reais do seu preset e já entrega a tabela final com o <strong>Subwoofer em <code>0,00 ms</code></strong> e todos os delays acumulados prontos para digitar no DSP!</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Sequência de Soma de Delays -->
+      <div id="mode-soma" class="mode-panel">
+        <h3>🧮 Como Funciona a Sequência de Soma de Delays (Automático vs. Manual Passo a Passo)</h3>
+        <p>
+          Preciso ir somando o delay de cada falante individualmente começando pelo Tweeter ou pelo Subwoofer? Veja as duas formas de trabalhar:
+        </p>
+        <div class="mode-steps">
+          <div class="mode-step-box">
+            <h4>⚡ Caminho A: Automático em 1 Clique (Estúdio 6 Fases)</h4>
+            <ul>
+              <li>Você <strong>não precisa somar nada na mão</strong> nem fazer na calculadora!</li>
+              <li>Ao clicar em <strong><code>🎯 2. AUTO-ALINHAR (6 FASES)</code></strong>, o motor caminha por todas as junções (<code>Midrange ↔ Tweeter</code>, <code>Midrange ↔ Midbass</code>, <code>Midbass ↔ Sub</code>), faz a ponte Estéreo L/R e no <strong>Estágio 6</strong> já entrega o valor final acumulado de cada canal com o <strong>Subwoofer cravado em <code>0,00 ms</code></strong>.</li>
+            </ul>
+          </div>
+          <div class="mode-step-box">
+            <h4>🔧 Caminho B: Manual Subindo do Subwoofer = 0,00 ms (Mais Fácil)</h4>
+            <ul>
+              <li>Na aba <strong>2. Junção de Fase &amp; Lóbulo</strong>, comece pelo falante mais atrasado (<strong>Subwoofer = <code>0,00 ms</code></strong>) para nunca ter número negativo:</li>
+              <li><strong>1º (80 Hz):</strong> <code>Main = Sub (0 ms)</code> vs <code>Midbass FR</code> → achou <code>+4,20 ms</code> (Midbass FR = <strong>4,20 ms</strong>);</li>
+              <li><strong>2º (320 Hz):</strong> <code>Main = Midbass FR</code> vs <code>Midrange FR</code> → achou <code>+0,85 ms</code> → some <code>4,20 + 0,85</code> = <strong>5,05 ms</strong> no Midrange FR;</li>
+              <li><strong>3º (3000 Hz):</strong> <code>Main = Midrange FR</code> vs <code>Tweeter FR</code> → achou <code>+0,15 ms</code> → some <code>5,05 + 0,15</code> = <strong>5,20 ms</strong> no Tweeter FR!</li>
+            </ul>
+          </div>
+          <div class="mode-step-box">
+            <h4>🔽 E se eu começar pelo Tweeter descendo até o Sub?</h4>
+            <ul>
+              <li>Também funciona! Se você alinhar <code>Tweeter → Midrange</code>, depois <code>Midrange → Midbass</code> e por fim <code>Midbass → Subwoofer</code>, você acumulará os atrasos das vias rápidas em relação às mais lentas e, no último passo, somará o atraso até o Subwoofer em todas as vias da frente para que o <strong>Subwoofer termine em <code>0,00 ms</code></strong>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Scientific FAQ -->
+    <section id="faq">
+      <h2 class="section-title">🧠 Perguntas & Respostas Científicas (FAQ de Acústica Automotiva)</h2>
+      <p class="section-subtitle">
+        Entenda os fundamentos matemáticos e acústicos por trás das decisões do Resonalyze.Tauri.
+      </p>
+
+      <div class="faq-list">
+        <div class="faq-item">
+          <h3>1. Por que o alinhamento de fase caminha do Midrange → Tweeter → Midbass → Subwoofer, mas no final o Subwoofer fica com 0,00 ms?</h3>
+          <p>
+            Porque <strong>alinhamento de fase nas junções</strong> e <strong>referência causal de delay no DSP</strong> são duas etapas complementares:
+          </p>
+          <ul>
+            <li><strong>Na Fase Acústica (Estágios 1 e 2):</strong> Duas vias só podem ser alinhadas em fase na faixa de frequência onde <strong>tocam juntas</strong> (a zona do crossover). O Tweeter (3.000 Hz+) não toca junto com o Subwoofer (40–80 Hz). Por isso o motor ancora no <strong>Midrange</strong> (onde o pulso acústico é mais limpo e livre de ressonância modal) e alinha em cadeia: <code>Midrange ↔ Tweeter</code>, depois <code>Midrange ↔ Midbass</code> e por fim <code>Midbass ↔ Subwoofer</code>.</li>
+            <li><strong>No Relógio do DSP (Estágio 6):</strong> Depois que todas as diferenças de tempo já foram descobertas, nenhum DSP físico aceita "delay negativo" (não é possível adiantar o som do Subwoofer no tempo). Então o software pega a via mais atrasada do carro (o <strong>Subwoofer no porta-malas</strong>), define-a como <strong>0,00 ms</strong> e soma a diferença exata em todas as vias da frente — mantendo 100% intacto o alinhamento entre todos os pares!</li>
+          </ul>
+        </div>
+
+        <div class="faq-item">
+          <h3>2. Quando o Subwoofer (Main) está contra-fase com a frente, como sei que devo inverter apenas o Subwoofer e não todos os outros canais?</h3>
+          <p>
+            Se as vias frontais já estão em fase positiva entre si e apenas o Subwoofer está defasado, inverter todas as vias frontais seria contraintuitivo e trabalhoso. Na <strong>Aba 2 (Alinhamento de Tempo & Fase)</strong>, o Resonalyze.Tauri resolve isso automaticamente:
+          </p>
+          <ul>
+            <li>Exibe o badge individual do pulso medido debaixo de cada seletor: <strong><code>Pulso: + Positivo</code></strong> ou <strong><code>Pulso: − Invertido</code></strong>;</li>
+            <li>Quando a inversão de 180° é necessária e o <code>Main</code> é o Subwoofer (ou possui pulso negativo), o painel recomenda explicitamente: <strong><code>🔄 INVERTER MAIN (Subwoofer)</code></strong>, orientando você a inverter apenas o Subwoofer no DSP.</li>
+          </ul>
+        </div>
+
+        <div class="faq-item">
+          <h3>3. O aplicativo consegue identificar sozinho qual é o ponto de Crossover ideal?</h3>
+          <p>
+            <strong>Sim!</strong> Através de dois recursos complementares:
+          </p>
+          <ul>
+            <li><strong><code>⚡ 1. Auto-Setup Crossovers (Coerência)</code>:</strong> Analisa a resposta em frequência e a Coerência γ² de cada alto-falante, detectando onde cada via tem energia limpa e posicionando os cortes HPF/LPF na média geométrica da zona de sobreposição segura;</li>
+            <li><strong><code>🔧 Auto-Sintonizar Corte na Junção</code>:</strong> Disponível em cada cartão da aba <em>Diagnóstico de Junções</em>, testa dezenas de frequências (±15%) e topologias (Linkwitz-Riley / Butterworth de 12 a 48 dB/oct) simulando o re-alinhamento de fase completo para encontrar o corte com máxima eficiência construtiva.</li>
+          </ul>
+        </div>
+
+        <div class="faq-item">
+          <h3>4. Para medir e validar o Crossover, o Equalizador (EQ) precisa estar desligado? E por que usar Log Sine Sweep em vez de Pink Noise (Ruído Rosa)?</h3>
+          <ul>
+            <li><strong>Equalizador (EQ) sempre em OFF / Bypass durante a medição:</strong> Filtros de EQ alteram a fase e o Group Delay. Meça sempre com EQ desligado, faça o Crossover e o Alinhamento de Tempo/Fase no Resonalyze, e deixe a equalização fina para o último passo.</li>
+            <li><strong>Por que o <code>Log Sine Sweep (ESS) + Loopback</code> é superior ao <code>Pink Noise</code> para Crossover e Fase:</strong> O Ruído Rosa em um RTA comum mostra apenas barras de volume (SPL) sem referência de tempo zero (t=0) e mistura distorção harmônica com o sinal. Já o <strong>Log Sine Sweep de 5 segundos com Loopback</strong> extrai a <strong>Resposta ao Impulso Complexa h(t)</strong> exata e rejeita distorções harmônicas (Método de Farina). Com essa única medição salva, o <strong>Rack DSP Virtual</strong> simula instantaneamente infinitos pontos de crossover, slopes e delays na tela do computador sem precisar repetir ruído no carro!</li>
+          </ul>
+        </div>
+
+        <div class="faq-item">
+          <h3>5. Qual a diferença entre "1. Chegada &amp; Envelope (TimeAlignment)", "2. Junção de Fase &amp; Lóbulo (Pares)" e o "🚗 Estúdio Multi-Vias (6 Fases)"? Qual devo usar?</h3>
+          <ul>
+            <li><strong><code>1. Chegada &amp; Envelope (TimeAlignmentForm Oficial)</code>:</strong> Olha para o <strong>tempo de chegada (ms)</strong> filtrado na banda compartilhada entre os dois falantes + correlação <code>GCC-PHAT</code> + sonda <code>ArrivalHonestyProbe</code> (que certifica se o pico do Subwoofer é som direto <code>✅ Verified</code> ou ressonância da cabine <code>⚠️ Modal Latch</code>). Use para alinhar <strong>pares da mesma família (Esquerda vs. Direita)</strong> e verificar a polaridade bruta do pulso.</li>
+            <li><strong><code>2. Junção de Fase &amp; Lóbulo (Pares)</code>:</strong> Olha para a <strong>frequência de Crossover (Fc Hz) entre vias diferentes</strong> (ex.: <code>Sub + Midbass @ 80 Hz</code>, <code>Midbass + Midrange @ 320 Hz</code>, <code>Midrange + Tweeter @ 3000 Hz</code>). Como os filtros HPF e LPF giram a fase de forma diferente, esta aba busca o delay fino, a polaridade e o filtro All-Pass que entregam o <strong>máximo ganho de soma em fase na transição</strong>.</li>
+            <li><strong><code>🚗 Estúdio Automotivo Multi-Vias (6 Fases)</code>:</strong> É o <strong>orquestrador completo recomendado após medir o carro</strong>. Ele une a chegada temporal (Aba 1) e o alinhamento de fase nas junções (Aba 2) para todos os canais simultaneamente em 1 clique!</li>
+          </ul>
+        </div>
+
+        <div class="faq-item">
+          <h3>6. Se eu já tenho um preset com EQ e Crossover aplicados no DSP físico, como devo fazer para alinhar Tempo e Fase?</h3>
+          <ul>
+            <li><strong>No DSP físico:</strong> Zere apenas os Delays (<code>0,00 ms</code>), mantenha os <strong>Crossovers do seu preset LIGADOS</strong> e dê Bypass temporário em EQs individuais pesados sobre a região de corte.</li>
+            <li><strong>No Resonalyze.Tauri:</strong> Para não aplicar um filtro virtual em cima do filtro que já veio gravado do seu DSP físico (evitando "duplo crossover"), clique no botão <strong><code>🧹 Já Cortado no DSP (HPF/LPF Off)</code></strong> no Estúdio 6 Fases (ou escolha <code>Sem Filtro Adicional (Acústico Puro)</code> na Aba 2) e clique em <strong><code>🎯 2. AUTO-ALINHAR (6 FASES)</code></strong>. O software calcula e soma todos os delays automaticamente com o Subwoofer em <code>0,00 ms</code>!</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <p><strong>Sonalyze SmartTune (SonalyzeSmartTune)</strong> — Plataforma de Acerto Acústico Inteligente baseada no motor científico aberto <code>DIMOSUS/Resonalyze (v0.8.8)</code>.</p>
+      <p style="margin-top: 6px;">Construído com Tauri (Rust) • React & TypeScript • Apache ECharts • .NET 8 DSP Engine • PortAudio CoreAudio.</p>
+    </div>
+  </footer>
+
+  <script>
+    function switchModeTab(modeId, btnEl) {
+      document.querySelectorAll('.mode-panel').forEach(function(panel) {
+        panel.classList.remove('active');
+      });
+      document.querySelectorAll('.mode-tab-btn').forEach(function(btn) {
+        btn.classList.remove('active');
+      });
+      var target = document.getElementById('mode-' + modeId);
+      if (target) target.classList.add('active');
+      if (btnEl) btnEl.classList.add('active');
+    }
+  </script>
+</body>
+</html>

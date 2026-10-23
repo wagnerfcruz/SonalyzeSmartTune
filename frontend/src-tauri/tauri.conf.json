@@ -6,7 +6,7 @@
     "distDir": "../dist"
   },
   "package": {
-    "productName": "Resonalyze",
+    "productName": "SonalyzeSmartTune",
     "version": "1.0.0"
   },
   "tauri": {
@@ -48,7 +48,7 @@
       {
         "fullscreen": false,
         "resizable": true,
-        "title": "Resonalyze (Mac Edition)",
+        "title": "Sonalyze SmartTune",
         "width": 1280,
         "height": 800
       }

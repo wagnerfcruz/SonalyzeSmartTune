@@ -11,7 +11,8 @@ public enum AudioCaptureAnomalies
     None = 0,
     CaptureDiscontinuity = 1 << 0,
     CaptureTimestampError = 1 << 1,
-    RenderUnderrun = 1 << 2
+    RenderUnderrun = 1 << 2,
+    SignalClipping = 1 << 3
 }
 
 /// <summary>
