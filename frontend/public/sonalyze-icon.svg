@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Deep Studio Obsidian Squircle Gradient -->
+    <radialGradient id="bgGrad" cx="50%" cy="35%" r="75%">
+      <stop offset="0%" stop-color="#17243A" />
+      <stop offset="55%" stop-color="#0C1320" />
+      <stop offset="100%" stop-color="#070A10" />
+    </radialGradient>
+
+    <!-- Ambient Core Glow -->
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="45%">
+      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.25" />
+      <stop offset="50%" stop-color="#00E676" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Primary Sonalyze Wave Gradient (Cyan -> Emerald) -->
+    <linearGradient id="wavePrimary" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00B0FF" />
+      <stop offset="45%" stop-color="#00E5FF" />
+      <stop offset="100%" stop-color="#00E676" />
+    </linearGradient>
+
+    <!-- Secondary Phase Wave Gradient (Purple -> Cyan) -->
+    <linearGradient id="waveSecondary" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#B388FF" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#00E5FF" stop-opacity="0.75" />
+      <stop offset="100%" stop-color="#00E676" stop-opacity="0.9" />
+    </linearGradient>
+
+    <!-- SmartTune Precision Ring Gradient -->
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.85" />
+      <stop offset="50%" stop-color="#23354D" stop-opacity="0.4" />
+      <stop offset="100%" stop-color="#00E676" stop-opacity="0.85" />
+    </linearGradient>
+
+    <!-- Outer Squircle Border Gradient -->
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#1E293B" stop-opacity="0.3" />
+      <stop offset="100%" stop-color="#00E676" stop-opacity="0.55" />
+    </linearGradient>
+
+    <!-- Soft Neon Drop Shadow -->
+    <filter id="neonGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="16" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <!-- macOS Rounded Squircle Base -->
+  <rect x="44" y="44" width="936" height="936" rx="215" ry="215" fill="url(#bgGrad)" stroke="url(#borderGrad)" stroke-width="10" />
+
+  <!-- Subtle Acoustic Grid Inside Icon -->
+  <circle cx="512" cy="512" r="420" fill="url(#coreGlow)" />
+  <circle cx="512" cy="512" r="355" fill="none" stroke="url(#ringGrad)" stroke-width="5" stroke-dasharray="14 22" opacity="0.7" />
+  <circle cx="512" cy="512" r="310" fill="none" stroke="#1E2D42" stroke-width="3" />
+  <circle cx="512" cy="512" r="210" fill="none" stroke="#1E2D42" stroke-width="2" stroke-dasharray="6 10" />
+
+  <!-- SmartTune Target Axis Crosshairs -->
+  <line x1="150" y1="512" x2="874" y2="512" stroke="#00E5FF" stroke-width="2" stroke-opacity="0.22" />
+  <line x1="512" y1="150" x2="512" y2="874" stroke="#00E5FF" stroke-width="2" stroke-opacity="0.22" />
+
+  <!-- Outer Precision Tuning Arc (Top-Right & Bottom-Left) -->
+  <path d="M 261 261 A 355 355 0 0 1 763 261" fill="none" stroke="url(#wavePrimary)" stroke-width="12" stroke-linecap="round" opacity="0.9" />
+  <path d="M 763 763 A 355 355 0 0 1 261 763" fill="none" stroke="url(#waveSecondary)" stroke-width="10" stroke-linecap="round" opacity="0.75" />
+
+  <!-- Secondary Acoustic Reference Wave (Out-of-phase before alignment) -->
+  <path d="M 210 580 C 295 360, 390 660, 512 512 C 634 364, 729 664, 814 444"
+        fill="none" stroke="url(#waveSecondary)" stroke-width="18" stroke-linecap="round" stroke-dasharray="22 18" opacity="0.65" />
+
+  <!-- Primary Coherent Sonalyze Wave + Stylized 'S' Impulse Peak -->
+  <path d="M 205 512
+           C 265 512, 300 695, 372 695
+           C 448 695, 470 250, 512 250
+           C 554 250, 576 740, 652 740
+           C 724 740, 759 512, 819 512"
+        fill="none" stroke="url(#wavePrimary)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round" filter="url(#neonGlow)" />
+
+  <!-- Coherent Phase Lock Nodes (SmartTune Lock Points) -->
+  <circle cx="512" cy="250" r="24" fill="#00E676" stroke="#090D14" stroke-width="8" />
+  <circle cx="372" cy="695" r="18" fill="#00E5FF" stroke="#090D14" stroke-width="6" />
+  <circle cx="652" cy="740" r="18" fill="#00E5FF" stroke="#090D14" stroke-width="6" />
+
+  <!-- Top Right SmartTune Spark / Calibration Badge -->
+  <circle cx="763" cy="261" r="16" fill="#00E676" />
+  <circle cx="261" cy="763" r="14" fill="#B388FF" />
+</svg>

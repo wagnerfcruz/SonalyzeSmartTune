@@ -823,10 +823,24 @@ function App() {
       {/* Top Toolbar */}
       <div className="toolbar" style={{ position: 'relative', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 12px', gap: '10px', flexWrap: 'wrap' }}>
         <div className="toolbar-group" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginRight: '4px', paddingRight: '10px', borderRight: '1px solid #30363d' }}>
-            <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#00e5ff', boxShadow: '0 0 8px #00e5ff', display: 'inline-block' }} />
-            <span style={{ fontWeight: 800, fontSize: '13px', color: '#f1f5f9', letterSpacing: '0.3px' }}>
-              Sonalyze <span style={{ color: '#00e5ff', fontWeight: 600 }}>SmartTune</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginRight: '4px', paddingRight: '10px', borderRight: '1px solid #30363d' }}>
+            <img
+              src="/sonalyze-app-icon.png"
+              alt="Sonalyze SmartTune"
+              style={{ width: '24px', height: '24px', borderRadius: '6px', boxShadow: '0 0 10px rgba(0, 229, 255, 0.35)' }}
+            />
+            <span style={{ fontWeight: 800, fontSize: '13.5px', color: '#f8fafc', letterSpacing: '-0.2px' }}>
+              Sonalyze{' '}
+              <span
+                style={{
+                  background: 'linear-gradient(90deg, #00e5ff, #00e676)',
+                  WebkitBackgroundClip: 'text',
+                  WebkitTextFillColor: 'transparent',
+                  fontWeight: 800
+                }}
+              >
+                SmartTune
+              </span>
             </span>
           </div>
           <button

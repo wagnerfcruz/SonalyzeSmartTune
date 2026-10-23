@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sonalyze SmartTune (SonalyzeSmartTune) — Acerto Acústico Inteligente & DSP Studio</title>
+  <link rel="icon" type="image/png" href="assets/sonalyze-app-icon.png" />
+  <title>Sonalyze SmartTune — Acerto Acústico Inteligente & DSP Studio</title>
   <style>
     :root {
       --bg-main: #090d14;
@@ -447,8 +448,15 @@
   <header>
     <div class="container nav-bar">
       <div class="brand">
-        <span class="brand-dot"></span>
-        <span>Sonalyze <span style="color: var(--accent-cyan); font-weight: 600;">SmartTune</span></span>
+        <img src="assets/sonalyze-app-icon.png" alt="Sonalyze SmartTune Icon" style="width: 38px; height: 38px; border-radius: 9px; box-shadow: 0 0 16px rgba(0, 229, 255, 0.35);" />
+        <div style="display: flex; flex-direction: column; line-height: 1.1;">
+          <span style="font-size: 1.22rem; font-weight: 850; letter-spacing: -0.02em; color: #f8fafc;">
+            Sonalyze <span style="background: linear-gradient(90deg, var(--accent-cyan), var(--accent-green)); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">SmartTune</span>
+          </span>
+          <span style="font-size: 0.65rem; font-weight: 700; letter-spacing: 0.12em; color: var(--text-secondary); text-transform: uppercase;">
+            Intelligent Acoustic &amp; DSP Studio
+          </span>
+        </div>
       </div>
       <nav class="nav-links">
         <a href="#telas">Telas & Gráficos</a>
@@ -463,6 +471,25 @@
   <main class="container">
     <!-- Hero -->
     <section class="hero" style="border-top: none;">
+      <!-- Brand Identity Hero Lockup -->
+      <div style="display: flex; justify-content: center; align-items: center; gap: 24px; flex-wrap: wrap; margin-bottom: 28px;">
+        <div style="display: flex; align-items: center; gap: 18px; background: rgba(17, 24, 36, 0.85); border: 1px solid rgba(0, 229, 255, 0.3); border-radius: 22px; padding: 14px 24px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);">
+          <img src="assets/sonalyze-app-icon.png" alt="Ícone do Aplicativo Sonalyze SmartTune" style="width: 82px; height: 82px; border-radius: 18px; box-shadow: 0 8px 24px rgba(0, 229, 255, 0.25);" />
+          <img src="assets/sonalyze-brand-3d.png" alt="Emblema 3D Studio Sonalyze SmartTune" style="width: 82px; height: 82px; border-radius: 18px; border: 1px solid rgba(0, 230, 118, 0.35); box-shadow: 0 8px 24px rgba(0, 230, 118, 0.2);" />
+          <div style="text-align: left; padding-left: 6px;">
+            <div style="font-size: 0.72rem; font-weight: 800; letter-spacing: 0.14em; color: var(--accent-green); text-transform: uppercase; margin-bottom: 2px;">
+              SUÍTE ACÚSTICA AUTOMOTIVA &amp; HOME STUDIO
+            </div>
+            <div style="font-size: 2rem; font-weight: 900; letter-spacing: -0.03em; line-height: 1.05; color: #f8fafc;">
+              Sonalyze <span style="background: linear-gradient(90deg, var(--accent-cyan), var(--accent-green)); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">SmartTune</span>
+            </div>
+            <div style="font-size: 0.84rem; color: var(--text-secondary); margin-top: 4px;">
+              Análise Sonora Científica + Acerto Automático de Tempo, Fase &amp; Crossover em 1 Clique
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="badge-row">
         <span class="badge cyan">Tauri + React + .NET 8</span>
         <span class="badge green">Motor Acústico DIMOSUS/Resonalyze v0.8.8</span>

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 140" width="680" height="140">
+  <defs>
+    <linearGradient id="bgIcon" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#17243A" />
+      <stop offset="100%" stop-color="#090D14" />
+    </linearGradient>
+    <linearGradient id="waveGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00B0FF" />
+      <stop offset="50%" stop-color="#00E5FF" />
+      <stop offset="100%" stop-color="#00E676" />
+    </linearGradient>
+    <linearGradient id="phaseGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#B388FF" />
+      <stop offset="100%" stop-color="#00E5FF" />
+    </linearGradient>
+    <linearGradient id="smartTextGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00E5FF" />
+      <stop offset="100%" stop-color="#00E676" />
+    </linearGradient>
+  </defs>
+
+  <!-- Icon Emblem (Left) -->
+  <g transform="translate(12, 12)">
+    <rect x="0" y="0" width="116" height="116" rx="28" fill="url(#bgIcon)" stroke="url(#waveGrad)" stroke-width="2.5" />
+    <circle cx="58" cy="58" r="42" fill="none" stroke="#1E2D42" stroke-width="1.5" stroke-dasharray="4 4" />
+    <path d="M 27 27 A 43 43 0 0 1 89 27" fill="none" stroke="url(#waveGrad)" stroke-width="3" stroke-linecap="round" />
+    <path d="M 22 66 C 34 40, 44 76, 58 58 C 72 40, 82 76, 94 50" fill="none" stroke="url(#phaseGrad)" stroke-width="2.5" stroke-dasharray="4 3" opacity="0.65" />
+    <path d="M 20 58 C 28 58, 33 82, 41 82 C 50 82, 53 26, 58 26 C 63 26, 66 86, 75 86 C 83 86, 88 58, 96 58"
+          fill="none" stroke="url(#waveGrad)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="58" cy="26" r="4" fill="#00E676" />
+  </g>
+
+  <!-- Wordmark (Right) -->
+  <g transform="translate(148, 0)">
+    <!-- Main Brand Name: Sonalyze SmartTune -->
+    <text x="0" y="66" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif" font-size="44" font-weight="800" letter-spacing="-1">
+      <tspan fill="#F8FAFC">Sonalyze</tspan>
+      <tspan dx="6" fill="url(#smartTextGrad)">SmartTune</tspan>
+    </text>
+
+    <!-- Tagline / Category Pill -->
+    <rect x="2" y="84" width="112" height="24" rx="12" fill="#00E676" fill-opacity="0.14" stroke="#00E676" stroke-opacity="0.45" stroke-width="1" />
+    <text x="58" y="100" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#00E676" letter-spacing="0.8">6-PHASE AUTO</text>
+
+    <text x="126" y="101" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif" font-size="13.5" font-weight="600" fill="#94A3B8" letter-spacing="1.2">
+      INTELLIGENT ACOUSTIC &amp; DSP STUDIO
+    </text>
+  </g>
+</svg>

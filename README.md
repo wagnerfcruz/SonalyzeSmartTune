@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./landing-page/assets/sonalyze-logo-horizontal.svg" alt="Sonalyze SmartTune Logo" width="540" />
+</p>
+
 # 🚗 Sonalyze SmartTune (`SonalyzeSmartTune`) — Acerto Acústico Inteligente & DSP Studio
 
 O **Sonalyze SmartTune** (`SonalyzeSmartTune`) é uma plataforma desktop multiplataforma (**macOS, Windows e Linux**) construída em **Tauri (Rust) + React/TypeScript + .NET 8**, que une a precisão científica do motor acústico [`DIMOSUS/Resonalyze` (v0.8.8)](https://github.com/DIMOSUS/Resonalyze) a um fluxo inteligente, intuitivo e guiado passo a passo para qualquer pessoa acertar processadores DSP automotivos (**48 kHz, 96 kHz e 192 kHz**).
