@@ -789,9 +789,9 @@ export function AutomatedAlignmentStudio({
             <div>
               <label
                 style={{ fontSize: '10px', color: '#aaa', display: 'block', marginBottom: '2px' }}
-                title="Offset interaural em ms para centralizar a voz no centro do painel"
+                title="Deixe em 0.00 ms! Este campo NÃO é o Subwoofer: é apenas um ajuste fino interaural L/R (-0.15 a +0.20 ms) caso queira deslocar o centro vocal levemente para a esquerda ou direita no painel."
               >
-                Offset de Palco (ms)
+                Viés Centro L/R (ms)
               </label>
               <input
                 type="number"
@@ -1147,27 +1147,53 @@ export function AutomatedAlignmentStudio({
             <span style={{ color: '#ffb74d' }}>● Center</span>{' '}
             <span style={{ color: '#78909c' }}>● Rear</span>
           </span>
-          {channels.some((c) => c.highPassHz !== null || c.lowPassHz !== null) && (
-            <button
-              onClick={() => {
-                pushUndoSnapshot();
-                setChannels((prev) => prev.map((c) => ({ ...c, highPassHz: null, lowPassHz: null })));
-              }}
-              title="Se você JÁ mediu os alto-falantes com Crossover e EQ ligados no seu DSP físico, clique aqui para zerar os filtros virtuais (HPF/LPF = Off) e evitar filtragem dupla!"
-              style={{
-                backgroundColor: '#263238',
-                color: '#80deea',
-                border: '1px solid #00838f',
-                borderRadius: 3,
-                padding: '2px 6px',
-                fontSize: '9.5px',
-                fontWeight: 'bold',
-                cursor: 'pointer'
-              }}
-            >
-              🧹 Já Cortado no DSP (HPF/LPF Off)
-            </button>
-          )}
+          {channels.length > 0 &&
+            (channels.some((c) => c.highPassHz !== null || c.lowPassHz !== null) ? (
+              <button
+                onClick={() => {
+                  pushUndoSnapshot();
+                  setChannels((prev) => prev.map((c) => ({ ...c, highPassHz: null, lowPassHz: null })));
+                }}
+                title="Se você JÁ mediu os alto-falantes com Crossover e EQ ligados no seu DSP físico, clique aqui para zerar os filtros virtuais (HPF/LPF = Off) e evitar filtragem dupla!"
+                style={{
+                  backgroundColor: '#263238',
+                  color: '#80deea',
+                  border: '1px solid #00838f',
+                  borderRadius: 3,
+                  padding: '2px 6px',
+                  fontSize: '9.5px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer'
+                }}
+              >
+                🧹 Já Cortado no DSP (HPF/LPF Off)
+              </button>
+            ) : (
+              <button
+                onClick={() => {
+                  pushUndoSnapshot();
+                  setChannels((prev) =>
+                    prev.map((c) => {
+                      const defaults = getDefaultCrossovers(c.role, c.zone);
+                      return { ...c, highPassHz: defaults.hpf, lowPassHz: defaults.lpf };
+                    })
+                  );
+                }}
+                title="Clique para religar os cortes HPF/LPF padrão (incluindo proteção de Tweeter) no Rack Virtual."
+                style={{
+                  backgroundColor: 'rgba(0, 230, 118, 0.18)',
+                  color: '#69f0ae',
+                  border: '1px solid #00e676',
+                  borderRadius: 3,
+                  padding: '2px 6px',
+                  fontSize: '9.5px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer'
+                }}
+              >
+                🛡️ Ligar Cortes Padrão (HPF/LPF On)
+              </button>
+            ))}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>

@@ -248,15 +248,16 @@ function MeasurementOptions({
           </select>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-          <label style={{ fontWeight: 'bold', color: '#ccc' }} title="Volume digital (dBFS) enviado para a placa de som tanto no botão 'Testar Nível' quanto no 'MEDIR CANAL'. O padrão do REW é -12 dBFS.">
+          <label style={{ fontWeight: 'bold', color: '#ccc' }} title="Volume digital (dBFS) enviado para a placa de som tanto no botão 'Testar Nível' quanto no 'MEDIR CANAL'. 0 dBFS = 100% da escala digital.">
             Volume Sweep (dBFS)
           </label>
           <select className="dark-select" value={sweepLevelDbfs} onChange={(e) => setSweepLevelDbfs(Number(e.target.value))}>
-            <option value={-24}>-24 dBFS (Baixo / Tweeter)</option>
-            <option value={-18}>-18 dBFS (Moderado)</option>
-            <option value={-12}>-12 dBFS (Padrão REW)</option>
-            <option value={-6}>-6 dBFS (Alto)</option>
-            <option value={-3}>-3 dBFS (Máximo)</option>
+            <option value={0}>0 dBFS (Máximo / Full Scale)</option>
+            <option value={-3}>-3 dBFS (Alto)</option>
+            <option value={-6}>-6 dBFS (Médio-Alto)</option>
+            <option value={-12}>-12 dBFS (Moderado)</option>
+            <option value={-18}>-18 dBFS (Baixo)</option>
+            <option value={-24}>-24 dBFS (Mínimo / Tweeter)</option>
           </select>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -339,7 +340,7 @@ function App() {
 
   const [sweepLength, setSweepLength] = useState('262144');
   const [sweepCount, setSweepCount] = useState<number>(1);
-  const [sweepLevelDbfs, setSweepLevelDbfs] = useState<number>(-12);
+  const [sweepLevelDbfs, setSweepLevelDbfs] = useState<number>(0);
   const [lowFreq, setLowFreq] = useState(20);
   const [highFreq, setHighFreq] = useState(20000);
   const [hpfType, setHpfType] = useState('Off');
@@ -1010,17 +1011,18 @@ function App() {
 
                 <select
                   className="dark-select"
-                  style={{ width: '92px', fontSize: '10.5px', padding: '3px 5px' }}
+                  style={{ width: '96px', fontSize: '10.5px', padding: '3px 5px', fontWeight: 'bold', color: '#38bdf8' }}
                   value={sweepLevelDbfs}
                   onChange={(e) => setSweepLevelDbfs(Number(e.target.value))}
                   disabled={isMeasuring || levelMeter.isChecking}
-                  title="Nível digital (dBFS) do Sweep e do Teste de Nível. -12 dBFS é o padrão do REW."
+                  title="Nível digital (dBFS) do Sweep e do Teste de Nível. 0 dBFS = volume máximo da placa (100% Full Scale)."
                 >
-                  <option value={-24}>-24 dBFS</option>
-                  <option value={-18}>-18 dBFS</option>
-                  <option value={-12}>-12 dBFS (REW)</option>
-                  <option value={-6}>-6 dBFS</option>
+                  <option value={0}>0 dBFS (Máx)</option>
                   <option value={-3}>-3 dBFS</option>
+                  <option value={-6}>-6 dBFS</option>
+                  <option value={-12}>-12 dBFS</option>
+                  <option value={-18}>-18 dBFS</option>
+                  <option value={-24}>-24 dBFS</option>
                 </select>
 
                 <button
@@ -1224,13 +1226,92 @@ function App() {
                 />
               </div>
 
-              <div style={{ fontSize: '10px', color: hpfType !== 'Off' ? '#ffd54f' : '#94a3b8', backgroundColor: '#141920', padding: '4px 6px', borderRadius: '4px', border: hpfType !== 'Off' ? '1px solid rgba(255, 213, 79, 0.35)' : '1px solid #222', lineHeight: 1.35 }}>
-                {CAR_SPEAKER_SEQUENCE[sequenceStepIdx]?.tip}
-                {hpfType !== 'Off' && (
-                  <div style={{ color: '#00e676', fontWeight: 'bold', marginTop: '2px' }}>
-                    🛡️ Compensação HPF Ativa: {hpfType} {hpfFreq}Hz ({hpfSlope}dB/oct)
+              <div style={{ fontSize: '10px', color: hpfType !== 'Off' ? '#ffd54f' : '#94a3b8', backgroundColor: '#141920', padding: '5px 6px', borderRadius: '4px', border: hpfType !== 'Off' ? '1px solid rgba(255, 213, 79, 0.35)' : '1px solid #222', lineHeight: 1.35 }}>
+                <div>{CAR_SPEAKER_SEQUENCE[sequenceStepIdx]?.tip}</div>
+
+                {/* Controle Direto Liga/Desliga da Proteção HPF do Tweeter */}
+                <div
+                  style={{
+                    marginTop: '5px',
+                    paddingTop: '5px',
+                    borderTop: '1px solid #263238',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
+                    <span style={{ fontWeight: 'bold', color: hpfType !== 'Off' ? '#00e676' : '#94a3b8' }}>
+                      🛡️ Proteção Tweeter (HPF): {hpfType !== 'Off' ? 'LIGADA' : 'DESLIGADA'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hpfType === 'Off') {
+                          setHpfType('Butterworth');
+                          if (hpfFreq < 500) setHpfFreq(1200);
+                        } else {
+                          setHpfType('Off');
+                        }
+                      }}
+                      style={{
+                        backgroundColor: hpfType !== 'Off' ? 'rgba(244, 67, 54, 0.2)' : 'rgba(0, 230, 118, 0.2)',
+                        color: hpfType !== 'Off' ? '#ff8a80' : '#69f0ae',
+                        border: hpfType !== 'Off' ? '1px solid #f44336' : '1px solid #00e676',
+                        borderRadius: '3px',
+                        padding: '2px 7px',
+                        fontSize: '9.5px',
+                        fontWeight: 'bold',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap'
+                      }}
+                      title={
+                        hpfType !== 'Off'
+                          ? 'Clique para desligar a proteção HPF no Sweep'
+                          : 'Clique para ligar a proteção HPF (1200 Hz) para não queimar o Tweeter durante o Sweep'
+                      }
+                    >
+                      {hpfType !== 'Off' ? 'Desligar HPF' : '🛡️ Ligar HPF'}
+                    </button>
                   </div>
-                )}
+
+                  {hpfType !== 'Off' && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 0.9fr 0.95fr', gap: '4px', alignItems: 'center' }}>
+                      <select
+                        className="dark-select"
+                        style={{ fontSize: '9.5px', padding: '2px 3px', width: '100%' }}
+                        value={hpfType}
+                        onChange={(e) => setHpfType(e.target.value)}
+                        title="Topologia do filtro protetor HPF"
+                      >
+                        <option value="Butterworth">Butterworth</option>
+                        <option value="LinkwitzRiley">Linkwitz-Riley</option>
+                      </select>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+                        <input
+                          type="number"
+                          className="dark-input"
+                          style={{ width: '100%', fontSize: '9.5px', padding: '2px 3px', textAlign: 'center' }}
+                          value={hpfFreq}
+                          onChange={(e) => setHpfFreq(Number(e.target.value))}
+                          title="Frequência de corte (Hz) do HPF protetor"
+                        />
+                        <span style={{ fontSize: '9px', color: '#888' }}>Hz</span>
+                      </div>
+                      <select
+                        className="dark-select"
+                        style={{ fontSize: '9.5px', padding: '2px 3px', width: '100%' }}
+                        value={hpfSlope}
+                        onChange={(e) => setHpfSlope(e.target.value)}
+                        title="Inclinação (Slope) do HPF protetor"
+                      >
+                        <option value="12">12 dB/oct</option>
+                        <option value="24">24 dB/oct</option>
+                        <option value="48">48 dB/oct</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>

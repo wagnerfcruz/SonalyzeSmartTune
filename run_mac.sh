@@ -21,7 +21,7 @@ echo "Iniciando Motor DSP em C# (PortAudio)..."
 cd /Users/wagnercruz/workspace/Resonalyze.Tauri/backend/Resonalyze.Api
 # Build explicitly so we don't wait during run
 ~/.dotnet/dotnet build
-~/.dotnet/dotnet run --urls="http://127.0.0.1:5050" > /tmp/resonalyze_api.log 2>&1 &
+~/.dotnet/dotnet run --no-build --urls="http://127.0.0.1:5050" > /tmp/resonalyze_api.log 2>&1 &
 CS_PID=$!
 
 echo "Aguardando o Motor C# conectar na porta 5050 (isso pode levar alguns segundos)..."

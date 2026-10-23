@@ -71,9 +71,9 @@ public sealed class ExponentialSineSweep : IDisposable
     /// <summary>Applied where requests resolve into sweeps, so a preview never promises a length the run shortens.</summary>
     public const double MaxDurationSeconds = 100.0;
 
-    /// <summary>-6 dBFS legacy constant; actual synthesis uses <see cref="ActivePlaybackAmplitude"/> (default -12 dBFS like REW).</summary>
+    /// <summary>-6 dBFS legacy constant; actual synthesis uses <see cref="ActivePlaybackAmplitude"/> (default 0 dBFS full-scale).</summary>
     public const double PlaybackAmplitude = 0.5;
-    public const double DefaultPlaybackLevelDbfs = -12.0;
+    public const double DefaultPlaybackLevelDbfs = 0.0;
 
     private bool disposed;
     private bool generated;
@@ -82,7 +82,7 @@ public sealed class ExponentialSineSweep : IDisposable
     private ExpSweepSpec spec;
 
     public double PlaybackLevelDbfs { get; private set; } = DefaultPlaybackLevelDbfs;
-    public double ActivePlaybackAmplitude { get; private set; } = Math.Pow(10.0, DefaultPlaybackLevelDbfs / 20.0);
+    public double ActivePlaybackAmplitude { get; private set; } = 1.0;
 
     public float[] SweepData
     {
@@ -276,7 +276,7 @@ public sealed class ExponentialSineSweep : IDisposable
         }
 
         double clampedDbfs = double.IsFinite(playbackLevelDbfs)
-            ? Math.Clamp(playbackLevelDbfs, -48.0, -0.5)
+            ? Math.Clamp(playbackLevelDbfs, -48.0, 0.0)
             : DefaultPlaybackLevelDbfs;
         PlaybackLevelDbfs = clampedDbfs;
         ActivePlaybackAmplitude = Math.Pow(10.0, clampedDbfs / 20.0);
