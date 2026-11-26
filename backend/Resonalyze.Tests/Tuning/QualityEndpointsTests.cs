@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
+using Resonalyze.Dsp;
 using Resonalyze.Tuning;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -37,6 +38,41 @@ public sealed class QualityEndpointsTests
         StoredMeasurementRecord stored = Assert.Single(state.GetSnapshot().Captures);
         Assert.Same(response.Verdict, stored.Quality);
         Assert.Null(stored.QualityWarnings);
+    }
+
+    [Fact]
+    public void InformationalPolarityCannotApproveACaptureNobodyEvaluated_REGRESSION()
+    {
+        // Every threshold check of a REW import's capture comes back not evaluated, and the absolute polarity rides along
+        // as information marked Passed (Req. 10.12). Recomputing the verdict over the whole list must not promote it: the
+        // capture stays not evaluated, whether or not the subsonic check is appended.
+        var informational = PolarityCheck.Absolute(PolarityEstimate.Positive);
+        Assert.True(informational.Informational);
+        Assert.Equal(CheckStatus.Passed, informational.Status);
+
+        var notEvaluated = new QualityCheck(
+            QualityGates.CoherenceCode, CheckStatus.NotEvaluated, "sem coerência", null, QualityGates.CoherenceMinimum);
+        var checks = new List<QualityCheck> { notEvaluated, informational };
+
+        Assert.Equal(CheckStatus.NotEvaluated, QualityGates.Overall(checks));
+
+        var subsonicUnread = new QualityCheck(
+            ForgottenSubsonicDetector.Code, CheckStatus.NotEvaluated, "banda não lida", null,
+            ForgottenSubsonicDetector.WarningSlopeDbPerOctave);
+        checks.Add(subsonicUnread);
+        Assert.Equal(CheckStatus.NotEvaluated, QualityGates.Overall(checks));
+
+        // A real failure still decides, with the informational check present.
+        checks.Add(new QualityCheck(QualityGates.LoopbackCode, CheckStatus.Failed, "sem loopback", null, -45.0));
+        Assert.Equal(CheckStatus.Failed, QualityGates.Overall(checks));
+    }
+
+    [Fact]
+    public void OnlyInformationalChecksLeaveTheVerdictNotEvaluated()
+    {
+        var informational = PolarityCheck.Absolute(PolarityEstimate.Negative);
+        Assert.Equal(CheckStatus.NotEvaluated, QualityGates.Overall(new[] { informational }));
+        Assert.Equal(CheckStatus.NotEvaluated, QualityGates.Overall(Array.Empty<QualityCheck>()));
     }
 
     [Fact]

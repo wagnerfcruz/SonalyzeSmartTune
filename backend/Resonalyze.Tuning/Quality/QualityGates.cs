@@ -116,23 +116,30 @@ public static class QualityGates
         };
     }
 
-    /// <summary>The worst status among <paramref name="checks"/>, not counting the checks not evaluated; the verdict of a
-    /// capture whose every check was not evaluated is itself not evaluated.</summary>
+    /// <summary>
+    /// The worst status among <paramref name="checks"/>, counting neither the checks not evaluated nor the informational
+    /// ones; the verdict of a capture whose every threshold check was not evaluated is itself not evaluated.
+    /// </summary>
     public static CheckStatus Overall(IReadOnlyList<QualityCheck> checks)
     {
         ArgumentNullException.ThrowIfNull(checks);
 
-        // Ranked explicitly rather than relying on the numeric order of CheckStatus.
+        // Ranked explicitly rather than relying on the numeric order of CheckStatus, where NotEvaluated sits above Warning.
         CheckStatus overall = CheckStatus.NotEvaluated;
         int worstSeverity = 0;
         for (int i = 0; i < checks.Count; i++)
         {
-            CheckStatus status = checks[i].Status;
-            int severity = SeverityOf(status);
+            QualityCheck check = checks[i];
+            if (check.Informational)
+            {
+                continue;
+            }
+
+            int severity = SeverityOf(check.Status);
             if (severity > worstSeverity)
             {
                 worstSeverity = severity;
-                overall = status;
+                overall = check.Status;
             }
         }
 

@@ -1,16 +1,22 @@
 using System.Numerics;
-using MathNet.Numerics.IntegralTransforms;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Curves;
 
 namespace Resonalyze.Tuning.Quality;
 
 /// <summary>
-/// The magnitude the subsonic detector reads (Req. 11.7): the capture's spectrum with its declared chain divided out,
-/// averaged as a vector over a 1/6-octave window and sampled on a log grid from <see cref="LowestHz"/> up. This is the
-/// decision read of the method — a fixed window and a vector average of 1/6 octave — not the display smoothing, which
-/// never feeds a decision (Req. 5.10).
+/// The magnitude the subsonic detector reads (Req. 11.7): the capture's response with its declared chain divided out,
+/// averaged over a 1/6-octave window and sampled on a log grid from <see cref="LowestHz"/> up. This is the decision read
+/// of the method — a fixed window and a 1/6-octave average — not the display smoothing, which never feeds a decision
+/// (Req. 5.10). The average is taken over power rather than coherently, for the reason given at the average itself.
 /// </summary>
+/// <remarks>
+/// The response is evaluated as the exact discrete-time Fourier transform at each decision frequency, not interpolated
+/// between the bins of an FFT of the record. At 12–20 Hz a bin of a half-second record is several hertz wide and the
+/// 1/6-octave window is narrower than one bin there, so interpolating between such bins biases the slope by more than a
+/// decibel per octave — enough to lose an undeclared subsonic filter. Every ladder sample of every window (1/24-octave
+/// steps) lands on one 1/24-octave grid, so one transform pass serves them all.
+/// </remarks>
 public static class SubsonicMagnitude
 {
     /// <summary>The lowest frequency the read starts at, so the 12–20 Hz band is inside the capture when the sweep
@@ -23,8 +29,11 @@ public static class SubsonicMagnitude
     /// <summary>Window of the vector average, in octaves.</summary>
     public const double AverageOctaves = 1.0 / 6.0;
 
+    /// <summary>Steps of <see cref="GridRatio"/> inside one <see cref="AverageOctaves"/> window.</summary>
+    private const int StepsPerOctave = 24;
+
     /// <summary>
-    /// The capture's magnitude in dB per grid frequency, the declared chain removed. A bin where the chain carries
+    /// The capture's magnitude in dB per grid frequency, the declared chain removed. A frequency where the chain carries
     /// almost nothing is skipped, so the nulls <see cref="ChainDeembedder"/> marks never reach the average.
     /// </summary>
     /// <param name="impulse">The capture's impulse, t = 0 at the loopback.</param>
@@ -46,83 +55,142 @@ public static class SubsonicMagnitude
             return Array.Empty<CurveValue>();
         }
 
-        int length = impulse.Count;
-        var spectrum = new Complex[length];
-        for (int i = 0; i < length; i++)
-        {
-            spectrum[i] = new Complex(impulse[i], 0.0);
-        }
-
-        Fourier.Forward(spectrum, FourierOptions.Matlab);
-
-        int half = length / 2;
-        double nyquist = (double)half * sampleRateHz / length;
-        double top = Math.Min(Math.Min(highestHz, sampleRateHz / 2.0 * 0.95), nyquist);
-        if (!(top > LowestHz) || half < 1)
+        double top = Math.Min(highestHz, sampleRateHz / 2.0 * 0.95);
+        if (!(top > LowestHz))
         {
             return Array.Empty<CurveValue>();
         }
 
-        // Only bins up to `top` are interpolated for the 5–40 Hz read, saving work on long FFTs.
-        int topBin = Math.Min(half, (int)Math.Ceiling(top * length / sampleRateHz) + 1);
-        var frequencies = new double[topBin + 1];
-        for (int bin = 0; bin <= topBin; bin++)
+        // Every window's ladder sits on one 1/24-octave grid, so the grid is built a half window to each side of the
+        // read and every reported point is an average of neighbouring grid samples.
+        int halfWindow = Math.Max(1, (int)Math.Round(AverageOctaves * StepsPerOctave / 2.0));
+        double firstHz = LowestHz / Math.Pow(2.0, halfWindow / (double)StepsPerOctave);
+        double lastHz = Math.Min(top * Math.Pow(2.0, halfWindow / (double)StepsPerOctave), sampleRateHz / 2.0 * 0.99);
+
+        int gridCount = 0;
+        for (double hz = firstHz; hz <= lastHz; hz *= GridRatio)
         {
-            frequencies[bin] = (double)bin * sampleRateHz / length;
+            gridCount++;
         }
 
-        DeembedResult plant = ChainDeembedder.Deembed(
-            new ArraySegment<Complex>(spectrum, 0, topBin + 1), frequencies, declared, processorSampleRateHz);
-
-        // The 1/6-octave window at 12–20 Hz is narrower than an FFT bin of a one-second record, so the plant is read by
-        // interpolating it in log frequency and averaging samples across the window: a window that took whole bins would
-        // jump from one bin to the next instead of measuring the slope.
-        const int samplesPerOctave = 24;
-        int samplesPerWindow = Math.Max(3, (int)Math.Round(AverageOctaves * samplesPerOctave) | 1);
-        int halfWindow = samplesPerWindow / 2;
-
-        // Remove the arrival's linear phase per bin before complex interpolation across bins; otherwise large delays
-        // (up to ±180° per bin) cause destructive interference between neighbouring bins. Also subtract the declared DSP
-        // delay that ChainDeembedder already removed so the deembedded plant stays centred near t = 0.
-        double declaredDelaySeconds = double.IsFinite(declared.DelayMs) ? declared.DelayMs / 1000.0 : 0.0;
-        double residualArrivalSeconds = ArrivalSeconds(impulse, sampleRateHz) - declaredDelaySeconds;
-        var aligned = new Complex?[topBin + 1];
-        for (int bin = 1; bin <= topBin; bin++)
+        if (gridCount <= 2 * halfWindow)
         {
-            if (plant.Plant[bin] is { } value)
+            return Array.Empty<CurveValue>();
+        }
+
+        var grid = new double[gridCount];
+        double cursor = firstHz;
+        for (int i = 0; i < gridCount; i++)
+        {
+            grid[i] = cursor;
+            cursor *= GridRatio;
+        }
+
+        Complex?[] plant = PlantOnGrid(impulse, grid, sampleRateHz, declared, processorSampleRateHz);
+
+        var points = new List<CurveValue>(gridCount);
+        for (int centre = halfWindow; centre < gridCount - halfWindow; centre++)
+        {
+            double hz = grid[centre];
+            if (hz < LowestHz || hz > top)
             {
-                aligned[bin] = value * Complex.FromPolarCoordinates(1.0, 2.0 * Math.PI * frequencies[bin] * residualArrivalSeconds);
+                continue;
             }
-        }
 
-        var points = new List<CurveValue>(64);
-        for (double hz = LowestHz; hz <= top; hz *= GridRatio)
-        {
-            Complex sum = Complex.Zero;
-            int count = 0;
+            double power = 0.0;
+            int samples = 0;
             for (int step = -halfWindow; step <= halfWindow; step++)
             {
-                double sampleHz = hz * Math.Pow(2.0, step / (double)samplesPerOctave);
-                if (sampleHz < frequencies[1] || sampleHz > top)
+                if (plant[centre + step] is { } value)
                 {
-                    continue;
+                    power += value.Magnitude * value.Magnitude;
+                    samples++;
                 }
-
-                if (Interpolate(aligned, frequencies, sampleHz, length, sampleRateHz) is not { } value)
-                {
-                    continue;
-                }
-
-                sum += value;
-                count++;
             }
 
-            double magnitude = count > 0 ? sum.Magnitude / count : double.NaN;
-            points.Add(new CurveValue(
-                hz, magnitude > 0.0 ? 20.0 * Math.Log10(magnitude) : double.NaN));
+            // Power average, not a coherent one. At the subwoofer's bottom octave the filter's own phase can sweep a full
+            // 180° inside the window — a Butterworth of 24 dB/oct at 20 Hz crosses it between 17 and 21 Hz — and a
+            // coherent average cancels that bin's own magnitude: the very same record then reads 11 dB/octave instead of
+            // 19, and an undeclared subsonic filter goes unnoticed. The power mean is stable to the record's wrap and to
+            // the window's phase, and still returns 0 dB/octave for a flat response.
+            double magnitude = samples > 0 ? Math.Sqrt(power / samples) : double.NaN;
+            points.Add(new CurveValue(hz, magnitude > 0.0 ? 20.0 * Math.Log10(magnitude) : double.NaN));
         }
 
         return Array.AsReadOnly(points.ToArray());
+    }
+
+    /// <summary>
+    /// The deembedded plant on <paramref name="frequencies"/>: for each one, the capture's DTFT divided by the declared
+    /// chain's response and multiplied by the inverse of the residual arrival's linear phase. Null where the chain carries
+    /// almost nothing (Req. 11.6).
+    /// </summary>
+    private static Complex?[] PlantOnGrid(
+        IReadOnlyList<double> impulse,
+        double[] frequencies,
+        int sampleRateHz,
+        DeclaredChain declared,
+        int processorSampleRateHz)
+    {
+        // ChainDeembedder already divides out the declared DSP delay, so only what is left of the arrival is removed
+        // here. The rotation is exact and allocation-free, and keeps the reported phase comparable from point to point.
+        double declaredDelaySeconds = double.IsFinite(declared.DelayMs) ? declared.DelayMs / 1000.0 : 0.0;
+        double residualSeconds = ArrivalSeconds(impulse, sampleRateHz) - declaredDelaySeconds;
+
+        Complex[] chainResponse = ChainDeembedder.ChainResponse(frequencies, declared, processorSampleRateHz);
+        double[] chainMagnitude = ChainDeembedder.ChainMagnitude(frequencies, declared, processorSampleRateHz);
+        double floorAmplitude = Math.Pow(10.0, ChainDeembedder.FloorDb / 20.0);
+
+        var plant = new Complex?[frequencies.Length];
+        for (int k = 0; k < frequencies.Length; k++)
+        {
+            double magnitude = chainMagnitude[k];
+            if (!(magnitude >= floorAmplitude) || !double.IsFinite(magnitude))
+            {
+                continue;
+            }
+
+            Complex spectrum = DiscreteTimeFourier(impulse, frequencies[k], sampleRateHz);
+            Complex aligned = spectrum / chainResponse[k] *
+                Complex.FromPolarCoordinates(1.0, 2.0 * Math.PI * frequencies[k] * residualSeconds);
+
+            plant[k] = double.IsFinite(magnitude) && double.IsFinite(aligned.Real) && double.IsFinite(aligned.Imaginary)
+                ? aligned
+                : null;
+        }
+
+        return plant;
+    }
+
+    /// <summary>
+    /// The DTFT of <paramref name="samples"/> at <paramref name="hz"/>: Σ x[n]·e^(−j2πfn/fs). The rotation advances by a
+    /// complex multiply instead of a sine and cosine per sample — one multiply-add per non-zero sample, no allocation and
+    /// no LINQ — and is reset from the angle at intervals so its module cannot drift over a long record.
+    /// </summary>
+    private static Complex DiscreteTimeFourier(IReadOnlyList<double> samples, double hz, int sampleRateHz)
+    {
+        double angle = -2.0 * Math.PI * hz / sampleRateHz;
+        Complex step = Complex.FromPolarCoordinates(1.0, angle);
+        Complex rotation = Complex.One;
+        Complex sum = Complex.Zero;
+
+        int length = samples.Count;
+        for (int i = 0; i < length; i++)
+        {
+            double sample = samples[i];
+            if (sample != 0.0)
+            {
+                sum += sample * rotation;
+            }
+
+            rotation *= step;
+            if ((i & 0xFF) == 0xFF)
+            {
+                rotation = Complex.FromPolarCoordinates(1.0, angle * (i + 1));
+            }
+        }
+
+        return sum;
     }
 
     /// <summary>The arrival the capture's linear phase carries: the signed time of its largest sample, in seconds.</summary>
@@ -141,47 +209,5 @@ public static class SubsonicMagnitude
         }
 
         return DspMath.ToSignedLag(peak, impulse.Count) / (double)sampleRateHz;
-    }
-
-    /// <summary>The time-aligned plant at <paramref name="hz"/>, interpolated linearly in log frequency between its two
-    /// neighbouring AC bins; null when either neighbour is null, so the chain's floors never leak into the average.</summary>
-    private static Complex? Interpolate(
-        Complex?[] plant, double[] frequencies, double hz, int length, int sampleRateHz)
-    {
-        int maxBin = frequencies.Length - 1;
-        if (maxBin < 1 || hz < frequencies[1] || hz > frequencies[maxBin])
-        {
-            return null;
-        }
-
-        int lowerBin = Math.Clamp((int)Math.Floor(hz * length / sampleRateHz), 1, Math.Max(1, maxBin - 1));
-        while (lowerBin + 1 < maxBin && frequencies[lowerBin + 1] < hz)
-        {
-            lowerBin++;
-        }
-        while (lowerBin > 1 && frequencies[lowerBin] > hz)
-        {
-            lowerBin--;
-        }
-
-        if (lowerBin >= maxBin)
-        {
-            return plant[maxBin];
-        }
-
-        int upperBin = lowerBin + 1;
-        Complex? lower = plant[lowerBin];
-        Complex? upper = plant[upperBin];
-        if (lower is not { } a || upper is not { } b)
-        {
-            return null;
-        }
-
-        double lowHz = frequencies[lowerBin];
-        double highHz = frequencies[upperBin];
-        double span = Math.Log(highHz) - Math.Log(lowHz);
-        double fraction = span > 0.0 ? (Math.Log(hz) - Math.Log(lowHz)) / span : 0.0;
-        fraction = Math.Clamp(fraction, 0.0, 1.0);
-        return a * (1.0 - fraction) + b * fraction;
     }
 }

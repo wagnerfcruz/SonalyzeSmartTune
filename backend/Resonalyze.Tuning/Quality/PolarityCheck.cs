@@ -9,6 +9,9 @@ namespace Resonalyze.Tuning.Quality;
 /// </summary>
 public static class PolarityCheck
 {
+    /// <summary>Stable English code of the informational absolute-polarity report (Req. 10.12).</summary>
+    public const string AbsoluteCode = "POLARITY_ABSOLUTE";
+
     /// <summary>Stable English code of the pair check.</summary>
     public const string Code = "POLARITY_MISMATCH";
 
@@ -33,7 +36,7 @@ public static class PolarityCheck
         };
 
         return new QualityCheck(
-            "POLARITY_ABSOLUTE",
+            AbsoluteCode,
             CheckStatus.Passed,
             $"Polaridade absoluta estimada: {label}.",
             estimate switch
@@ -42,7 +45,11 @@ public static class PolarityCheck
                 PolarityEstimate.Negative => -1.0,
                 _ => null
             },
-            null);
+            null)
+        {
+            // Information only (Req. 10.12): it never decides the verdict (Req. 10.14).
+            Informational = true
+        };
     }
 
     /// <summary>

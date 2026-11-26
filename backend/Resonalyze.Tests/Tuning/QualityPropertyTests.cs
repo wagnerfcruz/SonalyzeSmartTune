@@ -139,10 +139,15 @@ public sealed class QualityPropertyTests
             capture, sample.Frequencies, sample.Chain, sample.ProcessorSampleRateHz);
 
         Assert.Equal(sample.Frequencies.Count, result.Plant.Count);
+
+        // The floor is decided on the magnitude before the unit-modulus factors (delay, rotation, all-pass): their product
+        // can round an exactly −40 dB gain to 0.009999999999999998 and drop a bin the contract keeps.
+        double[] floorDecisions = ChainDeembedder.ChainMagnitude(
+            sample.Frequencies, sample.Chain, sample.ProcessorSampleRateHz);
         double floorAmplitude = Math.Pow(10.0, ChainDeembedder.FloorDb / 20.0);
         for (int i = 0; i < capture.Length; i++)
         {
-            double divisorMagnitude = chain[i].Magnitude;
+            double divisorMagnitude = floorDecisions[i];
             if (divisorMagnitude >= floorAmplitude)
             {
                 Complex? recovered = result.Plant[i];

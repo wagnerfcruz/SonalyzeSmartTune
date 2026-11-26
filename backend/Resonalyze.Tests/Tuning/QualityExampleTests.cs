@@ -270,6 +270,53 @@ public sealed class QualityExampleTests
     }
 
     [Fact]
+    public void ExactlyMinus40DbWithAUnitModulusFactorKeepsTheBin_REGRESSION()
+    {
+        // −40 dB is 0.01, and the product of two unit-modulus factors can round to 0.9999999999999998: 0.01 × that is
+        // 0.009999999999999998, just below the floor. A delay and a phase rotation are exactly such factors, so deciding the
+        // floor on the full complex response drops the bin the contract keeps.
+        var chain = new DeclaredChain(GainDb: -40.0, DelayMs: 12.0);
+        var frequencies = new[]
+        {
+            1_000.0, 1_123.4567, 1_337.0, 1_550.987, 1_800.0, 2_000.0, 2_345.678, 2_500.0
+        };
+        var spectrum = new Complex[frequencies.Length];
+        for (int i = 0; i < spectrum.Length; i++)
+        {
+            spectrum[i] = Complex.One;
+        }
+
+        DeembedResult result = ChainDeembedder.Deembed(spectrum, frequencies, chain, 192_000);
+
+        foreach (Complex? value in result.Plant)
+        {
+            Assert.NotNull(value);
+        }
+
+        Assert.True(result.IsComplete);
+
+        // The divisor is still the full complex response, delay included, so H / D puts every plane wave back at
+        // e^(+j2πf·0.012): 100 (unity over −40 dB) with the delay's phase undone.
+        for (int i = 0; i < frequencies.Length; i++)
+        {
+            Complex divisor = result.Chain[i];
+            double delayPhase = -2.0 * Math.PI * frequencies[i] * 0.012;
+            Assert.InRange(divisor.Magnitude, 0.0099, 0.0101);
+
+            // Phases are compared by rotation, so the wrap at ±π does not matter: the divisor turns by the delay's angle.
+            Complex rotation = Complex.FromPolarCoordinates(1.0, -delayPhase);
+            Assert.InRange((divisor * rotation - divisor.Magnitude).Magnitude, 0.0, 1e-12);
+
+            // With a flat capture, H / D is 100 (unity over −40 dB) turned the other way by the same angle, so undoing the
+            // delay's rotation brings it back to 100.
+            Complex plant = result.Plant[i]!.Value;
+            Assert.InRange(plant.Magnitude, 99.9, 100.1);
+            Assert.InRange((plant * Complex.Conjugate(rotation) - new Complex(100.0, 0.0)).Magnitude / 100.0,
+                0.0, 1e-9);
+        }
+    }
+
+    [Fact]
     public void ForgottenButterworthAt20HzWarnsWithTheExactMessage()
     {
         // A Butterworth of 24 dB/oct at 20 Hz, undeclared: about 20 dB/octave between 12 and 20 Hz.

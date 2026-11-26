@@ -151,6 +151,43 @@ public static class ChainDeembedder
     }
 
     /// <summary>
+    /// The magnitude of <paramref name="chain"/> on <paramref name="frequencies"/>, built from the factors that actually
+    /// carry magnitude — gain, polarity and the crossovers — and never from the unit-modulus ones (delay, rotation,
+    /// all-pass). Those can round a product to just under its exact value, so a decision taken on the full response would
+    /// misjudge a chain sitting exactly on <see cref="FloorDb"/>; the decision belongs to this magnitude, while
+    /// <see cref="ChainResponse"/> stays the complete divisor.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
+    public static double[] ChainMagnitude(
+        IReadOnlyList<double> frequencies, DeclaredChain chain, int processorSampleRateHz)
+    {
+        ArgumentNullException.ThrowIfNull(frequencies);
+        ArgumentNullException.ThrowIfNull(chain);
+        if (processorSampleRateHz <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(processorSampleRateHz), processorSampleRateHz, "The processor sample rate must be positive.");
+        }
+
+        CrossoverSpec spec = SpecOf(chain);
+
+        // Polarity and gain are applied with the same arithmetic as ChainResponse, then taken as a magnitude: |D| is what
+        // the −40 dB decision reads, and the sign only ever rotates the phase.
+        double magnitude = Math.Abs((chain.Invert ? -1.0 : 1.0) * Math.Pow(10.0, chain.GainDb / 20.0));
+
+        var magnitudes = new double[frequencies.Count];
+        for (int i = 0; i < frequencies.Count; i++)
+        {
+            magnitudes[i] = spec.Kind == CrossoverKind.Off
+                ? magnitude
+                : magnitude * CrossoverFilter.Response(spec, frequencies[i], processorSampleRateHz).Magnitude;
+        }
+
+        return magnitudes;
+    }
+
+    /// <summary>
     /// Divides <paramref name="spectrum"/> by the chain's response on <paramref name="frequencies"/> (Req. 11.6). A bin
     /// where the chain sits below <see cref="FloorDb"/> is null, and so is a bin the capture has no value at.
     /// </summary>
@@ -173,15 +210,19 @@ public static class ChainDeembedder
         }
 
         Complex[] chainResponse = ChainResponse(frequencies, chain, processorSampleRateHz);
+        double[] floorDecisions = ChainMagnitude(frequencies, chain, processorSampleRateHz);
         double floorAmplitude = Math.Pow(10.0, FloorDb / 20.0);
 
         var plant = new Complex?[spectrum.Count];
         for (int i = 0; i < spectrum.Count; i++)
         {
-            Complex divisor = chainResponse[i];
-            double magnitude = divisor.Magnitude;
-            plant[i] = magnitude >= floorAmplitude && double.IsFinite(magnitude)
-                ? spectrum[i] / divisor
+            // The floor is decided on the magnitude BEFORE the unit-modulus factors (delay, rotation, all-pass) are
+            // applied: multiplying an exactly −40 dB gain by such a factor can land on 0.009999999999999998, which would
+            // drop a bin the contract keeps (Req. 11.6 keeps |D| == −40 dB). The divisor itself stays the full complex
+            // response, so H / D is what the capture is really divided by.
+            double magnitude = floorDecisions[i];
+            plant[i] = magnitude >= floorAmplitude && double.IsFinite(magnitude) && double.IsFinite(chainResponse[i].Real)
+                ? spectrum[i] / chainResponse[i]
                 : null;
         }
 
