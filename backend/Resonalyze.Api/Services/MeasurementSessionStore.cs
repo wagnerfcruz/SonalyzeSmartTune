@@ -9,6 +9,7 @@ using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Distortion;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
+using Resonalyze.Tuning.Synthetic;
 
 namespace Resonalyze.Api.Services;
 
@@ -710,6 +711,24 @@ public static class MeasurementSessionStore
         foreach (DriverSimSpec spec in specs)
         {
             (double[] ir, double[] coherence, int peakIdx) = SynthesizeDriverTransferIr(spec, sampleRate);
+
+            // The demonstration carries a known distortion on the drivers that would show one: the sub and the front
+            // mid-basses, which is where a real car's harmonics are audible (Req. 8.6). A driver without known harmonics
+            // gets none, so the view distinguishes "not analyzed" from "clean".
+            DistortionRecord? distortion = spec.Role is "Subwoofer" or "Midbass"
+                ? SyntheticCabin.KnownDistortionRecord(new SyntheticDriver(
+                    spec.Name,
+                    spec.DistanceMeters / SpeedOfSoundMetersPerSecond20C * 1000.0,
+                    spec.AcousticHpfHz,
+                    spec.AcousticLpfHz,
+                    spec.GainDb,
+                    spec.Role == "Subwoofer" ? -24.0 : -36.0,
+                    spec.Role == "Subwoofer" ? -30.0 : -42.0,
+                    spec.Role,
+                    spec.Side,
+                    spec.Zone))
+                : null;
+
             StoredMeasurementRecord record = Save(
                 name: spec.Name,
                 sampleRate: sampleRate,
@@ -724,7 +743,8 @@ public static class MeasurementSessionStore
                 suggestedSide: spec.Side,
                 suggestedZone: spec.Zone,
                 isSyntheticDemo: true,
-                source: CaptureSource.Synthetic);
+                source: CaptureSource.Synthetic,
+                distortion: distortion);
             results.Add(BuildDisplayDto(record));
         }
 

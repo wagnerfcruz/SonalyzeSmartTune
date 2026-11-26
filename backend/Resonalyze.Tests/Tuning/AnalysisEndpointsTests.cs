@@ -7,6 +7,8 @@ using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tests.Generators;
 using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Distortion;
+using Resonalyze.Tuning.Projects;
 using Xunit;
 
 namespace Resonalyze.Tests.Tuning;
@@ -219,6 +221,143 @@ public sealed class AnalysisEndpointsTests
         }
 
         return best;
+    }
+
+    [Fact]
+    public void GetDistortion_ReturnsTheRecordOfANativeCaptureInPercentAndDb()
+    {
+        const string id = "distortion-example-native";
+        double[] frequencies = [100.0, 200.0, 400.0];
+        var record = new DistortionRecord(
+            frequencies,
+            new double?[] { -10.0, -12.0, -14.0 },
+            new Dictionary<int, double?[]>
+            {
+                [2] = new double?[] { 0.01, null, 0.02 },
+                [3] = new double?[] { 0.005, 0.004, null }
+            },
+            new double?[] { 0.011, 0.004, 0.02 },
+            new double?[] { 1e-4, 2e-4, null },
+            new[] { 3 },
+            new[] { "HD3 não isolada perto de 400 Hz." });
+
+        MeasurementSessionStore.Save(
+            name: id,
+            sampleRate: 48_000,
+            impulseResponse: new double[1_024],
+            peakIndex: 64,
+            id: id,
+            distortion: record);
+
+        DistortionDto dto = Assert.IsType<DistortionDto>(
+            Assert.IsType<JsonHttpResult<DistortionDto>>(
+                AnalysisEndpoints.GetDistortion(id).Result).Value);
+
+        Assert.Equal(id, dto.MeasurementId);
+        Assert.Equal(frequencies, dto.FrequenciesHz);
+        Assert.Equal(3, dto.FundamentalDb.Count);
+
+        // Percent and dB are the same ratio, and the null the analysis kept is a null on both.
+        DistortionCurveDto hd2 = dto.Harmonics[2];
+        Assert.Equal(1.0, hd2.Percent[0][1]!.Value, 9);
+        Assert.Equal(-40.0, hd2.Db[0][1]!.Value, 6);
+        Assert.Null(hd2.Percent[1][1]);
+        Assert.Null(hd2.Db[1][1]);
+
+        Assert.Equal(new[] { 3 }, dto.UnreliableOrders);
+        Assert.Single(dto.Warnings);
+
+        // The JSON is the [f, y | null] contract the chart reads.
+        string json = JsonSerializer.Serialize(dto, AnalysisEndpoints.JsonOptions);
+        using JsonDocument document = JsonDocument.Parse(json);
+        JsonElement percent = document.RootElement.GetProperty("harmonics").GetProperty("2").GetProperty("percent");
+        Assert.Equal(2, percent[0].GetArrayLength());
+    }
+
+    [Fact]
+    public async Task GetDistortion_TellsARewImportItCarriesNoDistortion()
+    {
+        const string id = "distortion-example-rew";
+        MeasurementSessionStore.Save(
+            name: id,
+            sampleRate: 48_000,
+            impulseResponse: new double[1_024],
+            peakIndex: 64,
+            coherence: null,
+            id: id,
+            source: CaptureSource.Rew);
+
+        var problem = Assert.IsType<ProblemHttpResult>(AnalysisEndpoints.GetDistortion(id).Result);
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, problem.StatusCode);
+
+        (_, _, JsonElement body) = await ExecuteAsync(problem);
+        Assert.Equal(AnalysisEndpoints.RewNoDistortionCode, body.GetProperty("codigo").GetString());
+        Assert.Equal("A exportação de IR do REW não carrega distorção.", body.GetProperty("mensagem").GetString());
+    }
+
+    [Fact]
+    public void GetDistortion_RefusesACaptureWithoutAnAnalysis()
+    {
+        const string id = "distortion-example-none";
+        SaveCapture(id);
+
+        var problem = Assert.IsType<ProblemHttpResult>(AnalysisEndpoints.GetDistortion(id).Result);
+        Assert.Equal(StatusCodes.Status404NotFound, problem.StatusCode);
+
+        var missing = Assert.IsType<ProblemHttpResult>(AnalysisEndpoints.GetDistortion("nao-existe").Result);
+        Assert.Equal(StatusCodes.Status404NotFound, missing.StatusCode);
+    }
+
+    [Fact]
+    public void PostFilteredIr_BandPassesTheCaptureAndKeepsTheArrival()
+    {
+        const string id = "filtered-ir-example";
+        SaveCapture(id, arrivalMs: 2.4);
+
+        FilteredIrDto dto = Assert.IsType<FilteredIrDto>(
+            Assert.IsType<JsonHttpResult<FilteredIrDto>>(
+                AnalysisEndpoints.PostFilteredIr(new FilteredIrRequest(id, CenterHz: 1_000.0)).Result).Value);
+
+        Assert.Equal(FilteredImpulseWidths.Default, dto.WidthOctaves, 12);
+        Assert.Equal(1_000.0, dto.CenterHz);
+        Assert.NotEmpty(dto.Impulse);
+
+        // The band-pass moves no arrival: the peak sits at the capture's, within one sample.
+        Assert.InRange(dto.PeakMs, 2.4 - 1_000.0 / 48_000, 2.4 + 1_000.0 / 48_000);
+
+        // Every point is a [ms, amplitude] pair, ascending in time.
+        for (int i = 1; i < dto.Impulse.Count; i++)
+        {
+            Assert.True(dto.Impulse[i][0]!.Value >= dto.Impulse[i - 1][0]!.Value);
+        }
+    }
+
+    [Fact]
+    public async Task PostFilteredIr_Refusals_NameTheReason()
+    {
+        var missing = Assert.IsType<ProblemHttpResult>(AnalysisEndpoints.PostFilteredIr(null).Result);
+        Assert.Equal(StatusCodes.Status400BadRequest, missing.StatusCode);
+
+        var badCenter = Assert.IsType<ProblemHttpResult>(
+            AnalysisEndpoints.PostFilteredIr(new FilteredIrRequest("qualquer", CenterHz: -1.0)).Result);
+        Assert.Equal(StatusCodes.Status400BadRequest, badCenter.StatusCode);
+
+        const string id = "filtered-ir-refusals";
+        SaveCapture(id);
+
+        var badWidth = Assert.IsType<ProblemHttpResult>(
+            AnalysisEndpoints.PostFilteredIr(new FilteredIrRequest(id, CenterHz: 1_000.0, WidthOctaves: 0.7)).Result);
+        Assert.Equal(StatusCodes.Status400BadRequest, badWidth.StatusCode);
+        (_, _, JsonElement widthBody) = await ExecuteAsync(badWidth);
+        Assert.Equal(AnalysisEndpoints.InvalidWidthCode, widthBody.GetProperty("codigo").GetString());
+
+        var beyondNyquist = Assert.IsType<ProblemHttpResult>(
+            AnalysisEndpoints.PostFilteredIr(new FilteredIrRequest(id, CenterHz: 30_000.0)).Result);
+        Assert.Equal(StatusCodes.Status400BadRequest, beyondNyquist.StatusCode);
+
+        var unknown = Assert.IsType<ProblemHttpResult>(
+            AnalysisEndpoints.PostFilteredIr(new FilteredIrRequest("nao-existe-esta-captura", CenterHz: 1_000.0)).Result);
+        Assert.Equal(StatusCodes.Status404NotFound, unknown.StatusCode);
     }
 
     private static void SaveCapture(string id) => SaveCapture(id, 2.4);

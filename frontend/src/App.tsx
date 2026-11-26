@@ -363,6 +363,7 @@ function App() {
             showExcessPhase={showExcessPhase}
             showCoherence={showCoherence}
             smoothingCode={smoothingCode}
+            apiBase={API_BASE}
             onChartViewChange={setChartView}
             onIrSubViewChange={setIrSubView}
             onToggleWrapPhase={setWrapPhase}
