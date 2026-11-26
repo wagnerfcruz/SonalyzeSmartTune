@@ -187,26 +187,26 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Ensure all tests pass, ask the user if questions arise.
     - _Requirements: 1.1, 2.1, 4.3, 5.1, 6.10, 7.5, 8.1, 26.2_
 
-- [ ] 7. Marco B — Importação de IR do REW
-  - [ ] 7.1 Acrescentar o código de problema ao leitor do REW
+- [x] 7. Marco B — Importação de IR do REW
+  - [x] 7.1 Acrescentar o código de problema ao leitor do REW
     - Sobrecarga de `RewImpulseResponseTextFile.TryParse` com `out RewImportProblem` em `backend/Resonalyze.Dsp/RewImpulseResponseTextFile.cs`, sem mudar a assinatura atual
     - _Requirements: 9.2, 9.3, 9.6_
-  - [ ] 7.2 Implementar o `RewImportService`
+  - [x] 7.2 Implementar o `RewImportService`
     - `backend/Resonalyze.Tuning/Import/RewImportService.cs` e `RewImportMessages.cs`: recusas de janela aplicada, fase mínima, sem loopback, taxa diferente da Rodada, sem cabeçalhos, truncada, normalizada sem pico, t = 0 fora do buffer e chegada antes da referência (com o deslocamento máximo aceitável); IR por `ToLoopbackReferencedImpulseResponse(offset)`; origem REW sem coerência, distorção ou calibração
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8_
-  - [ ] 7.3 Criar o endpoint `POST /api/measure/import-rew`
+  - [x] 7.3 Criar o endpoint `POST /api/measure/import-rew`
     - `backend/Resonalyze.Api/Endpoints/ImportEndpoints.cs`: texto, Canal, papel, lado, ponto, Rodada e deslocamento opcional; limite de 64 MB; HTTP 422 com código e mensagem nas recusas
     - _Requirements: 9.9_
-  - [ ] 7.4 Criar o gravador de fixtures `RewImpulseTextWriter`
+  - [x] 7.4 Criar o gravador de fixtures `RewImpulseTextWriter`
     - `backend/Resonalyze.Tests/Generators/RewImpulseTextWriter.cs`: exporta IRs sintéticas no formato do REW com início fracionário e aplica mutações de cabeçalho
     - _Requirements: 26.4_
-  - [ ] 7.5 Escrever os testes de exemplo da importação
+  - [x] 7.5 Escrever os testes de exemplo da importação
     - Mensagem exata de cada recusa; metadados de origem REW; handler do endpoint com uma fixture
     - _Requirements: 9.2, 9.3, 9.4, 9.8, 9.9_
-  - [ ] 7.6 Escrever o teste de propriedade da chegada importada
+  - [x] 7.6 Escrever o teste de propriedade da chegada importada
     - **Property 14: Chegada recuperada na importação REW**
     - **Validates: Requirements 9.1, 9.10**
-  - [ ] 7.7 Escrever o teste de propriedade das recusas
+  - [x] 7.7 Escrever o teste de propriedade das recusas
     - **Property 15: Recusas da importação REW**
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 9.2, 9.3, 9.4, 9.5, 9.6, 9.7**
