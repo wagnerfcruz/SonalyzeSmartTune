@@ -210,7 +210,7 @@ public static class ProjectMapper
         return options;
     }
 
-    private static string ZoneFor(ChannelRole role) => role switch
+    internal static string ZoneFor(ChannelRole role) => role switch
     {
         ChannelRole.Subwoofer => "Sub",
         ChannelRole.Rear => "Rear",

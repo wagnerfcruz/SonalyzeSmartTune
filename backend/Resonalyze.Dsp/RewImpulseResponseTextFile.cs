@@ -9,6 +9,15 @@ public sealed class RewImpulseResponseTextFile
 {
     private const string FileMarker = "Impulse Response data saved by REW";
     private const string DataStartMarker = "* Data start";
+    private const string SampleIntervalLabel = "Sample interval (seconds)";
+    private const string StartTimeLabel = "Start time (seconds)";
+    private const string ResponseLengthLabel = "Response length";
+    private const string PeakValueLabel = "Peak value before normalisation";
+    private const string PeakIndexLabel = "Peak index";
+    private const string OffsetLabel = "Data offset (dB)";
+
+    private static readonly string[] NumericLabels =
+        [SampleIntervalLabel, StartTimeLabel, ResponseLengthLabel, PeakValueLabel, PeakIndexLabel, OffsetLabel];
 
     private const string NoHeaders =
         "not a REW impulse-response text export, or one written without its headers " +
@@ -79,210 +88,348 @@ public sealed class RewImpulseResponseTextFile
     public double ArrivalSamplesWithOffset(double timingOffsetSeconds) =>
         PeakIndex - ReferenceIndexWithOffset(timingOffsetSeconds);
 
-    public static bool TryParse(string text, out RewImpulseResponseTextFile? file, out string? problem)
+    public static bool TryParse(string text, out RewImpulseResponseTextFile? file, out string? problem) =>
+        TryParse(text, out file, out problem, out _);
+
+    public static bool TryParse(
+        string text,
+        out RewImpulseResponseTextFile? file,
+        out string? problem,
+        out RewImportProblem code)
     {
         ArgumentNullException.ThrowIfNull(text);
-        file = null;
-        problem = null;
+        var parser = new Parser();
+        parser.ReadLines(text.AsSpan().TrimStart('\uFEFF'), endOfInput: true);
+        RewImpulseParseResult result = parser.Finish();
+        file = result.File;
+        problem = result.Problem;
+        code = result.Code;
+        return file is not null;
+    }
 
-        bool markerSeen = false;
-        bool dataStarted = false;
-        bool normalised = false;
-        string? measurement = null;
-        string? source = null;
-        string? excitation = null;
-        double? low = null;
-        double? high = null;
-        var values = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        var samples = new List<double>();
-
-        foreach (string rawLine in text.TrimStart('\uFEFF').Split('\n'))
+    /// <summary>Reads an export incrementally without taking ownership of the input stream.</summary>
+    public static async ValueTask<RewImpulseParseResult> ParseAsync(
+        Stream stream, CancellationToken cancellationToken = default)
+    {
+        using var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+        var parser = new Parser();
+        var buffer = new char[16 * 1024];
+        int pending = 0;
+        while (parser.Error is null)
         {
-            string line = rawLine.Trim();
-            if (line.Length == 0)
+            int read = await reader.ReadAsync(buffer.AsMemory(pending), cancellationToken).ConfigureAwait(false);
+            int available = pending + read;
+            int consumed = parser.ReadLines(buffer.AsSpan(0, available), endOfInput: read == 0);
+            if (read == 0)
             {
-                continue;
+                break;
+            }
+
+            pending = available - consumed;
+            if (pending == buffer.Length && parser.Error is null)
+            {
+                return Failure(RewImportProblem.Unreadable, "a line is too long for a REW impulse-response export");
+            }
+
+            if (consumed > 0 && pending > 0)
+            {
+                buffer.AsSpan(consumed, pending).CopyTo(buffer);
+            }
+        }
+
+        return parser.Finish();
+    }
+
+    private static RewImpulseParseResult Failure(RewImportProblem code, string problem) => new(null, code, problem);
+
+    private sealed class Parser
+    {
+        private const int SamplesPerBlock = 8192;
+
+        private readonly Dictionary<string, double> values = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<double[]> sampleBlocks = [];
+        private int sampleCount;
+        private bool markerSeen;
+        private bool dataStarted;
+        private bool normalised;
+        private double[] currentBlock = [];
+        private int blockIndex;
+        private string? measurement;
+        private string? source;
+        private string? excitation;
+        private double? low;
+        private double? high;
+
+        public RewImpulseParseResult? Error { get; private set; }
+
+        public int ReadLines(ReadOnlySpan<char> text, bool endOfInput)
+        {
+            int consumed = 0;
+            while (!text.IsEmpty && Error is null)
+            {
+                if (dataStarted && blockIndex == currentBlock.Length)
+                {
+                    currentBlock = new double[SamplesPerBlock];
+                    sampleBlocks.Add(currentBlock);
+                    blockIndex = 0;
+                }
+
+                // Fill the current sample block without allocating per line or per sample.
+                do
+                {
+                    int newline = text.IndexOf('\n');
+                    if (newline < 0)
+                    {
+                        if (endOfInput)
+                        {
+                            ReadLine(text);
+                        }
+
+                        return consumed;
+                    }
+
+                    ReadLine(text[..newline]);
+                    consumed += newline + 1;
+                    text = text[(newline + 1)..];
+                }
+                while (!text.IsEmpty && Error is null && (!dataStarted || blockIndex < currentBlock.Length));
+            }
+
+            return consumed;
+        }
+
+        private void ReadLine(ReadOnlySpan<char> line)
+        {
+            line = line.Trim();
+            if (line.IsEmpty)
+            {
+                return;
             }
 
             if (dataStarted)
             {
-                if (!EqTextNumbers.TryParse(line, out double sample) || !double.IsFinite(sample))
-                {
-                    problem = $"the data holds a value this reader cannot read: \"{Excerpt(line)}\"";
-                    return false;
-                }
-
-                samples.Add(sample);
-                continue;
+                ReadSample(line);
+                return;
             }
 
             if (line.StartsWith(DataStartMarker, StringComparison.OrdinalIgnoreCase))
             {
                 dataStarted = true;
-                continue;
+                return;
             }
 
-            if (line.StartsWith('*'))
+            if (line.StartsWith("*", StringComparison.Ordinal))
             {
-                string note = line.TrimStart('*').Trim();
-                if (note.Contains(FileMarker, StringComparison.OrdinalIgnoreCase))
-                {
-                    markerSeen = true;
-                }
-                else if (Says(note, "IR is", "normalised") || Says(note, "IR is", "normalized"))
-                {
-                    normalised = !note.Contains(" not ", StringComparison.OrdinalIgnoreCase);
-                }
-                else if (Says(note, "IR window", "applied"))
-                {
-                    if (!note.Contains(" not ", StringComparison.OrdinalIgnoreCase))
-                    {
-                        problem = "the IR window has been applied: this is a windowed view of the " +
-                            "impulse response, not the response (export again with the window off)";
-                        return false;
-                    }
-                }
-                else if (Says(note, "IR is", "min phase"))
-                {
-                    if (!note.Contains(" not ", StringComparison.OrdinalIgnoreCase))
-                    {
-                        problem = "the export is the minimum-phase version: its excess phase — the " +
-                            "arrival time and everything derived from it — has been removed";
-                        return false;
-                    }
-                }
-                else if (note.StartsWith("Measurement:", StringComparison.OrdinalIgnoreCase))
-                {
-                    measurement = note["Measurement:".Length..].Trim();
-                }
-                else if (note.StartsWith("Source:", StringComparison.OrdinalIgnoreCase))
-                {
-                    source = note["Source:".Length..].Trim();
-                }
-                else if (note.StartsWith("Excitation:", StringComparison.OrdinalIgnoreCase))
-                {
-                    excitation = note["Excitation:".Length..].Trim();
-                }
-                else if (note.StartsWith("Response measured over:", StringComparison.OrdinalIgnoreCase))
-                {
-                    ReadBand(note["Response measured over:".Length..], out low, out high);
-                }
-
-                continue;
+                ReadNote(line.TrimStart('*').Trim());
+                return;
             }
 
             int comment = line.IndexOf("//", StringComparison.Ordinal);
             if (comment < 0)
             {
-                problem = markerSeen
-                    ? $"unexpected line before the data: \"{Excerpt(line)}\""
-                    : NoHeaders;
-                return false;
+                Error = markerSeen
+                    ? Failure(RewImportProblem.Unreadable, $"unexpected line before the data: \"{Excerpt(line)}\"")
+                    : Failure(RewImportProblem.NoHeaders, NoHeaders);
+                return;
             }
 
-            string label = line[(comment + 2)..].Trim();
+            ReadOnlySpan<char> label = line[(comment + 2)..].Trim();
             if (!EqTextNumbers.TryParse(line[..comment], out double value))
             {
-                problem = $"the header's \"{Excerpt(label)}\" is not a number";
-                return false;
+                Error = Failure(RewImportProblem.Unreadable, $"the header's \"{Excerpt(label)}\" is not a number");
+                return;
             }
 
-            values[label] = value;
-        }
-
-        if (!markerSeen || !dataStarted)
-        {
-            problem = NoHeaders;
-            return false;
-        }
-
-        if (samples.Count == 0)
-        {
-            problem = "the export holds no samples";
-            return false;
-        }
-
-        if (!values.TryGetValue("Sample interval (seconds)", out double interval) || !(interval > 0))
-        {
-            problem = "the header states no usable sample interval";
-            return false;
-        }
-
-        double rate = 1.0 / interval;
-        int sampleRate = (int)Math.Round(rate);
-        if (Math.Abs(rate - sampleRate) > 1e-6 * Math.Max(1.0, rate))
-        {
-            problem = $"the sample interval states a rate of {rate:0.####} Hz, which is not a whole " +
-                "number of samples per second";
-            return false;
-        }
-
-        if (!values.TryGetValue("Start time (seconds)", out double startTime))
-        {
-            problem = "the header states no start time, so the samples cannot be placed in time " +
-                "(this is the field the whole import rests on)";
-            return false;
-        }
-
-        if (values.TryGetValue("Response length", out double declaredLength) &&
-            (int)Math.Round(declaredLength) != samples.Count)
-        {
-            problem = $"the header declares {(int)Math.Round(declaredLength)} samples and the file " +
-                $"holds {samples.Count}: the export is truncated or was edited";
-            return false;
-        }
-
-        double timeZero = -startTime * sampleRate;
-        int peakIndexValue = values.TryGetValue("Peak index", out double peakIndex)
-            ? (int)Math.Round(peakIndex)
-            : 0;
-        if (!(timeZero >= 0) || timeZero >= samples.Count)
-        {
-            problem = $"t = 0 falls at sample {timeZero:0.###} of {samples.Count}, outside the " +
-                "buffer: these samples do not contain the reference arrival";
-            return false;
-        }
-
-        bool statesPeak = values.TryGetValue("Peak value before normalisation", out double peak);
-        if (normalised)
-        {
-            if (!statesPeak || !double.IsFinite(peak) || !(peak > 0))
+            foreach (string knownLabel in NumericLabels)
             {
-                problem = "the export is normalised and states no peak value before normalisation, so its " +
-                    "level cannot be restored (export again with normalisation off)";
-                return false;
-            }
-
-            // Multiplying back matched REW's API samples to -139 dB of the peak (REW 5.40 b134).
-            for (int i = 0; i < samples.Count; i++)
-            {
-                samples[i] *= peak;
+                if (label.Equals(knownLabel, StringComparison.OrdinalIgnoreCase))
+                {
+                    values[knownLabel] = value;
+                    break;
+                }
             }
         }
 
-        // A negative implied arrival is not refused: it signals a REW timing offset, which the importer asks the user for.
-        (int? sweepLength, int? sweepCount, double? sweepLevel) = ReadExcitation(excitation);
-
-        file = new RewImpulseResponseTextFile([.. samples])
+        private void ReadSample(ReadOnlySpan<char> line)
         {
-            SampleRate = sampleRate,
-            SampleIntervalSeconds = interval,
-            StartTimeSeconds = startTime,
-            PeakIndex = peakIndexValue,
-            WasNormalised = normalised,
-            PeakValueBeforeNormalisation = statesPeak ? peak : 0.0,
-            DataOffsetDb = values.TryGetValue("Data offset (dB)", out double offset) ? offset : 0.0,
-            MeasurementName = measurement,
-            Source = source,
-            Excitation = excitation,
-            LowFrequencyHz = low,
-            HighFrequencyHz = high,
-            SweepLengthSamples = sweepLength,
-            SweepCount = sweepCount,
-            SweepLevelDbfs = sweepLevel
-        };
+            if (!EqTextNumbers.TryParse(line, out double sample) || !double.IsFinite(sample))
+            {
+                Error = Failure(RewImportProblem.Unreadable,
+                    $"the data holds a value this reader cannot read: \"{Excerpt(line)}\"");
+                return;
+            }
 
-        return true;
+            currentBlock[blockIndex++] = sample;
+            sampleCount++;
+        }
+
+        private void ReadNote(ReadOnlySpan<char> note)
+        {
+            bool negated = note.Contains(" not ", StringComparison.OrdinalIgnoreCase);
+            if (note.Contains(FileMarker, StringComparison.OrdinalIgnoreCase))
+            {
+                markerSeen = true;
+            }
+            else if (Says(note, "IR is", "normalised") || Says(note, "IR is", "normalized"))
+            {
+                normalised = !negated;
+            }
+            else if (Says(note, "IR window", "applied") && !negated)
+            {
+                Error = Failure(RewImportProblem.WindowApplied,
+                    "the IR window has been applied: this is a windowed view of the " +
+                    "impulse response, not the response (export again with the window off)");
+            }
+            else if (!negated && (Says(note, "IR is", "min phase") || Says(note, "IR is", "minimum phase") ||
+                Says(note, "IR is", "minimum-phase")))
+            {
+                Error = Failure(RewImportProblem.MinimumPhase,
+                    "the export is the minimum-phase version: its excess phase — the " +
+                    "arrival time and everything derived from it — has been removed");
+            }
+            else if (note.StartsWith("Measurement:", StringComparison.OrdinalIgnoreCase))
+            {
+                measurement = note["Measurement:".Length..].Trim().ToString();
+            }
+            else if (note.StartsWith("Source:", StringComparison.OrdinalIgnoreCase))
+            {
+                source = note["Source:".Length..].Trim().ToString();
+            }
+            else if (note.StartsWith("Excitation:", StringComparison.OrdinalIgnoreCase))
+            {
+                excitation = note["Excitation:".Length..].Trim().ToString();
+            }
+            else if (note.StartsWith("Response measured over:", StringComparison.OrdinalIgnoreCase))
+            {
+                ReadBand(note["Response measured over:".Length..].ToString(), out low, out high);
+            }
+        }
+
+        public RewImpulseParseResult Finish()
+        {
+            if (Error is { } error)
+            {
+                return error;
+            }
+
+            if (!markerSeen || !dataStarted)
+            {
+                return Failure(RewImportProblem.NoHeaders, NoHeaders);
+            }
+
+            if (sampleCount == 0)
+            {
+                return Failure(RewImportProblem.Empty, "the export holds no samples");
+            }
+
+            if (!values.TryGetValue(SampleIntervalLabel, out double interval) ||
+                !double.IsFinite(interval) || interval <= 0)
+            {
+                return Failure(RewImportProblem.NoSampleInterval, "the header states no usable sample interval");
+            }
+
+            double rate = 1.0 / interval;
+            double roundedRate = Math.Round(rate);
+            if (roundedRate < 1 || roundedRate > int.MaxValue ||
+                Math.Abs(rate - roundedRate) > 1e-6 * Math.Max(1.0, rate))
+            {
+                return Failure(RewImportProblem.FractionalRate,
+                    $"the sample interval states a rate of {rate:0.####} Hz, which is not a whole number of samples per second");
+            }
+
+            int sampleRate = (int)roundedRate;
+            if (!values.TryGetValue(StartTimeLabel, out double startTime))
+            {
+                return Failure(RewImportProblem.NoStartTime,
+                    "the header states no start time, so the samples cannot be placed in time " +
+                    "(this is the field the whole import rests on)");
+            }
+
+            if (values.TryGetValue(ResponseLengthLabel, out double declaredLength) &&
+                Math.Round(declaredLength) != sampleCount)
+            {
+                return Failure(RewImportProblem.Truncated,
+                    $"the header declares {Math.Round(declaredLength)} samples and the file " +
+                    $"holds {sampleCount}: the export is truncated or was edited");
+            }
+
+            double timeZero = -startTime * sampleRate;
+            if (!(timeZero >= 0) || timeZero >= sampleCount)
+            {
+                return Failure(RewImportProblem.TimeZeroOutsideBuffer,
+                    $"t = 0 falls at sample {timeZero:0.###} of {sampleCount}, outside the " +
+                    "buffer: these samples do not contain the reference arrival");
+            }
+
+            bool statesPeak = values.TryGetValue(PeakValueLabel, out double peak);
+            if (normalised && (!statesPeak || !double.IsFinite(peak) || peak <= 0))
+            {
+                return Failure(RewImportProblem.NormalisedWithoutPeak,
+                    "the export is normalised and states no peak value before normalisation, so its " +
+                    "level cannot be restored (export again with normalisation off)");
+            }
+
+            bool declaresPeakIndex = values.TryGetValue(PeakIndexLabel, out double peakIndex);
+            double roundedPeakIndex = Math.Round(peakIndex);
+            if (declaresPeakIndex && (!(roundedPeakIndex >= 0) || roundedPeakIndex >= sampleCount))
+            {
+                return Failure(RewImportProblem.Unreadable, "the header states a peak index outside the buffer");
+            }
+
+            // Restore the REW scale while copying the sample blocks into the final contiguous buffer.
+            var samples = new double[sampleCount];
+            double scale = normalised ? peak : 1.0;
+            int actualPeakIndex = 0;
+            double maxMagnitude = 0;
+            int offset = 0;
+            foreach (double[] block in sampleBlocks)
+            {
+                int length = Math.Min(block.Length, sampleCount - offset);
+                for (int i = 0; i < length; i++)
+                {
+                    double sample = block[i] * scale;
+                    if (!double.IsFinite(sample))
+                    {
+                        return Failure(RewImportProblem.Unreadable, "restoring the original scale produced a non-finite sample");
+                    }
+
+                    samples[offset + i] = sample;
+                    double magnitude = Math.Abs(sample);
+                    if (magnitude > maxMagnitude)
+                    {
+                        maxMagnitude = magnitude;
+                        actualPeakIndex = offset + i;
+                    }
+                }
+
+                offset += length;
+            }
+
+            sampleBlocks.Clear();
+            currentBlock = [];
+
+            (int? sweepLength, int? sweepCount, double? sweepLevel) = ReadExcitation(excitation);
+            var file = new RewImpulseResponseTextFile(samples)
+            {
+                SampleRate = sampleRate,
+                SampleIntervalSeconds = interval,
+                StartTimeSeconds = startTime,
+                PeakIndex = declaresPeakIndex ? (int)roundedPeakIndex : actualPeakIndex,
+                WasNormalised = normalised,
+                PeakValueBeforeNormalisation = statesPeak ? peak : 0.0,
+                DataOffsetDb = values.TryGetValue(OffsetLabel, out double offsetDb) ? offsetDb : 0.0,
+                MeasurementName = measurement,
+                Source = source,
+                Excitation = excitation,
+                LowFrequencyHz = low,
+                HighFrequencyHz = high,
+                SweepLengthSamples = sweepLength,
+                SweepCount = sweepCount,
+                SweepLevelDbfs = sweepLevel
+            };
+
+            return new RewImpulseParseResult(file, RewImportProblem.None, null);
+        }
     }
 
     public static RewImpulseResponseTextFile Parse(string text)
@@ -302,7 +449,7 @@ public sealed class RewImpulseResponseTextFile
         Excitation.Contains("loopback", StringComparison.OrdinalIgnoreCase) &&
         Excitation.Contains("timing reference", StringComparison.OrdinalIgnoreCase);
 
-    private static bool Says(string note, string head, string tail) =>
+    private static bool Says(ReadOnlySpan<char> note, string head, string tail) =>
         note.StartsWith(head, StringComparison.OrdinalIgnoreCase) &&
         note.Contains(tail, StringComparison.OrdinalIgnoreCase);
 
@@ -319,7 +466,7 @@ public sealed class RewImpulseResponseTextFile
 
         if (TryReadGrouped(trimmed[..to], out double parsedLow) &&
             TryReadGrouped(trimmed[(to + 4)..], out double parsedHigh) &&
-            parsedLow > 0 && parsedHigh > parsedLow)
+            parsedLow > 0 && parsedHigh > parsedLow && double.IsFinite(parsedHigh))
         {
             low = parsedLow;
             high = parsedHigh;
@@ -421,6 +568,6 @@ public sealed class RewImpulseResponseTextFile
         return (length, count, level);
     }
 
-    private static string Excerpt(string line) =>
-        line.Length <= 40 ? line : line[..40] + "…";
+    private static string Excerpt(ReadOnlySpan<char> line) =>
+        line.Length <= 40 ? line.ToString() : string.Concat(line[..40], "…");
 }

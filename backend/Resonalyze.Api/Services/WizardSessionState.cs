@@ -13,6 +13,7 @@ public interface ICaptureSession
 {
     IReadOnlyList<StoredMeasurementRecord> GetAll();
     StoredMeasurementRecord? TryGet(string? id);
+    void AddOrUpdate(StoredMeasurementRecord record);
     void ReplaceAll(IEnumerable<StoredMeasurementRecord> records);
 }
 
@@ -28,6 +29,8 @@ public sealed class GlobalCaptureSession : ICaptureSession
     public IReadOnlyList<StoredMeasurementRecord> GetAll() => MeasurementSessionStore.GetAll();
 
     public StoredMeasurementRecord? TryGet(string? id) => MeasurementSessionStore.TryGet(id);
+
+    public void AddOrUpdate(StoredMeasurementRecord record) => MeasurementSessionStore.AddOrUpdate(record);
 
     public void ReplaceAll(IEnumerable<StoredMeasurementRecord> records) => MeasurementSessionStore.ReplaceAll(records);
 }
@@ -353,6 +356,27 @@ public sealed class WizardSessionState
             }
 
             rounds = Array.AsReadOnly(rounds.Concat(new[] { round }).ToArray());
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Commits a capture only while its selected round and channel still belong to the active project.</summary>
+    internal bool TryAddCapture(StoredMeasurementRecord capture, RoundDocument round, ChannelSetup channel)
+    {
+        gate.Wait();
+        try
+        {
+            if (!rounds.Any(current => ReferenceEquals(current, round)) ||
+                !car.Channels.Any(current => ReferenceEquals(current, channel)))
+            {
+                return false;
+            }
+
+            captureSession.AddOrUpdate(capture);
+            return true;
         }
         finally
         {

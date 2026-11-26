@@ -42,6 +42,7 @@ app.MapControllers();
 app.MapProfileEndpoints();
 app.MapProjectEndpoints();
 app.MapAnalysisEndpoints();
+app.MapImportEndpoints();
 
 static ExcitationBandGate BuildExcitationGate(ExponentialSineSweep sweep, int effectiveSampleRate)
 {
