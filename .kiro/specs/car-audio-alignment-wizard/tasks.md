@@ -403,20 +403,20 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Ensure all tests pass, ask the user if questions arise.
     - _Requirements: 13.4, 14.13, 15.13, 16.8, 17.5, 18.11, 19.12, 25.1, 25.4, 25.5, 26.2_
 
-- [ ] 15. Marco D — Assistente: perfil e etapas de captura
-  - [ ] 15.1 Criar o cliente tipado da API
+- [x] 15. Marco D — Assistente: perfil e etapas de captura
+  - [x] 15.1 Criar o cliente tipado da API
     - `frontend/src/api/client.ts` e `frontend/src/api/types.ts` para os endpoints novos, com o mesmo fallback de `tauriFetch` usado em `AudioSettings.tsx`
     - _Requirements: 20.1_
-  - [ ] 15.2 Implementar as etapas de configuração
+  - [x] 15.2 Implementar as etapas de configuração
     - `frontend/src/features/wizard/WizardShell.tsx` (Stepper), `TopologyStep.tsx`, `ProfileStep.tsx` (fatos com `Badge` de status e edição), `ListeningStep.tsx`, `TargetStep.tsx` e `BaselineStep.tsx` (v0, filtros declarados e confirmação de que nenhum subsônico está ativo)
     - _Requirements: 1.6, 11.10, 20.1, 20.8_
-  - [ ] 15.3 Implementar a etapa de captura guiada
+  - [x] 15.3 Implementar a etapa de captura guiada
     - `CaptureStep.tsx`: grade de pontos por Canal, próximo Canal e ponto com descrição, captura nativa ou importação REW, veredito verde/amarelo/vermelho com motivo, "Refazer" como ação primária na reprovação e progresso; módulos puros `protocolProgress.ts`, `nextCapture.ts`, `verdictBadge.ts` e `pointDescriptions.ts`
     - _Requirements: 3.3, 20.2, 20.3, 20.4, 20.5, 20.6, 20.7_
-  - [ ] 15.4 Escrever os testes de exemplo do assistente com Vitest
+  - [x] 15.4 Escrever os testes de exemplo do assistente com Vitest
     - Ordem das etapas; mapeamento de vereditos para cores; reprovação leva a "Refazer"; captura bloqueada até a v0 e a confirmação do subsônico; requisição de importação REW com Canal e ponto
     - _Requirements: 11.10, 20.1, 20.5, 20.6, 20.7, 20.8_
-  - [ ] 15.5 Escrever o teste de propriedade do progresso e da próxima captura
+  - [x] 15.5 Escrever o teste de propriedade do progresso e da próxima captura
     - **Property 38: Progresso e próxima captura no frontend**
     - Arquivo `frontend/src/features/wizard/protocolProgress.test.ts`; rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 20.2, 20.3, 20.4**
