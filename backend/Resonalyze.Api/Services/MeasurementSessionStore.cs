@@ -5,6 +5,10 @@ using System.Linq;
 using System.Numerics;
 using MathNet.Numerics.IntegralTransforms;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Distortion;
+using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
 
 namespace Resonalyze.Api.Services;
 
@@ -27,7 +31,17 @@ public sealed record StoredMeasurementRecord(
     double? MicPeakDbfs = null,
     double? LoopbackPeakDbfs = null,
     bool? ClippingDetected = null,
-    string[]? QualityWarnings = null);
+    string[]? QualityWarnings = null,
+    string? ChannelId = null,
+    string? PointId = null,
+    string? RoundId = null,
+    CaptureSource Source = CaptureSource.Native,
+    CaptureKind Kind = CaptureKind.Acoustic,
+    bool IsMinimumPhase = false,
+    DistortionRecord? Distortion = null,
+    QualityVerdict? Quality = null,
+    SumKind? Sum = null,
+    bool CalibrationApplied = false);
 
 public sealed record MeasurementDisplayDto(
     string Id,
@@ -47,28 +61,37 @@ public sealed record MeasurementDisplayDto(
     string? SuggestedRole,
     string? SuggestedSide,
     string? SuggestedZone,
-    List<double[]> Impulse,
-    List<double[]> Magnitude,
-    List<double[]> Coherence,
-    List<double[]> Phase,
-    List<double[]> PhaseWrapped,
-    List<double[]> MinimumPhase,
-    List<double[]> ExcessPhase,
-    List<double[]> GroupDelay,
-    List<double[]> MinimumGroupDelay,
-    List<double[]> ExcessGroupDelay,
-    List<double[]> Envelope,
-    List<double[]> Step,
+    List<double?[]> Impulse,
+    List<double?[]> Magnitude,
+    List<double?[]> Coherence,
+    List<double?[]> Phase,
+    List<double?[]> PhaseWrapped,
+    List<double?[]> MinimumPhase,
+    List<double?[]> ExcessPhase,
+    List<double?[]> GroupDelay,
+    List<double?[]> MinimumGroupDelay,
+    List<double?[]> ExcessGroupDelay,
+    List<double?[]> Envelope,
+    List<double?[]> Step,
     bool IsSyntheticDemo = false,
     double? MicPeakDbfs = null,
     double? LoopbackPeakDbfs = null,
     bool? ClippingDetected = null,
-    string[]? QualityWarnings = null);
+    string[]? QualityWarnings = null,
+    // Arrival time removed from the phase slope, in ms (Req. 5.3).
+    double PhaseDetrendMs = 0.0,
+    // The display smoothing the curves were built with, as a SpectrumSmoothing code (Req. 5.9).
+    int SmoothingCode = DisplayOptions.DefaultSmoothingCode,
+    // The absolute peak of the impulse, in the capture's own units, and its time (Req. 5.12).
+    double ImpulsePeakValue = 0.0,
+    double ImpulseRefMs = 0.0);
+
 
 public static class MeasurementSessionStore
 {
     public const double SpeedOfSoundMetersPerSecond20C = 343.2;
     private static readonly ConcurrentDictionary<string, StoredMeasurementRecord> Store = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object SessionMutationLock = new();
 
     public static StoredMeasurementRecord Save(
         string name,
@@ -87,7 +110,18 @@ public static class MeasurementSessionStore
         double? micPeakDbfs = null,
         double? loopbackPeakDbfs = null,
         bool? clippingDetected = null,
-        string[]? qualityWarnings = null)
+        string[]? qualityWarnings = null,
+        string? channelId = null,
+        string? pointId = null,
+        string? roundId = null,
+        CaptureSource source = CaptureSource.Native,
+        CaptureKind kind = CaptureKind.Acoustic,
+        bool isMinimumPhase = false,
+        DistortionRecord? distortion = null,
+        QualityVerdict? quality = null,
+        SumKind? sum = null,
+        bool calibrationApplied = false,
+        DateTime? createdAtUtc = null)
     {
         string recordId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id;
         var complexIr = new Complex[impulseResponse.Length];
@@ -98,7 +132,17 @@ public static class MeasurementSessionStore
 
         double[]? resolvedCoherence = coherence is { Length: > 0 }
             ? coherence
-            : EstimateSingleSweepCoherenceFromIr(impulseResponse, peakIndex, sampleRate, lowFrequencyHz, highFrequencyHz);
+            : source == CaptureSource.Rew
+                ? null
+                : EstimateSingleSweepCoherenceFromIr(impulseResponse, peakIndex, sampleRate, lowFrequencyHz, highFrequencyHz);
+
+        DateTime timestampUtc = createdAtUtc switch
+        {
+            null => DateTime.UtcNow,
+            { Kind: DateTimeKind.Utc } utc => utc,
+            { Kind: DateTimeKind.Local } local => local.ToUniversalTime(),
+            DateTime unspecified => DateTime.SpecifyKind(unspecified, DateTimeKind.Utc)
+        };
 
         var record = new StoredMeasurementRecord(
             Id: recordId,
@@ -111,7 +155,7 @@ public static class MeasurementSessionStore
             HasLoopbackReference: hasLoopbackReference,
             LowFrequencyHz: lowFrequencyHz,
             HighFrequencyHz: highFrequencyHz,
-            CreatedAtUtc: DateTime.UtcNow,
+            CreatedAtUtc: timestampUtc,
             SuggestedRole: suggestedRole,
             SuggestedSide: suggestedSide,
             SuggestedZone: suggestedZone,
@@ -119,10 +163,44 @@ public static class MeasurementSessionStore
             MicPeakDbfs: micPeakDbfs,
             LoopbackPeakDbfs: loopbackPeakDbfs,
             ClippingDetected: clippingDetected,
-            QualityWarnings: qualityWarnings);
+            QualityWarnings: qualityWarnings,
+            ChannelId: channelId,
+            PointId: pointId,
+            RoundId: roundId,
+            Source: source,
+            Kind: kind,
+            IsMinimumPhase: isMinimumPhase,
+            Distortion: distortion,
+            Quality: quality,
+            Sum: sum,
+            CalibrationApplied: calibrationApplied);
 
-        Store[recordId] = record;
+        lock (SessionMutationLock)
+        {
+            Store[recordId] = record;
+        }
+
         return record;
+    }
+
+    /// <summary>
+    /// Replaces the entire measurement session atomically with <paramref name="records"/> (for example when loading
+    /// a saved project in Req. 4.2), preserving each record's exact identifiers, coherence nullability and metadata.
+    /// </summary>
+    public static void ReplaceAll(IEnumerable<StoredMeasurementRecord> records)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        List<StoredMeasurementRecord> snapshot = records.ToList();
+
+        lock (SessionMutationLock)
+        {
+            Store.Clear();
+            foreach (StoredMeasurementRecord record in snapshot)
+            {
+                ArgumentNullException.ThrowIfNull(record);
+                Store[record.Id] = record;
+            }
+        }
     }
 
     /// <summary>
@@ -310,10 +388,15 @@ public static class MeasurementSessionStore
         return (reconstructed, reconstructedComplex, null, sr, true, residualOffsetMs);
     }
 
+    /// <summary>
+    /// The capture as the charts read it: every frequency curve on the Grade_Log with a null where nothing was measured,
+    /// the phase with the arrival slope removed and the FDW window, and the impulse decimated (Req. 5.1–5.9, 5.12).
+    /// <paramref name="smoothingInverseOctaves"/> is the display smoothing only and never reaches a decision (Req. 5.10).
+    /// </summary>
     public static MeasurementDisplayDto BuildDisplayDto(
         StoredMeasurementRecord record,
-        int smoothingInverseOctaves = 6,
-        double fdwCycles = 15.0)
+        int smoothingInverseOctaves = DisplayOptions.DefaultSmoothingCode,
+        double fdwCycles = DisplayOptions.DefaultFdwCycles)
     {
         int sampleRate = record.SampleRate;
         double[] irData = record.ImpulseResponse;
@@ -355,102 +438,12 @@ public static class MeasurementSessionStore
         double acousticArrivalMs = selfRead.FirstArrivalDelayMilliseconds;
         double acousticDistanceMeters = acousticArrivalMs / 1000.0 * SpeedOfSoundMetersPerSecond20C;
 
-        // Extract [-20ms, +180ms] around peak for smooth ECharts waveform display,
-        // but preserve the TRUE absolute loopback time on the X axis so time alignment is never lost!
-        int prePeakSamples = (int)(sampleRate * 0.02);
-        int postPeakSamples = (int)(sampleRate * 0.18);
-        int startIdx = Math.Max(0, pIndex - prePeakSamples);
-        int endIdx = Math.Min(irData.Length, pIndex + postPeakSamples);
+        var displayOptions = new DisplayOptions(
+            SmoothingCode: smoothingInverseOctaves,
+            FdwCycles: (int)Math.Round(fdwCycles));
+        DisplayCurves curves = Curves.Value.Build(measurement, record.Coherence, displayOptions);
 
-        var irPoints = new List<double[]>(endIdx - startIdx);
-        for (int i = startIdx; i < endIdx; i++)
-        {
-            if (double.IsFinite(irData[i]))
-            {
-                double signedSamples = DspMath.ToSignedLag(i, irData.Length);
-                double timeMs = Math.Round((signedSamples * 1000.0) / sampleRate, 4);
-                irPoints.Add([timeMs, Math.Round(irData[i] * 100.0, 5)]);
-            }
-        }
-
-        // Frequency Response (SPL)
-        var freqOptions = new FrequencyResponseOptions { SmoothingInverseOctaves = smoothingInverseOctaves };
-        AnalysisCurve primarySpectrum = DataHelper.GetPrimarySpectrum(measurement, freqOptions, null);
-        List<double[]> magPoints = primarySpectrum.Points
-            .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= 15 && p.X <= 22000)
-            .Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) })
-            .ToList();
-
-        // Coherence curve mapped onto the magnitude frequency points
-        var coherencePoints = new List<double[]>(magPoints.Count);
-        if (record.Coherence is { Length: > 0 } coh)
-        {
-            int fftLength = irData.Length;
-            foreach (double[] pt in magPoints)
-            {
-                double hz = pt[0];
-                int bin = (int)Math.Round(hz * fftLength / sampleRate);
-                bin = Math.Clamp(bin, 0, coh.Length - 1);
-                double gammaSq = double.IsFinite(coh[bin]) ? Math.Clamp(coh[bin], 0.0, 1.0) : 0.0;
-                coherencePoints.Add([hz, Math.Round(gammaSq, 4)]);
-            }
-        }
-
-        // Phase Points using Frequency-Dependent Window (FDW) — the gold standard in DIMOSUS/Resonalyze for car audio!
-        var phaseSettingsUnwrapped = new PhaseAnalysisSettings(
-            WindowMode: PhaseWindowMode.FrequencyDependent,
-            FdwCycles: (int)Math.Round(fdwCycles),
-            DetrendMode: PhaseDetrendMode.Auto,
-            ManualDetrendMilliseconds: 0.0,
-            GateOffsetMs: 0.0,
-            LeftMs: 5.0,
-            PlateauMs: 10.0,
-            RightMs: 200.0,
-            Unwrap: true,
-            SmoothingInverseOctaves: smoothingInverseOctaves);
-
-        AnalysisCurve phaseCurve = DataHelper.GetPhase(measurement, phaseSettingsUnwrapped, null);
-        List<double[]> phasePoints = phaseCurve.Points
-            .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= 15 && p.X <= 22000)
-            .Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) })
-            .ToList();
-
-        var phaseSettingsWrapped = phaseSettingsUnwrapped with { Unwrap = false };
-        AnalysisCurve phaseWrappedCurve = DataHelper.GetPhase(measurement, phaseSettingsWrapped, null);
-        List<double[]> phaseWrappedPoints = phaseWrappedCurve.Points
-            .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= 15 && p.X <= 22000)
-            .Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) })
-            .ToList();
-
-        AnalysisCurve minPhaseCurve = DataHelper.GetMinimumPhase(measurement, phaseSettingsUnwrapped);
-        List<double[]> minPhasePoints = minPhaseCurve.Points
-            .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= 15 && p.X <= 22000)
-            .Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) })
-            .ToList();
-
-        AnalysisCurve excessPhaseCurve = DataHelper.GetExcessPhase(measurement, phaseSettingsUnwrapped, null);
-        List<double[]> excessPhasePoints = excessPhaseCurve.Points
-            .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= 15 && p.X <= 22000)
-            .Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 2) })
-            .ToList();
-
-        // Group Delay
-        GroupDelayCurveSet gdCurves = DataHelper.GetGroupDelayCurves(
-            measurement, 0, 5, 0, 200, smoothingInverseOctaves, -30, true);
-        List<double[]> gdPoints = gdCurves.Measured.Points
-            .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= 15 && p.X <= 22000)
-            .Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 3) })
-            .ToList();
-        List<double[]> minGdPoints = gdCurves.Minimum?.Points
-            .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= 15 && p.X <= 22000)
-            .Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 3) })
-            .ToList() ?? [];
-        List<double[]> excessGdPoints = gdCurves.Excess?.Points
-            .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= 15 && p.X <= 22000)
-            .Select(p => new double[] { Math.Round(p.X, 1), Math.Round(p.Y, 3) })
-            .ToList() ?? [];
-
-        // Impulse Envelope (ETC) and Step Response
+        // Impulse Envelope (ETC) and Step Response, still read from the gated impulse of the record.
         var irOptions = new ImpulseResponseOptions
         {
             ShowEnvelope = true,
@@ -460,14 +453,14 @@ public static class MeasurementSessionStore
         ImpulseCurveSet irCurves = DataHelper.GetImpulseCurves(
             measurement, irOptions, new ImpulseRenderFrame(measurement.PeakIndex));
 
-        List<double[]> envelopePoints = irCurves.Envelope?.Points
+        List<double?[]> envelopePoints = irCurves.Envelope?.Points
             .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= -25 && p.X <= 180)
-            .Select(p => new double[] { Math.Round(p.X + peakMs, 3), Math.Round(p.Y, 2) })
+            .Select(p => new double?[] { Math.Round(p.X + peakMs, 3), Math.Round(p.Y, 2) })
             .ToList() ?? [];
 
-        List<double[]> stepPoints = irCurves.Step?.Points
+        List<double?[]> stepPoints = irCurves.Step?.Points
             .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y) && p.X >= -25 && p.X <= 180)
-            .Select(p => new double[] { Math.Round(p.X + peakMs, 3), Math.Round(p.Y, 2) })
+            .Select(p => new double?[] { Math.Round(p.X + peakMs, 3), Math.Round(p.Y, 2) })
             .ToList() ?? [];
 
         return new MeasurementDisplayDto(
@@ -488,24 +481,31 @@ public static class MeasurementSessionStore
             SuggestedRole: record.SuggestedRole,
             SuggestedSide: record.SuggestedSide,
             SuggestedZone: record.SuggestedZone,
-            Impulse: irPoints,
-            Magnitude: magPoints,
-            Coherence: coherencePoints,
-            Phase: phasePoints,
-            PhaseWrapped: phaseWrappedPoints,
-            MinimumPhase: minPhasePoints,
-            ExcessPhase: excessPhasePoints,
-            GroupDelay: gdPoints,
-            MinimumGroupDelay: minGdPoints,
-            ExcessGroupDelay: excessGdPoints,
+            Impulse: CurveValue.ToPairs(curves.Impulse),
+            Magnitude: CurveValue.ToPairs(curves.Magnitude),
+            Coherence: CurveValue.ToPairs(curves.Coherence),
+            Phase: CurveValue.ToPairs(curves.Phase),
+            PhaseWrapped: CurveValue.ToPairs(curves.PhaseWrapped),
+            MinimumPhase: CurveValue.ToPairs(curves.MinimumPhase),
+            ExcessPhase: CurveValue.ToPairs(curves.ExcessPhase),
+            GroupDelay: CurveValue.ToPairs(curves.GroupDelay),
+            MinimumGroupDelay: CurveValue.ToPairs(curves.MinimumGroupDelay),
+            ExcessGroupDelay: CurveValue.ToPairs(curves.ExcessGroupDelay),
             Envelope: envelopePoints,
             Step: stepPoints,
             IsSyntheticDemo: record.IsSyntheticDemo,
             MicPeakDbfs: record.MicPeakDbfs,
             LoopbackPeakDbfs: record.LoopbackPeakDbfs,
             ClippingDetected: record.ClippingDetected,
-            QualityWarnings: record.QualityWarnings);
+            QualityWarnings: record.QualityWarnings,
+            PhaseDetrendMs: Math.Round(curves.PhaseDetrendMs, 4),
+            SmoothingCode: curves.SmoothingCode,
+            ImpulsePeakValue: curves.ImpulsePeakValue,
+            ImpulseRefMs: Math.Round(curves.ImpulseRefMs, 4));
     }
+
+    // The display curves read the same measurement at several gates; one builder serves every record.
+    private static readonly Lazy<DisplayCurveBuilder> Curves = new(() => new DisplayCurveBuilder());
 
     /// <summary>
     /// Generates a physically realistic 10-channel automotive acoustic measurement suite (65,536-sample circular IRs at 48 kHz)
@@ -723,7 +723,8 @@ public static class MeasurementSessionStore
                 suggestedRole: spec.Role,
                 suggestedSide: spec.Side,
                 suggestedZone: spec.Zone,
-                isSyntheticDemo: true);
+                isSyntheticDemo: true,
+                source: CaptureSource.Synthetic);
             results.Add(BuildDisplayDto(record));
         }
 

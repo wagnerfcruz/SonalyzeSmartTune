@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { fetch as tauriFetch } from '@tauri-apps/api/http';
 
 export interface ActiveAudioSummary {

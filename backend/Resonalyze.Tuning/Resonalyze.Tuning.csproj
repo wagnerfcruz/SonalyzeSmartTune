@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Pure services of the car audio alignment wizard. Shared by Resonalyze.Api
+         and the Resonalyze.Audit CLI, so it must not depend on ASP.NET Core or
+         PortAudio; it builds on the portable DSP engine only. -->
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Resonalyze.Tuning</AssemblyName>
+    <RootNamespace>Resonalyze.Tuning</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Resonalyze.Dsp\Resonalyze.Dsp.csproj" />
+  </ItemGroup>
+
+</Project>

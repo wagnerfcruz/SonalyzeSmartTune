@@ -344,7 +344,10 @@ public class AcousticGroundTruthTests
     {
         int sampleRate = 48000;
         using var sweep = new ExponentialSineSweep();
-        sweep.FillData(20.0, 20000.0, 1.0, 24, sampleRate);
+        // The default playback level is now 0 dBFS, so request the -6.02 dBFS legacy level explicitly:
+        // a non-unity amplitude keeps the inverse-filter amplitude compensation under test.
+        sweep.FillData(20.0, 20000.0, 1.0, 24, sampleRate,
+            playbackLevelDbfs: 20.0 * Math.Log10(ExponentialSineSweep.PlaybackAmplitude));
 
         // Verify P0 fix: PlaybackAmplitude is 0.5 (-6.02 dBFS headroom)
         Assert.Equal(0.5, ExponentialSineSweep.PlaybackAmplitude, 6);

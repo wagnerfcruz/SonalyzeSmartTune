@@ -4,6 +4,8 @@ namespace Resonalyze.Dsp;
 
 /// <summary>One catalog device. <see cref="Id"/> derives from the names, so renaming an entry orphans stored files.
 /// See docs/tech/dsp-processor-catalog.md.</summary>
+/// <param name="DelayStepMs">Output-delay resolution; null when unknown.</param>
+/// <param name="Facts">Tunable device facts with how far each is trusted; null when the catalog has none for the model.</param>
 public sealed record DspProcessorPreset(
     string Manufacturer,
     string ModelName,
@@ -11,7 +13,9 @@ public sealed record DspProcessorPreset(
     PeqQConvention QConvention,
     double? MaxDelayMs = null,
     bool PhaseControl = false,
-    bool FirFilters = false)
+    bool FirFilters = false,
+    double? DelayStepMs = null,
+    DspDeviceFacts? Facts = null)
 {
     /// <summary>Stable file identity, e.g. <c>helix-dsp-ultra-s</c>.</summary>
     public string Id { get; } = MakeId(Manufacturer, ModelName);
@@ -119,7 +123,11 @@ public static class DspProcessorCatalog
         new("JL Audio", "TwK 88", 48_000, PeqQConvention.Classic),
         new("JL Audio", "TwK D8", 48_000, PeqQConvention.Classic),
 
-        new("ARC Audio", "ARC 1000.6 + IPS8.8", 96_000, PeqQConvention.Rbj)
+        new("ARC Audio", "ARC 1000.6 + IPS8.8", 96_000, PeqQConvention.Rbj),
+
+        // Delay figures are the output delay's; the 0–10 ms input delay is not an alignment control.
+        new("STEG", "SS-DSP12", 192_000, PeqQConvention.Rbj, MaxDelayMs: 20, PhaseControl: true,
+            DelayStepMs: 0.01, Facts: DspDeviceFacts.Steg)
     ];
 
     // Throws on id collision (names differing only in punctuation).

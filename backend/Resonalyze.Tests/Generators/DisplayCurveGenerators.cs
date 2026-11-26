@@ -1,0 +1,160 @@
+using System.Numerics;
+using MathNet.Numerics.IntegralTransforms;
+using Resonalyze.Dsp;
+using Resonalyze.Tuning.Curves;
+
+namespace Resonalyze.Tests.Generators;
+
+/// <summary>Synthetic captures for the curve tests: a circular impulse response whose spectrum is a chosen complex
+/// response, plus the coherence array the session keeps beside it. Nothing here opens audio hardware.</summary>
+internal static class DisplayCurveGenerators
+{
+    public const int DefaultLength = 32_768;
+
+    /// <summary>A pure delay τ (ms) between <paramref name="lowCutHz"/> and <paramref name="highCutHz"/>: the response is
+    /// e^(−j2πfτ) times a Butterworth band-pass, so it is a physically realizable minimum-phase band with a known
+    /// arrival.</summary>
+    public static (double[] Impulse, int PeakIndex) DelayedBandImpulse(
+        double delayMs,
+        int sampleRate = 48_000,
+        double lowCutHz = 40.0,
+        double highCutHz = 16_000.0,
+        int length = DefaultLength,
+        double gainDb = 0.0)
+    {
+        var band = new CrossoverSpec(
+            CrossoverKind.BandPass,
+            LowPassEdge: new CrossoverEdge(CrossoverFilterFamily.Butterworth, highCutHz, 12),
+            HighPassEdge: new CrossoverEdge(CrossoverFilterFamily.Butterworth, lowCutHz, 12));
+
+        var spectrum = new Complex[length];
+        int half = length / 2;
+        double delaySeconds = delayMs / 1000.0;
+        double gain = Math.Pow(10.0, gainDb / 20.0);
+        for (int bin = 1; bin <= half; bin++)
+        {
+            double hz = (double)bin * sampleRate / length;
+            Complex value = CrossoverFilter.Response(band, hz, sampleRate) * gain *
+                Complex.FromPolarCoordinates(1.0, -2.0 * Math.PI * hz * delaySeconds);
+            if (bin == half)
+            {
+                spectrum[bin] = new Complex(value.Real, 0.0);
+            }
+            else
+            {
+                spectrum[bin] = value;
+                spectrum[length - bin] = Complex.Conjugate(value);
+            }
+        }
+
+        Fourier.Inverse(spectrum, FourierOptions.Matlab);
+        var impulse = new double[length];
+        int peakIndex = 0;
+        double peak = 0.0;
+        for (int i = 0; i < length; i++)
+        {
+            impulse[i] = spectrum[i].Real;
+            if (Math.Abs(impulse[i]) > peak)
+            {
+                peak = Math.Abs(impulse[i]);
+                peakIndex = i;
+            }
+        }
+
+        return (impulse, peakIndex);
+    }
+
+    /// <summary>A pure delay with a flat magnitude inside the band, and nothing outside it.</summary>
+    public static (double[] Impulse, int PeakIndex) PureDelay(
+        double delayMs,
+        int sampleRate = 48_000,
+        double lowCutHz = 100.0,
+        double highCutHz = 8_000.0,
+        int length = DefaultLength) =>
+        DelayedBandImpulse(delayMs, sampleRate, lowCutHz, highCutHz, length);
+
+    /// <summary>An ideal delay τ (ms): flat magnitude and e^(−j2πfτ) across the whole band, so the only phase is the
+    /// arrival's. The fractional part is carried in the circular buffer.</summary>
+    public static (double[] Impulse, int PeakIndex) FlatPureDelay(
+        double delayMs,
+        int sampleRate = 48_000,
+        int length = DefaultLength)
+    {
+        var spectrum = new Complex[length];
+        int half = length / 2;
+        double delaySeconds = delayMs / 1000.0;
+        for (int bin = 1; bin <= half; bin++)
+        {
+            double hz = (double)bin * sampleRate / length;
+            Complex value = Complex.FromPolarCoordinates(1.0, -2.0 * Math.PI * hz * delaySeconds);
+            if (bin == half)
+            {
+                spectrum[bin] = new Complex(value.Real, 0.0);
+            }
+            else
+            {
+                spectrum[bin] = value;
+                spectrum[length - bin] = Complex.Conjugate(value);
+            }
+        }
+
+        Fourier.Inverse(spectrum, FourierOptions.Matlab);
+        var impulse = new double[length];
+        int peakIndex = 0;
+        double peak = 0.0;
+        for (int i = 0; i < length; i++)
+        {
+            impulse[i] = spectrum[i].Real;
+            if (Math.Abs(impulse[i]) > peak)
+            {
+                peak = Math.Abs(impulse[i]);
+                peakIndex = i;
+            }
+        }
+
+        return (impulse, peakIndex);
+    }
+
+    /// <summary>Coherence on the half spectrum 0…Nyquist, constant at <paramref name="gammaSquared"/>.</summary>
+    public static double[] ConstantCoherence(double gammaSquared, int length = DefaultLength)
+    {
+        int halfLength = length / 2 + 1;
+        var coherence = new double[halfLength];
+        for (int bin = 1; bin < halfLength; bin++)
+        {
+            coherence[bin] = gammaSquared;
+        }
+
+        coherence[0] = gammaSquared;
+        return coherence;
+    }
+
+    /// <summary>A band-pass measurement from a synthetic impulse, the shape <see cref="DisplayCurveBuilder"/> reads.</summary>
+    public static MeasurementView View(double[] impulse, int peakIndex, int sampleRate, double low = 20.0, double high = 20_000.0) =>
+        new(impulse, peakIndex, sampleRate, low, high);
+}
+
+/// <summary>The smallest <see cref="IImpulseMeasurement"/> the curve tests need.</summary>
+internal sealed class MeasurementView : IImpulseMeasurement
+{
+    public MeasurementView(double[] impulse, int peakIndex, int sampleRate, double lowestHz, double highestHz)
+    {
+        ImpulseResponse = impulse.Select(sample => new Complex(sample, 0.0)).ToArray();
+        PeakIndex = peakIndex;
+        SampleRate = sampleRate;
+        LowestMeasuredFrequencyHz = lowestHz;
+        HighestMeasuredFrequencyHz = highestHz;
+    }
+
+    public Complex[] ImpulseResponse { get; }
+
+    public int PeakIndex { get; }
+
+    public int SampleRate { get; }
+
+    public double LowestMeasuredFrequencyHz { get; }
+
+    public double HighestMeasuredFrequencyHz { get; }
+
+    public double HarmonicIROffset(double harmonic) => 0.0;
+}

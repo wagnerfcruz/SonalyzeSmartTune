@@ -74,24 +74,6 @@ body, html {
   color: var(--text-main);
 }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background-color: var(--bg-dark);
-  padding: 12px 15px;
-  border-bottom: 1px solid var(--border);
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
 /* Button Refinements */
 button {
   outline: none;
@@ -139,79 +121,7 @@ button {
   border-color: #444;
 }
 
-.mode-tabs {
-  display: flex;
-  gap: 4px;
-  background-color: var(--panel-bg);
-  padding: 8px 10px 0 10px;
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-}
-
-.tab {
-  background-color: transparent;
-  color: var(--text-muted);
-  border: none;
-  border-bottom: 2px solid transparent;
-  padding: 8px 16px;
-  font-size: 13px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  white-space: nowrap;
-}
-
-.tab:hover {
-  color: var(--text-main);
-  background-color: rgba(255,255,255,0.05);
-  border-radius: 4px 4px 0 0;
-}
-
-.tab.active {
-  color: var(--accent);
-  border-bottom: 2px solid var(--accent);
-  font-weight: 600;
-}
-
-.main-content {
-  display: flex;
-  flex: 1;
-  overflow: hidden;
-  position: relative;
-}
-
 /* Panels styling */
-.panel-left, .panel-right {
-  width: 340px;
-  min-width: 340px;
-  flex-shrink: 0;
-  background-color: var(--panel-bg);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  transition: transform 0.3s ease;
-}
-
-.panel-right {
-  border-left: 1px solid var(--border);
-  border-right: none;
-}
-
-.panel-section {
-  padding: 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.panel-center {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  background-color: var(--bg-dark);
-  position: relative;
-  min-width: 0;
-  overflow: hidden;
-}
-
 /* Forms and Inputs */
 .winforms-container {
   display: flex;

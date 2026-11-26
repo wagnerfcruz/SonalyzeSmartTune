@@ -1,0 +1,386 @@
+/*
+ * Layout of the three areas and the shell, built on `styles/tokens.css` (Req. 7.1, 7.3). The shell owns the header,
+ * the compact audio status and the footer; each area decides only how its own body is arranged.
+ */
+
+.app-container {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  overflow: hidden;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  background-color: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  flex-wrap: wrap;
+}
+
+.app-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.app-brand img {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-2);
+}
+
+.app-brand strong {
+  display: block;
+  font-size: var(--font-size-md);
+  color: #f8fafc;
+  letter-spacing: -0.2px;
+}
+
+.app-brand-sub {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-faint);
+}
+
+.app-header-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.app-status-text {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-dim);
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The compact audio status (Req. 7.3): devices, rate, loopback and the two peak meters, on one line. */
+.audio-status-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4);
+  background-color: #12161f;
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-dim);
+  flex-wrap: wrap;
+}
+
+.audio-status-device {
+  font-weight: 700;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.audio-status-rate {
+  font-family: var(--font-mono);
+}
+
+.audio-status-loop {
+  padding: 1px var(--space-1);
+  border-radius: var(--radius-1);
+  border: 1px solid currentColor;
+  font-weight: 700;
+}
+
+.audio-status-loop.is-armed {
+  color: var(--color-ok);
+  background-color: rgba(0, 230, 118, 0.12);
+}
+
+.audio-status-loop.is-missing {
+  color: var(--color-warn);
+  background-color: rgba(255, 183, 77, 0.12);
+}
+
+.audio-status-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.audio-status-meter-track {
+  display: inline-block;
+  width: 64px;
+  height: 4px;
+  background-color: #1e293b;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.audio-status-meter-fill {
+  display: block;
+  height: 100%;
+  transition: width 0.2s ease;
+}
+
+.app-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* An area fills the main region and scrolls its own body. */
+.area {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.area-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  flex-wrap: wrap;
+}
+
+.area-title {
+  margin: 0;
+  font-size: var(--font-size-xl);
+  color: var(--color-text);
+}
+
+.area-purpose {
+  margin: var(--space-1) 0 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-dim);
+  max-width: 62ch;
+}
+
+/* The one main action of the area, with its secondary companion beside it (Req. 7.2). */
+.area-primary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.area-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.area-body {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  align-items: flex-start;
+}
+
+.area-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 340px;
+  min-width: 280px;
+  flex-shrink: 0;
+}
+
+.area-column-wide {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.area-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  flex-wrap: wrap;
+}
+
+.area-chart {
+  flex: 1;
+  min-height: 240px;
+  position: relative;
+}
+
+.chart-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 100%;
+  color: var(--color-text-dim);
+  font-size: var(--font-size-sm);
+  text-align: center;
+  padding: var(--space-5);
+}
+
+.chart-empty-icon {
+  font-size: 42px;
+  color: var(--color-accent);
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.field-label {
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  color: var(--color-text-dim);
+}
+
+.field-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-dim);
+}
+
+.field-hint {
+  margin: var(--space-1) 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-dim);
+  line-height: 1.45;
+}
+
+.inline-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: var(--space-2);
+}
+
+.inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-dim);
+  cursor: pointer;
+}
+
+.trace-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.trace-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  padding: var(--space-1) var(--space-2);
+  background-color: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-1);
+}
+
+.trace-item.is-clipping {
+  border-color: var(--color-fail);
+}
+
+.trace-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.trace-name {
+  flex: 1;
+  min-width: 8ch;
+  background: transparent;
+  border: none;
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  padding: 0;
+}
+
+.trace-meta {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-dim);
+  white-space: nowrap;
+}
+
+.trace-warnings {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--color-warn);
+  line-height: 1.35;
+}
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4);
+  background-color: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-faint);
+  flex-wrap: wrap;
+}
+
+/* Phone width: the columns stack and no area scrolls sideways (the chart keeps its own overflow). */
+@media (max-width: 760px) {
+  .area-body {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .area-column {
+    width: auto;
+    min-width: 0;
+  }
+
+  .app-header,
+  .audio-status-bar {
+    gap: var(--space-2);
+  }
+
+  .app-status-text {
+    max-width: 20ch;
+  }
+}

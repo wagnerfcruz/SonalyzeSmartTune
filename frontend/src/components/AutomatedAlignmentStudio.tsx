@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import ReactECharts from 'echarts-for-react';
-import type { MeasurementRecord } from '../App';
+import { useState, useEffect } from 'react';
+import { AcousticChart } from './charts/AcousticChart';
+import type { AcousticChartSpec, ChartSeries } from '../charts/option';
+import { wrapWithBreaks } from '../charts/transforms';
+import type { MeasurementRecord } from '../measurement/types';
 
 export interface VirtualChannelConfig {
   id: string;
@@ -461,178 +463,91 @@ export function AutomatedAlignmentStudio({
     );
   };
 
-  const getMainStudioChartOptions = () => {
-    if (!studioResult) return {};
+  // The studio's chart tabs are AcousticChart specs; only the main plot uses the shared chart (Req. 6.10).
+  const buildMainStudioChartSpec = (): AcousticChartSpec | null => {
+    if (!studioResult) return null;
 
     if (activeChartTab === 'spl') {
-      const series: any[] = [
+      const series: ChartSeries[] = [
         {
+          id: 'sum-before',
           name: 'Soma Total ANTES (0 ms)',
-          type: 'line',
-          showSymbol: false,
+          color: '#ff5252',
           data: studioResult.sumMagnitudeBefore || [],
-          lineStyle: { width: 1.8, type: 'dashed', color: '#ff5252' }
+          dash: 'dashed'
         },
         {
+          id: 'sum-after',
           name: 'Soma Total DEPOIS (Alinhada)',
-          type: 'line',
-          showSymbol: false,
-          data: studioResult.sumMagnitudeAfter || [],
-          lineStyle: { width: 3, color: '#00e676' }
+          color: '#00e676',
+          data: studioResult.sumMagnitudeAfter || []
         },
         {
+          id: 'sum-left',
           name: 'Palco Esquerdo + Sub',
-          type: 'line',
-          showSymbol: false,
+          color: '#ff9800',
           data: studioResult.leftSumMagnitudeAfter || [],
-          lineStyle: { width: 1.5, color: '#ff9800', opacity: 0.85 }
+          opacity: 0.85
         },
         {
+          id: 'sum-right',
           name: 'Palco Direito + Sub',
-          type: 'line',
-          showSymbol: false,
+          color: '#29b6f6',
           data: studioResult.rightSumMagnitudeAfter || [],
-          lineStyle: { width: 1.5, color: '#29b6f6', opacity: 0.85 }
+          opacity: 0.85
         }
       ];
-
-      return {
-        backgroundColor: '#141414',
-        title: {
-          text: 'Resposta Acústica Somada da Cabine (Antes vs Depois do Alinhamento)',
-          left: 'center',
-          top: 4,
-          textStyle: { color: '#ddd', fontSize: 12 }
-        },
-        tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-        legend: { bottom: 2, textStyle: { color: '#aaa', fontSize: 10 }, type: 'scroll' },
-        grid: { left: 48, right: 18, top: 40, bottom: 42 },
-        xAxis: {
-          type: 'log',
-          min: 20,
-          max: 20000,
-          name: 'Hz',
-          axisLabel: { color: '#888', fontSize: 10 },
-          splitLine: { lineStyle: { color: '#242424' } }
-        },
-        yAxis: {
-          type: 'value',
-          name: 'SPL (dB)',
-          nameGap: 10,
-          axisLabel: { color: '#888', fontSize: 10 },
-          splitLine: { lineStyle: { color: '#242424' } }
-        },
-        dataZoom: [{ type: 'inside', xAxisIndex: 0 }],
-        series
-      };
+      return { kind: 'magnitude', series, yLabel: 'SPL (dB)' };
     }
 
     if (activeChartTab === 'loss') {
-      return {
-        backgroundColor: '#141414',
-        title: {
-          text: 'Curva de Perda de Soma Coerente (SumLossCurve dB — 0 dB = Fase Perfeita)',
-          left: 'center',
-          top: 4,
-          textStyle: { color: '#ddd', fontSize: 12 }
+      const series: ChartSeries[] = [
+        {
+          id: 'loss-before',
+          name: 'Perda de Soma ANTES',
+          color: '#ff5252',
+          data: studioResult.sumLossCurveBefore || [],
+          dash: 'dashed'
         },
-        tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-        legend: { bottom: 2, textStyle: { color: '#aaa', fontSize: 10 }, type: 'scroll' },
-        grid: { left: 48, right: 18, top: 40, bottom: 42 },
-        xAxis: {
-          type: 'log',
-          min: 20,
-          max: 20000,
-          axisLabel: { color: '#888', fontSize: 10 },
-          splitLine: { lineStyle: { color: '#242424' } }
-        },
-        yAxis: {
-          type: 'value',
-          name: 'Perda (dB)',
-          nameGap: 10,
-          min: -18,
-          max: 2,
-          axisLabel: { color: '#888', fontSize: 10 },
-          splitLine: { lineStyle: { color: '#242424' } }
-        },
-        series: [
-          {
-            name: 'Perda de Soma ANTES',
-            type: 'line',
-            showSymbol: false,
-            data: studioResult.sumLossCurveBefore || [],
-            lineStyle: { width: 1.8, type: 'dashed', color: '#ff5252' }
-          },
-          {
-            name: 'Perda de Soma DEPOIS',
-            type: 'line',
-            showSymbol: false,
-            data: studioResult.sumLossCurveAfter || [],
-            lineStyle: { width: 2.5, color: '#00e676' },
-            areaStyle: { color: 'rgba(0, 230, 118, 0.1)' }
-          }
-        ]
-      };
+        {
+          id: 'loss-after',
+          name: 'Perda de Soma DEPOIS',
+          color: '#00e676',
+          data: studioResult.sumLossCurveAfter || []
+        }
+      ];
+      return { kind: 'sum', series, yLabel: 'Perda (dB)' };
     }
 
-    // Phase tab
-    const phaseSeries: any[] = [
+    // Phase tab: the sums arrive unwrapped, so the wrapped view is built here (Req. 6.9's display half).
+    const series: ChartSeries[] = [
       {
+        id: 'sum-phase-before',
         name: 'Fase Soma Global ANTES',
-        type: 'line',
-        showSymbol: false,
-        data: studioResult.sumPhaseBefore || [],
-        lineStyle: { width: 1.5, type: 'dashed', color: '#ff5252' }
+        color: '#ff5252',
+        data: wrapWithBreaks(studioResult.sumPhaseBefore || []),
+        dash: 'dashed'
       },
       {
+        id: 'sum-phase-after',
         name: 'Fase Soma Global DEPOIS',
-        type: 'line',
-        showSymbol: false,
-        data: studioResult.sumPhaseAfter || [],
-        lineStyle: { width: 2.5, color: '#00e676' }
+        color: '#00e676',
+        data: wrapWithBreaks(studioResult.sumPhaseAfter || [])
       }
     ];
 
+    const palette = ['#ff9800', '#29b6f6', '#ab47bc', '#ffee58', '#26a69a', '#ec407a'];
     (studioResult.channelCurvesAfter || []).slice(0, 6).forEach((ch: any, idx: number) => {
-      const palette = ['#ff9800', '#29b6f6', '#ab47bc', '#ffee58', '#26a69a', '#ec407a'];
-      phaseSeries.push({
+      series.push({
+        id: `phase-${ch.id ?? idx}`,
         name: `Fase ${ch.name}`,
-        type: 'line',
-        showSymbol: false,
-        data: ch.phase || [],
-        lineStyle: { width: 1, color: palette[idx % palette.length], opacity: 0.7 }
+        color: palette[idx % palette.length],
+        data: wrapWithBreaks(ch.phase || []),
+        opacity: 0.7
       });
     });
 
-    return {
-      backgroundColor: '#141414',
-      title: {
-        text: 'Fase Acústica FDW das Vias Processadas & Soma Global (°)',
-        left: 'center',
-        top: 4,
-        textStyle: { color: '#ddd', fontSize: 12 }
-      },
-      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-      legend: { bottom: 2, textStyle: { color: '#aaa', fontSize: 9 }, type: 'scroll' },
-      grid: { left: 48, right: 18, top: 40, bottom: 46 },
-      xAxis: {
-        type: 'log',
-        min: 20,
-        max: 20000,
-        axisLabel: { color: '#888', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#242424' } }
-      },
-      yAxis: {
-        type: 'value',
-        name: 'Graus (°)',
-        nameGap: 10,
-        min: -180,
-        max: 180,
-        axisLabel: { color: '#888', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#242424' } }
-      },
-      series: phaseSeries
-    };
+    return { kind: 'phase', series, yLabel: 'Graus (°)' };
   };
 
   const getZoneAccentColor = (zone: VirtualChannelConfig['zone']) => {
@@ -1489,7 +1404,13 @@ export function AutomatedAlignmentStudio({
                     borderRadius: 4
                   }}
                 >
-                  <ReactECharts option={getMainStudioChartOptions()} style={{ height: '100%', width: '100%' }} notMerge={true} />
+                  {buildMainStudioChartSpec() ? (
+                    <AcousticChart spec={buildMainStudioChartSpec()!} />
+                  ) : (
+                    <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#666' }}>
+                      Rode a simulação para ver as curvas do sistema.
+                    </div>
+                  )}
                 </div>
               ) : activeChartTab === 'junctions' ? (
                 <div

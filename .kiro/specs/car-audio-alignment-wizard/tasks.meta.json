@@ -1,0 +1,1083 @@
+{
+  "pbtResults": {
+    "1.7 Escrever o teste de propriedade da grade do dispositivo": {
+      "status": "passed",
+      "lastRunTimestamp": 1795564282507
+    }
+  },
+  "executionHistory": {
+    "1.1 Criar a biblioteca `backend/Resonalyze.Tuning` e ligar as referências": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544026706
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544058472
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795549571529
+      }
+    ],
+    "1.2 Adicionar o STEG SS-DSP12 ao catálogo com os fatos do aparelho": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544026773
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795549576839
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795551092439
+      }
+    ],
+    "1.3 Implementar `DeviceProfile`, `DeviceFact<T>` e `DeviceGrid` em `backend/Resonalyze.Tuning/Profiles/`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544026829
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795551097850
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795554435119
+      }
+    ],
+    "1.4 Integrar o perfil e a posição de escuta no `AutoAlignmentService`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544026882
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795554440238
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795557013594
+      }
+    ],
+    "1.5 Expor os perfis na API": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544026944
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795557018809
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795558282197
+      }
+    ],
+    "1.6 Escrever os testes de exemplo do perfil e da quantização": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027031
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795558287790
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795560730254
+      }
+    ],
+    "1.7 Escrever o teste de propriedade da grade do dispositivo": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027092
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795560735736
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795564367660
+      }
+    ],
+    "2.1 Criar os modelos do projeto em `backend/Resonalyze.Tuning/Projects/`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027171
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795564374291
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795565494077
+      }
+    ],
+    "2.2 Implementar `Float32Base64` e `ProjectSerializer`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027221
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795565499085
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795568042863
+      }
+    ],
+    "2.3 Implementar `ProjectRepository` e `ConfigVersionLog`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027272
+      },
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795568048162
+      },
+      {
+        "executionId": "494264b6-d69d-40aa-859b-dd7495234f5a",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795568182348
+      }
+    ],
+    "2.4 Estender a sessão de medição com os metadados do projeto": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027332
+      }
+    ],
+    "2.5 Criar os endpoints de projeto": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027405
+      }
+    ],
+    "2.6 Escrever os testes de exemplo e de integração do projeto": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027470
+      }
+    ],
+    "2.7 Escrever o teste de propriedade da ida e volta do projeto": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027543
+      }
+    ],
+    "2.8 Escrever o teste de propriedade das versões só por acréscimo": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027600
+      }
+    ],
+    "2.9 Escrever o teste de propriedade dos identificadores de projeto": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027665
+      }
+    ],
+    "3.1 Criar `LogGrid`, `CurveValue` e a serialização com nulos": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027727
+      }
+    ],
+    "3.2 Implementar as curvas de fase e group delay no `DisplayCurveBuilder`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027806
+      }
+    ],
+    "3.3 Implementar a coerência suavizada, a suavização selecionável, as médias de pontos e a decimação do impulso": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027876
+      }
+    ],
+    "3.4 Ligar o builder à API": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027934
+      }
+    ],
+    "3.5 Escrever os testes de exemplo das curvas": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544027992
+      }
+    ],
+    "3.6 Escrever o teste de propriedade da grade e dos nulos": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028052
+      }
+    ],
+    "3.7 Escrever o teste de propriedade da fase desembrulhada": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028131
+      }
+    ],
+    "3.8 Escrever o teste de propriedade das quebras de embrulho no backend": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028188
+      }
+    ],
+    "3.9 Escrever o teste de propriedade do group delay de atraso puro": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028252
+      }
+    ],
+    "3.10 Escrever o teste de propriedade da decimação do impulso": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028308
+      }
+    ],
+    "3.11 Escrever o teste de propriedade das médias de pontos": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028377
+      }
+    ],
+    "4.1 Configurar o Vitest, o fast-check e a verificação de tipos": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028436
+      }
+    ],
+    "4.2 Implementar as transformações puras em `frontend/src/charts/transforms.ts`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028491
+      }
+    ],
+    "4.3 Implementar `buildAcousticOption` e `AcousticChart.tsx`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028543
+      }
+    ],
+    "4.4 Substituir os construtores de gráfico atuais": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028607
+      }
+    ],
+    "4.5 Escrever os testes de exemplo do gráfico com Vitest": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028652
+      }
+    ],
+    "4.6 Escrever o teste de propriedade das transformações do frontend": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028700
+      }
+    ],
+    "5.1 Criar os tokens de estilo e os componentes básicos": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028747
+      }
+    ],
+    "5.2 Reorganizar a interface em Medir, Ajustar e Analisar": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028794
+      }
+    ],
+    "5.3 Manter todas as funções existentes acessíveis": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028839
+      }
+    ],
+    "5.4 Remover os arquivos sem uso e corrigir o `run_mac.sh`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028884
+      }
+    ],
+    "5.5 Escrever os testes de exemplo do layout": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028929
+      }
+    ],
+    "6.1 Extrair a captura nativa para `NativeCaptureService` com backend injetável": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544028972
+      }
+    ],
+    "6.2 Implementar o `DistortionAnalyzer`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029017
+      }
+    ],
+    "6.3 Gerar Capturas sintéticas com harmônicas conhecidas": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029060
+      }
+    ],
+    "6.4 Implementar a IR filtrada": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029102
+      }
+    ],
+    "6.5 Adicionar as vistas de distorção e de IR filtrada na Area_Analisar": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029169
+      }
+    ],
+    "6.6 Escrever os testes de exemplo da captura nativa, da distorção e da IR filtrada": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029211
+      }
+    ],
+    "6.7 Escrever o teste de propriedade da recuperação da distorção": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029258
+      }
+    ],
+    "6.8 Escrever o teste de propriedade da IR filtrada": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029301
+      }
+    ],
+    "6.9 Checkpoint do Marco A": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029349
+      }
+    ],
+    "7.1 Acrescentar o código de problema ao leitor do REW": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029391
+      }
+    ],
+    "7.2 Implementar o `RewImportService`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029438
+      }
+    ],
+    "7.3 Criar o endpoint `POST /api/measure/import-rew`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029500
+      }
+    ],
+    "7.4 Criar o gravador de fixtures `RewImpulseTextWriter`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029547
+      }
+    ],
+    "7.5 Escrever os testes de exemplo da importação": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029589
+      }
+    ],
+    "7.6 Escrever o teste de propriedade da chegada importada": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029651
+      }
+    ],
+    "7.7 Escrever o teste de propriedade das recusas": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029687
+      }
+    ],
+    "8.1 Implementar os portões em `backend/Resonalyze.Tuning/Quality/QualityGates.cs`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029727
+      }
+    ],
+    "8.2 Implementar a `SummabilityRule` e aplicá-la onde há somas": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029773
+      }
+    ],
+    "8.3 Implementar o protocolo, o desconto da cadeia, o detector de subsônico, a calibração e a polaridade": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029818
+      }
+    ],
+    "8.4 Ligar os portões à captura e à importação": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029861
+      }
+    ],
+    "8.5 Escrever um teste de exemplo para cada tipo de reprovação e aviso": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029905
+      }
+    ],
+    "8.6 Escrever o teste de propriedade da somabilidade": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029946
+      }
+    ],
+    "8.7 Escrever o teste de propriedade dos limiares dos portões": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544029991
+      }
+    ],
+    "8.8 Escrever o teste de propriedade do protocolo": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030032
+      }
+    ],
+    "8.9 Escrever o teste de propriedade do desconto dos filtros declarados": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030078
+      }
+    ],
+    "8.10 Escrever o teste de propriedade do detector de subsônico": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030144
+      }
+    ],
+    "9.1 Implementar o plano e o modo de medição elétrica": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030185
+      }
+    ],
+    "9.2 Implementar o `ElectricalFingerprintFitter`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030226
+      }
+    ],
+    "9.3 Aplicar as leis verificadas ao perfil e à simulação": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030272
+      }
+    ],
+    "9.4 Criar os endpoints e o painel da impressão elétrica": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030315
+      }
+    ],
+    "9.5 Escrever os testes de exemplo da impressão elétrica": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030356
+      }
+    ],
+    "9.6 Escrever o teste de propriedade da recuperação de filtros e leis": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030400
+      }
+    ],
+    "9.7 Escrever o teste de propriedade da política de rotação": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030445
+      }
+    ],
+    "9.8 Checkpoint do Marco B": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030492
+      }
+    ],
+    "10.1 Implementar a leitura de decisão e as classes de junção": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030544
+      }
+    ],
+    "10.2 Implementar `JunctionMetrics` e `CandidateRanking`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030601
+      }
+    ],
+    "10.3 Implementar o `ChainSimulator`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030644
+      }
+    ],
+    "10.4 Implementar a triangulação de chegada do sub": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030690
+      }
+    ],
+    "10.5 Implementar o `SubIntegrationSolver`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030735
+      }
+    ],
+    "10.6 Creditar os métodos de junção": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030779
+      }
+    ],
+    "10.7 Escrever os testes de exemplo do solucionador": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030821
+      }
+    ],
+    "10.8 Escrever o teste de propriedade dos limites das métricas": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030864
+      }
+    ],
+    "10.9 Escrever o teste de propriedade da Margem": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030910
+      }
+    ],
+    "10.10 Escrever o teste de propriedade da ordenação": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544030955
+      }
+    ],
+    "10.11 Escrever o teste de propriedade dos candidatos do sub": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031030
+      }
+    ],
+    "10.12 Escrever o teste de propriedade dos rótulos de Salto_de_Ciclo": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031075
+      }
+    ],
+    "11.1 Implementar o `CrossoverCandidateSpace`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031122
+      }
+    ],
+    "11.2 Implementar o `CrossoverPlanner`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031173
+      }
+    ],
+    "11.3 Criar o endpoint `POST /api/wizard/crossovers`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031217
+      }
+    ],
+    "11.4 Escrever os testes de exemplo do planejador": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031262
+      }
+    ],
+    "11.5 Escrever o teste de propriedade dos candidatos de crossover": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031309
+      }
+    ],
+    "11.6 Escrever o teste de propriedade da simetria": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031356
+      }
+    ],
+    "11.7 Escrever o teste de propriedade da soma LR24": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031405
+      }
+    ],
+    "12.1 Estender a suíte sintética com o carro do usuário": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031451
+      }
+    ],
+    "12.2 Implementar o `FrontJunctionRefiner`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031587
+      }
+    ],
+    "12.3 Implementar o `RearFillPlanner`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031639
+      }
+    ],
+    "12.4 Implementar o `TuningWizardService` e o endpoint `POST /api/wizard/solve`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031681
+      }
+    ],
+    "12.5 Escrever os testes de ponta a ponta e de exemplo da orquestração": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031727
+      }
+    ],
+    "12.6 Escrever o teste de propriedade do preenchimento traseiro": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031772
+      }
+    ],
+    "12.7 Escrever o teste de propriedade do preset Ambos": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031820
+      }
+    ],
+    "12.8 Escrever o teste de propriedade da repetibilidade": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031871
+      }
+    ],
+    "13.1 Implementar a `TargetCurve`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031916
+      }
+    ],
+    "13.2 Implementar o `LevelPlanner`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544031963
+      }
+    ],
+    "13.3 Integrar a curva-alvo e os níveis ao assistente e à API": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032012
+      }
+    ],
+    "13.4 Escrever os testes de exemplo da curva-alvo e dos ganhos": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032139
+      }
+    ],
+    "13.5 Escrever o teste de propriedade dos ganhos": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032188
+      }
+    ],
+    "13.6 Escrever o teste de propriedade da curva-alvo": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032236
+      }
+    ],
+    "13.7 Escrever o teste de propriedade da tabela residual": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032290
+      }
+    ],
+    "14.1 Implementar o `TrunkBassDiagnosis`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032339
+      }
+    ],
+    "14.2 Criar o endpoint `POST /api/wizard/diagnose-trunk-bass`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032386
+      }
+    ],
+    "14.3 Escrever um teste de exemplo por causa injetada": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032436
+      }
+    ],
+    "14.4 Escrever o teste de propriedade da ordem dos achados": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032489
+      }
+    ],
+    "14.5 Checkpoint do Marco C": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032541
+      }
+    ],
+    "15.1 Criar o cliente tipado da API": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032593
+      }
+    ],
+    "15.2 Implementar as etapas de configuração": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032678
+      }
+    ],
+    "15.3 Implementar a etapa de captura guiada": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032724
+      }
+    ],
+    "15.4 Escrever os testes de exemplo do assistente com Vitest": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032770
+      }
+    ],
+    "15.5 Escrever o teste de propriedade do progresso e da próxima captura": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032819
+      }
+    ],
+    "16.1 Implementar a `DspSheet` com JSON e CSV": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032867
+      }
+    ],
+    "16.2 Implementar a exportação e a aplicação de candidatos na API": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032915
+      }
+    ],
+    "16.3 Implementar as telas de resultados e da folha": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544032962
+      }
+    ],
+    "16.4 Escrever os testes de exemplo dos resultados": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033012
+      }
+    ],
+    "16.5 Escrever o teste de propriedade da folha": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033150
+      }
+    ],
+    "16.6 Escrever o teste de propriedade da confirmação de Salto_de_Ciclo": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033209
+      }
+    ],
+    "17.1 Implementar o avaliador e o alinhamento no cursor no backend": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033263
+      }
+    ],
+    "17.2 Implementar a interface do ajuste fino": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033318
+      }
+    ],
+    "17.3 Escrever os testes de exemplo e de latência do ajuste fino": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033370
+      }
+    ],
+    "17.4 Escrever o teste de propriedade da entrada de delay": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033417
+      }
+    ],
+    "17.5 Escrever o teste de propriedade do ajuste fino igual ao motor": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033472
+      }
+    ],
+    "17.6 Escrever o teste de propriedade do alinhamento no cursor": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033545
+      }
+    ],
+    "18.1 Implementar o `VerificationService`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033637
+      }
+    ],
+    "18.2 Implementar o `VariantLeveler`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033684
+      }
+    ],
+    "18.3 Criar os endpoints e os painéis de verificação e A/B": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033735
+      }
+    ],
+    "18.4 Escrever os testes de exemplo da verificação com erros injetados": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033796
+      }
+    ],
+    "18.5 Escrever o teste de propriedade da verificação": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033842
+      }
+    ],
+    "18.6 Escrever o teste de propriedade do nivelamento A/B": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033888
+      }
+    ],
+    "19.1 Implementar o `AuditService` e o `AuditReportWriter`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033935
+      }
+    ],
+    "19.2 Criar o console `backend/Resonalyze.Audit`": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544033987
+      }
+    ],
+    "19.3 Escrever o teste de snapshot e os testes de exemplo da CLI": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544034124
+      }
+    ],
+    "19.4 Checkpoint final e README": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795544034185
+      }
+    ],
+    "1. Marco A — Perfil STEG, grade do dispositivo, quantização e posição de escuta": [
+      {
+        "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1795564367726
+      }
+    ]
+  }
+}

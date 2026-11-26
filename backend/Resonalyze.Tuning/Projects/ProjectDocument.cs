@@ -1,0 +1,38 @@
+namespace Resonalyze.Tuning.Projects;
+
+/// <summary>
+/// One car's project as its file stores it (Req. 4.1): the car's channels and listening position, the processor profile
+/// with the status of each fact, the target curve, the configuration versions with their declared filters, the
+/// measurement rounds, the captures and the variants kept for A/B listening. Like any record, a document compares its
+/// collections by reference, so two documents with the same content are compared member by member.
+/// </summary>
+/// <param name="FormatVersion">The file format; files written now carry <see cref="CurrentFormatVersion"/>.</param>
+/// <param name="ProjectId">Lowercase letters and digits in groups joined by single hyphens, 1 to 64 characters
+/// (Req. 4.9); the project file is named after it.</param>
+/// <param name="Name">The name the user gave the project, e.g. "Civic STEG".</param>
+/// <param name="CreatedUtc">When the project was created, in UTC.</param>
+/// <param name="UpdatedUtc">When the project was last saved, in UTC.</param>
+/// <param name="Car">The car's channels, steering side and listening position.</param>
+/// <param name="Profile">The processor preset and the car's facts with their status.</param>
+/// <param name="Target">The target curve; null until the user chooses one.</param>
+/// <param name="ConfigVersions">v0, v1, … in sequence order. Versions are only ever appended (Req. 4.5, 4.6).</param>
+/// <param name="Rounds">The measurement rounds, in the order they were taken.</param>
+/// <param name="Captures">The captures of every round.</param>
+/// <param name="Variants">The configurations saved for A/B listening.</param>
+public sealed record ProjectDocument(
+    int FormatVersion,
+    string ProjectId,
+    string Name,
+    DateTimeOffset CreatedUtc,
+    DateTimeOffset UpdatedUtc,
+    CarSetup Car,
+    ProfileState Profile,
+    TargetSpec? Target,
+    IReadOnlyList<ConfigVersion> ConfigVersions,
+    IReadOnlyList<RoundDocument> Rounds,
+    IReadOnlyList<CaptureDocument> Captures,
+    IReadOnlyList<VariantDocument> Variants)
+{
+    /// <summary>The project file format this version of SmartTune writes and reads.</summary>
+    public const int CurrentFormatVersion = 1;
+}

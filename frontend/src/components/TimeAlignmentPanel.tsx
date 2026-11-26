@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import ReactECharts from 'echarts-for-react';
-import type { MeasurementRecord } from '../App';
+import { useState, useEffect } from 'react';
+import { AcousticChart } from './charts/AcousticChart';
+import type { AcousticChartSpec, ChartSeries } from '../charts/option';
+import type { MeasurementRecord } from '../measurement/types';
 
 export function TimeAlignmentPanel({
   history,
@@ -165,186 +166,114 @@ export function TimeAlignmentPanel({
     }
   };
 
-  const getBandpassChartOptions = () => {
+  // The panel's three plots are AcousticChart specs (Req. 6.10).
+  const buildBandpassSpec = (): AcousticChartSpec | null => {
     if (!result?.bandpassCurve || result.bandpassCurve.length === 0) return null;
     return {
-      backgroundColor: '#161616',
-      title: {
-        text: `Janela Passa-Faixa (${result.band?.lowHz ?? ''} – ${result.band?.highHz ?? ''} Hz)`,
-        left: 'center',
-        top: 4,
-        textStyle: { color: '#aaa', fontSize: 11 }
-      },
-      tooltip: { trigger: 'axis' },
-      grid: { left: 42, right: 16, top: 28, bottom: 24 },
-      xAxis: {
-        type: 'log',
-        min: 20,
-        max: 20000,
-        axisLabel: { color: '#888', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#262626' } }
-      },
-      yAxis: {
-        type: 'value',
-        min: -60,
-        max: 3,
-        axisLabel: { color: '#888', fontSize: 10, formatter: '{value} dB' },
-        splitLine: { lineStyle: { color: '#262626' } }
-      },
+      kind: 'magnitude',
       series: [
         {
+          id: 'bandpass',
           name: 'Peso do Filtro (dB)',
-          type: 'line',
-          showSymbol: false,
-          data: result.bandpassCurve,
-          lineStyle: { width: 2, color: '#00bcd4' },
-          areaStyle: { color: 'rgba(0, 188, 212, 0.14)' }
+          color: '#00bcd4',
+          data: result.bandpassCurve
         }
-      ]
+      ],
+      yLabel: `Passa-Faixa ${result.band?.lowHz ?? ''}–${result.band?.highHz ?? ''} Hz (dB)`
     };
   };
 
-  const getEnvelopeOptions = () => {
-    if (!result || !result.main) return {};
-
-    const seriesData: any[] = [
-      {
+  const buildEnvelopeSpec = (): AcousticChartSpec => {
+    const series: ChartSeries[] = [];
+    if (result?.main) {
+      series.push({
+        id: 'main-envelope',
         name: 'Main Envelope (dB)',
-        type: 'line',
-        showSymbol: false,
-        data: result.main.envelope || [],
-        lineStyle: { width: 2, color: '#ff9800' }
-      },
-      {
+        color: '#ff9800',
+        data: result.main.envelope || []
+      });
+      series.push({
+        id: 'main-arrival',
         name: 'M First Arrival',
+        color: '#ff5252',
+        data: [[result.main.firstArrivalMs || 0, 0]],
         type: 'scatter',
-        symbolSize: 10,
-        itemStyle: { color: '#ff5252' },
-        data: [[result.main.firstArrivalMs || 0, 0]]
-      },
-      {
+        symbolSize: 10
+      });
+      series.push({
+        id: 'main-onset',
         name: 'M Energy Onset',
+        color: '#8bc34a',
+        data: [[result.main.energyOnsetMs || 0, -6]],
         type: 'scatter',
         symbol: 'triangle',
-        symbolSize: 10,
-        itemStyle: { color: '#8bc34a' },
-        data: [[result.main.energyOnsetMs || 0, -6]]
-      }
-    ];
-
-    if (result.compare) {
-      seriesData.push({
-        name: 'Compare Envelope (dB)',
-        type: 'line',
-        showSymbol: false,
-        data: result.compare.envelope || [],
-        lineStyle: { width: 2, color: '#2196f3' }
-      });
-      seriesData.push({
-        name: 'C First Arrival',
-        type: 'scatter',
-        symbolSize: 10,
-        itemStyle: { color: '#00e5ff' },
-        data: [[result.compare.firstArrivalMs || 0, 0]]
-      });
-      seriesData.push({
-        name: 'C Energy Onset',
-        type: 'scatter',
-        symbol: 'triangle',
-        symbolSize: 10,
-        itemStyle: { color: '#69f0ae' },
-        data: [[result.compare.energyOnsetMs || 0, -6]]
+        symbolSize: 10
       });
     }
 
-    return {
-      backgroundColor: '#161616',
-      title: {
-        text: 'Envelope Analítico ao Redor do Pico (Hilbert ETC dB)',
-        left: 'center',
-        top: 4,
-        textStyle: { color: '#ccc', fontSize: 12 }
-      },
-      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-      legend: { bottom: 2, textStyle: { color: '#aaa', fontSize: 10 } },
-      grid: { left: 44, right: 16, bottom: 42, top: 32 },
-      xAxis: {
-        type: 'value',
-        name: 'ms',
-        min: 'dataMin',
-        max: 'dataMax',
-        axisLabel: { color: '#888', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#262626' } }
-      },
-      yAxis: {
-        type: 'value',
-        name: 'dB',
-        min: -60,
-        max: 2,
-        axisLabel: { color: '#888', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#262626' } }
-      },
-      dataZoom: [{ type: 'inside', xAxisIndex: 0 }],
-      series: seriesData
-    };
+    if (result?.compare) {
+      series.push({
+        id: 'compare-envelope',
+        name: 'Compare Envelope (dB)',
+        color: '#2196f3',
+        data: result.compare.envelope || []
+      });
+      series.push({
+        id: 'compare-arrival',
+        name: 'C First Arrival',
+        color: '#00e5ff',
+        data: [[result.compare.firstArrivalMs || 0, 0]],
+        type: 'scatter',
+        symbolSize: 10
+      });
+      series.push({
+        id: 'compare-onset',
+        name: 'C Energy Onset',
+        color: '#69f0ae',
+        data: [[result.compare.energyOnsetMs || 0, -6]],
+        type: 'scatter',
+        symbol: 'triangle',
+        symbolSize: 10
+      });
+    }
+
+    return { kind: 'filteredIr', series, yLabel: 'Envelope (dB)', xRangeMs: [-25, 180] };
   };
 
-  const getJunctionSplOptions = () => {
-    if (!junctionResult) return {};
+  const buildJunctionSplSpec = (): AcousticChartSpec | null => {
+    if (!junctionResult) return null;
     return {
-      backgroundColor: '#161616',
-      title: {
-        text: `Soma Coerente na Junção (${junctionResult.crossoverHz} Hz)`,
-        left: 'center',
-        top: 4,
-        textStyle: { color: '#ccc', fontSize: 12 }
-      },
-      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-      legend: { bottom: 2, textStyle: { color: '#aaa', fontSize: 10 } },
-      grid: { left: 44, right: 16, bottom: 42, top: 32 },
-      xAxis: {
-        type: 'log',
-        min: 20,
-        max: 20000,
-        axisLabel: { color: '#888', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#262626' } }
-      },
-      yAxis: {
-        type: 'value',
-        name: 'dB',
-        axisLabel: { color: '#888', fontSize: 10 },
-        splitLine: { lineStyle: { color: '#262626' } }
-      },
+      kind: 'sum',
       series: [
         {
+          id: 'junction-before',
           name: 'Soma ANTES',
-          type: 'line',
-          showSymbol: false,
+          color: '#ff5252',
           data: junctionResult.sumMagnitudeBefore || [],
-          lineStyle: { width: 1.5, type: 'dashed', color: '#ff5252' }
+          dash: 'dashed'
         },
         {
+          id: 'junction-after',
           name: 'Soma DEPOIS (Alinhada)',
-          type: 'line',
-          showSymbol: false,
-          data: junctionResult.sumMagnitudeAfter || [],
-          lineStyle: { width: 2.5, color: '#00e676' }
+          color: '#00e676',
+          data: junctionResult.sumMagnitudeAfter || []
         },
         {
+          id: 'junction-fixed',
           name: 'Via Fixa',
-          type: 'line',
-          showSymbol: false,
+          color: '#ff9800',
           data: junctionResult.fixedMagnitude || [],
-          lineStyle: { width: 1, color: '#ff9800', opacity: 0.7 }
+          opacity: 0.7
         },
         {
+          id: 'junction-variable',
           name: 'Via Variável (Alinhada)',
-          type: 'line',
-          showSymbol: false,
+          color: '#29b6f6',
           data: junctionResult.variableMagnitude || [],
-          lineStyle: { width: 1, color: '#29b6f6', opacity: 0.7 }
+          opacity: 0.7
         }
-      ]
+      ],
+      yLabel: `Junção ${junctionResult.crossoverHz} Hz (dB)`
     };
   };
 
@@ -823,15 +752,15 @@ export function TimeAlignmentPanel({
           </div>
 
           {/* Bandpass Window Preview Chart */}
-          {getBandpassChartOptions() && (
+          {buildBandpassSpec() !== null && (
             <div style={{ height: '145px', backgroundColor: '#161616', border: '1px solid #333', borderRadius: 4 }}>
-              <ReactECharts option={getBandpassChartOptions()!} style={{ height: '100%', width: '100%' }} notMerge={true} />
+              <AcousticChart spec={buildBandpassSpec()!} />
             </div>
           )}
 
           {/* Envelope Around Peak Chart */}
           <div style={{ height: '260px', backgroundColor: '#161616', border: '1px solid #333', borderRadius: 4 }}>
-            <ReactECharts option={getEnvelopeOptions()} style={{ height: '100%', width: '100%' }} notMerge={true} />
+            <AcousticChart spec={buildEnvelopeSpec()} />
           </div>
         </div>
       )}
@@ -914,7 +843,7 @@ export function TimeAlignmentPanel({
           </div>
 
           <div style={{ height: '270px', backgroundColor: '#161616', border: '1px solid #333', borderRadius: 4 }}>
-            <ReactECharts option={getJunctionSplOptions()} style={{ height: '100%', width: '100%' }} notMerge={true} />
+            <AcousticChart spec={buildJunctionSplSpec()!} />
           </div>
         </div>
       )}

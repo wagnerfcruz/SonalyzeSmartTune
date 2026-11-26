@@ -27,7 +27,10 @@ public sealed record PhaseAnalysisSettings(
 {
     public const int DefaultFdwCycles = 6;
 
-    public int ValidatedFdwCycles => FdwCycles is 4 or 6 or 8
+    /// <summary>The REW-style window the display curves use by default: 15 cycles inside the gate (Req. 5.5).</summary>
+    public const int DisplayFdwCycles = 15;
+
+    public int ValidatedFdwCycles => FdwCycles is 4 or 6 or 8 or DisplayFdwCycles
         ? FdwCycles
         : DefaultFdwCycles;
 }

@@ -5,6 +5,9 @@ using System.Linq;
 using System.Numerics;
 using System.Text;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning;
+using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Profiles;
 
 namespace Resonalyze.Api.Services;
 
@@ -69,6 +72,19 @@ public sealed class AutoAlignStudioRequest
     public int ProcessorSampleRate { get; set; } = 0;
     public bool QuantizeToDspClock { get; set; } = false;
     public double PhaseStepDegrees { get; set; } = 0;
+
+    /// <summary>Catalog id of the car's processor, e.g. <c>steg-ss-dsp12</c>. With it, the profile's internal rate replaces
+    /// <see cref="ProcessorSampleRate"/>, its output-delay ceiling replaces <see cref="MaxDelayMs"/>, delays land on its
+    /// delay step when it has one (otherwise <see cref="QuantizeToDspClock"/> applies as before) and delays outside its
+    /// range mark the result infeasible. Null or blank keeps the request-driven path unchanged.</summary>
+    public string? ProfileId { get; set; }
+
+    /// <summary>The car's stated or verified facts over the preset, keyed by <see cref="DeviceFactKeys"/>; values may be
+    /// JSON and unverified entries are ignored. Requires <see cref="ProfileId"/>.</summary>
+    public Dictionary<string, DeviceFact<object?>>? ProfileOverrides { get; set; }
+
+    /// <summary>Seats the tune is for; Motorista by default. Recorded in the log and echoed in the response.</summary>
+    public ListeningPosition ListeningPosition { get; set; } = ListeningPosition.Driver;
 }
 
 public sealed class ChannelAlignmentResultDto
@@ -142,9 +158,9 @@ public sealed class ProcessedChannelCurveDto
     public string Side { get; set; } = string.Empty;
     public string Zone { get; set; } = string.Empty;
     public string Role { get; set; } = string.Empty;
-    public List<double[]> Magnitude { get; set; } = new();
-    public List<double[]> Phase { get; set; } = new();
-    public List<double[]> GroupDelay { get; set; } = new();
+    public List<double?[]> Magnitude { get; set; } = new();
+    public List<double?[]> Phase { get; set; } = new();
+    public List<double?[]> GroupDelay { get; set; } = new();
 }
 
 public sealed class AutoAlignStudioResponse
@@ -162,16 +178,44 @@ public sealed class AutoAlignStudioResponse
     public double? DeepestDipBeforeDb { get; set; }
     public double? DeepestDipAfterDb { get; set; }
 
-    public List<double[]> SumMagnitudeBefore { get; set; } = new();
-    public List<double[]> SumMagnitudeAfter { get; set; } = new();
-    public List<double[]> SumPhaseBefore { get; set; } = new();
-    public List<double[]> SumPhaseAfter { get; set; } = new();
-    public List<double[]> SumLossCurveBefore { get; set; } = new();
-    public List<double[]> SumLossCurveAfter { get; set; } = new();
-    public List<double[]> LeftSumMagnitudeAfter { get; set; } = new();
-    public List<double[]> RightSumMagnitudeAfter { get; set; } = new();
+    public List<double?[]> SumMagnitudeBefore { get; set; } = new();
+    public List<double?[]> SumMagnitudeAfter { get; set; } = new();
+    public List<double?[]> SumPhaseBefore { get; set; } = new();
+    public List<double?[]> SumPhaseAfter { get; set; } = new();
+    public List<double?[]> SumLossCurveBefore { get; set; } = new();
+    public List<double?[]> SumLossCurveAfter { get; set; } = new();
+    public List<double?[]> LeftSumMagnitudeAfter { get; set; } = new();
+    public List<double?[]> RightSumMagnitudeAfter { get; set; } = new();
 
     public List<ProcessedChannelCurveDto> ChannelCurvesAfter { get; set; } = new();
+
+    /// <summary>The catalog profile the run used; null without one.</summary>
+    public string? ProfileId { get; set; }
+
+    public ListeningPosition ListeningPosition { get; set; } = ListeningPosition.Driver;
+
+    /// <summary>False when a delay falls outside the profile's output-delay range (see <see cref="InfeasibleChannels"/>).
+    /// Only a profile has a range to check, so this stays true without one.</summary>
+    public bool Feasible { get; set; } = true;
+
+    /// <summary>Each channel whose delay the profile's device cannot take, with the excess in ms. When the measured
+    /// spread itself is wider than the range, the engine proposes nothing: <see cref="Success"/> is false, the channels
+    /// are empty and this names the channel that would need the most delay.</summary>
+    public List<DelayInfeasibilityDto> InfeasibleChannels { get; set; } = new();
+}
+
+/// <summary>A delay outside [0, ceiling] of the profile: the channel, the delay it needs and by how much it misses the
+/// range. <see cref="Code"/> is stable English (DELAY_ABOVE_CEILING or DELAY_BELOW_ZERO); <see cref="Message"/> is the
+/// reason in Portuguese.</summary>
+public sealed class DelayInfeasibilityDto
+{
+    public string ChannelId { get; set; } = string.Empty;
+    public string ChannelName { get; set; } = string.Empty;
+    public double DelayMs { get; set; }
+    public double MaxDelayMs { get; set; }
+    public double ExcessMs { get; set; }
+    public string Code { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
 }
 
 public sealed class AutoSetupCrossoverRequest
@@ -292,19 +336,35 @@ public static class AutoAlignmentService
     public static AutoAlignStudioResponse RunAutoAlign(AutoAlignStudioRequest request)
     {
         var log = new StringBuilder();
+        DeviceProfile? profile = ResolveProfile(request);
+        ListeningPosition listeningPosition = RequireListeningPosition(request.ListeningPosition);
+        try
+        {
+            return RunAutoAlignCore(request, profile, listeningPosition, log);
+        }
+        catch (DelayRangeExceededException refusal) when (profile is not null)
+        {
+            // The measured spread is wider than the device's output-delay range: no proposal fits and none is clamped.
+            return RefusedAlignmentResponse(refusal, profile, listeningPosition, log);
+        }
+    }
+
+    private static AutoAlignStudioResponse RunAutoAlignCore(
+        AutoAlignStudioRequest request,
+        DeviceProfile? profile,
+        ListeningPosition listeningPosition,
+        StringBuilder log)
+    {
         var enabledDtos = request.Channels.Where(c => c.Enabled).ToList();
         if (enabledDtos.Count == 0)
         {
             throw new ArgumentException("Pelo menos um canal habilitado é necessário para o alinhamento.");
         }
 
-        if (request.ProcessorSampleRate > 0)
-        {
-            foreach (var dto in enabledDtos)
-            {
-                dto.ProcessorSampleRate = request.ProcessorSampleRate;
-            }
-        }
+        ApplyProcessorSampleRate(enabledDtos, request, profile);
+        // Only the output delay aligns (Req. 1.8): with a profile, its ceiling bounds every search pass (Req. 2.4).
+        double maxDelayMs = profile?.Grid.MaxDelayMs ?? request.MaxDelayMs;
+        AppendSetupHeader(log, profile, listeningPosition, request.QuantizeToDspClock);
         if (request.PhaseStepDegrees > 0)
         {
             double stepDeg = request.PhaseStepDegrees;
@@ -413,7 +473,7 @@ public static class AutoAlignmentService
                     stereoOverrides,
                     log,
                     stereoDecisions,
-                    request.MaxDelayMs);
+                    maxDelayMs);
 
                 foreach (var kv in stereoOverrides)
                 {
@@ -430,12 +490,12 @@ public static class AutoAlignmentService
             }
             else
             {
-                RunSingleSideFront(frontChannels, reprocess, log, lockedDelays, lockedPolarities, request.MaxDelayMs, decisions);
+                RunSingleSideFront(frontChannels, reprocess, log, lockedDelays, lockedPolarities, maxDelayMs, decisions);
             }
         }
         else if (frontChannels.Count >= 2)
         {
-            RunSingleSideFront(frontChannels, reprocess, log, lockedDelays, lockedPolarities, request.MaxDelayMs, decisions);
+            RunSingleSideFront(frontChannels, reprocess, log, lockedDelays, lockedPolarities, maxDelayMs, decisions);
         }
 
         // 2. Stage 2 & 3: Rear Fill (with Haas precedence offset) & Center speaker placement
@@ -448,6 +508,7 @@ public static class AutoAlignmentService
                 centerChannels,
                 reprocess,
                 request,
+                maxDelayMs,
                 lockedDelays,
                 lockedPolarities,
                 decisions,
@@ -505,8 +566,13 @@ public static class AutoAlignmentService
             }
         }
 
-        // Optional hardware DSP sample clock quantization (48 kHz / 96 kHz / 192 kHz)
-        if (request.QuantizeToDspClock)
+        // A profile with a delay step puts every delay on the device grid; otherwise the optional hardware DSP sample clock
+        // quantization (48 kHz / 96 kHz / 192 kHz) applies as before (Req. 2.9).
+        if (profile is { HasDelayStep: true })
+        {
+            QuantizeToDeviceGrid(runtimeChannels, profile.Grid, lockedDelays, log);
+        }
+        else if (request.QuantizeToDspClock)
         {
             log.AppendLine();
             log.AppendLine("── Quantização para o Clock Interno do DSP ──");
@@ -533,6 +599,8 @@ public static class AutoAlignmentService
             }
         }
 
+        List<DelayInfeasibilityDto> infeasible = CheckDelayRange(runtimeChannels, profile, log);
+
         // 4. Snapshot AFTER state (with new delays, polarities, and gains)
         var afterSnapshots = BuildSnapshots(runtimeChannels, overrides: null);
         var afterJunctions = EvaluateAllJunctions(runtimeChannels, afterSnapshots);
@@ -552,7 +620,7 @@ public static class AutoAlignmentService
 
             double newDelayMs = Math.Round(rc.WorkingDelayMs, 4);
             double oldDelayMs = Math.Round(rc.Dto.DelayMs, 4);
-            double delayCm = Math.Round((newDelayMs / 1000.0) * SpeedOfSoundMetersPerSecond * 100.0, 2);
+            double delayCm = DelayCm(newDelayMs, profile);
             double delaySamples = Math.Round((newDelayMs / 1000.0) * rc.ProcessorSampleRate, 2);
 
             var polarityEst = VirtualCrossoverAnalysis.EstimatePolarity(rc.RawImpulseResponse);
@@ -597,6 +665,10 @@ public static class AutoAlignmentService
             beforeCurves.AverageSumLossDb,
             afterCurves.AverageSumLossDb,
             afterJunctions);
+        if (infeasible.Count > 0)
+        {
+            summary = $"{InfeasibleSummary(profile!, infeasible)} {summary}";
+        }
 
         return new AutoAlignStudioResponse
         {
@@ -618,7 +690,11 @@ public static class AutoAlignmentService
             SumLossCurveAfter = afterCurves.SumLossCurve,
             LeftSumMagnitudeAfter = afterCurves.LeftSumMagnitude,
             RightSumMagnitudeAfter = afterCurves.RightSumMagnitude,
-            ChannelCurvesAfter = afterCurves.ChannelCurves
+            ChannelCurvesAfter = afterCurves.ChannelCurves,
+            ProfileId = profile?.PresetId,
+            ListeningPosition = listeningPosition,
+            Feasible = infeasible.Count == 0,
+            InfeasibleChannels = infeasible
         };
     }
 
@@ -630,13 +706,9 @@ public static class AutoAlignmentService
             throw new ArgumentException("Pelo menos um canal habilitado é necessário.");
         }
 
-        if (request.ProcessorSampleRate > 0)
-        {
-            foreach (var dto in enabledDtos)
-            {
-                dto.ProcessorSampleRate = request.ProcessorSampleRate;
-            }
-        }
+        DeviceProfile? profile = ResolveProfile(request);
+        ListeningPosition listeningPosition = RequireListeningPosition(request.ListeningPosition);
+        ApplyProcessorSampleRate(enabledDtos, request, profile);
         if (request.PhaseStepDegrees > 0)
         {
             double stepDeg = request.PhaseStepDegrees;
@@ -650,7 +722,16 @@ public static class AutoAlignmentService
         }
 
         List<RuntimeChannel> runtimeChannels = ResolveRuntimeChannels(enabledDtos);
-        if (request.QuantizeToDspClock)
+        if (profile is { HasDelayStep: true })
+        {
+            // The device holds only whole steps, so the simulation plays the delays it would hold.
+            DeviceGrid grid = profile.Grid;
+            foreach (var rc in runtimeChannels)
+            {
+                rc.WorkingDelayMs = grid.DelayMs(grid.ToDelayTicks(rc.WorkingDelayMs));
+            }
+        }
+        else if (request.QuantizeToDspClock)
         {
             foreach (var rc in runtimeChannels)
             {
@@ -658,6 +739,7 @@ public static class AutoAlignmentService
                 rc.WorkingDelayMs = Math.Round(rc.WorkingDelayMs / stepMs) * stepMs;
             }
         }
+        List<DelayInfeasibilityDto> infeasible = CheckDelayRange(runtimeChannels, profile, log: null);
         var snapshots = BuildSnapshots(runtimeChannels, overrides: null);
         var junctions = EvaluateAllJunctions(runtimeChannels, snapshots);
         (double minWindowHz, double maxWindowHz) = GetCrossoverWindow(runtimeChannels);
@@ -683,7 +765,7 @@ public static class AutoAlignmentService
                 OldDelayMs = delayMs,
                 NewDelayMs = delayMs,
                 DelayDeltaMs = 0,
-                NewDelayCm = Math.Round((delayMs / 1000.0) * SpeedOfSoundMetersPerSecond * 100.0, 2),
+                NewDelayCm = DelayCm(delayMs, profile),
                 NewDelaySamples = Math.Round((delayMs / 1000.0) * rc.ProcessorSampleRate, 2),
                 OldInvertPolarity = rc.WorkingInvertPolarity,
                 NewInvertPolarity = rc.WorkingInvertPolarity,
@@ -698,10 +780,16 @@ public static class AutoAlignmentService
             };
         }).ToList();
 
+        string summary = $"Simulação em tempo real concluída ({runtimeChannels.Count} canais ativos, perda média de soma: {curves.AverageSumLossDb?.ToString("0.00", CultureInfo.InvariantCulture) ?? "0.00"} dB).";
+        if (infeasible.Count > 0)
+        {
+            summary = $"{InfeasibleSummary(profile!, infeasible)} {summary}";
+        }
+
         return new AutoAlignStudioResponse
         {
             Success = true,
-            Summary = $"Simulação em tempo real concluída ({runtimeChannels.Count} canais ativos, perda média de soma: {curves.AverageSumLossDb?.ToString("0.00", CultureInfo.InvariantCulture) ?? "0.00"} dB).",
+            Summary = summary,
             EngineLog = "Simulação direta da cadeia DSP (ApplyChain + JunctionPhaseSpectra + SumLossCurve).",
             Channels = channelDtos,
             JunctionsBefore = junctions,
@@ -718,7 +806,11 @@ public static class AutoAlignmentService
             SumLossCurveAfter = curves.SumLossCurve,
             LeftSumMagnitudeAfter = curves.LeftSumMagnitude,
             RightSumMagnitudeAfter = curves.RightSumMagnitude,
-            ChannelCurvesAfter = curves.ChannelCurves
+            ChannelCurvesAfter = curves.ChannelCurves,
+            ProfileId = profile?.PresetId,
+            ListeningPosition = listeningPosition,
+            Feasible = infeasible.Count == 0,
+            InfeasibleChannels = infeasible
         };
     }
 
@@ -1028,6 +1120,7 @@ public static class AutoAlignmentService
         List<RuntimeChannel> centerChannels,
         AlignmentReprocessor reprocess,
         AutoAlignStudioRequest request,
+        double maxDelayMs,
         Dictionary<IAlignmentChannel, double> lockedDelays,
         Dictionary<IAlignmentChannel, bool> lockedPolarities,
         Dictionary<IAlignmentChannel, AlignmentDecision> decisions,
@@ -1049,7 +1142,7 @@ public static class AutoAlignmentService
             if (stageChannels.Count >= 2)
             {
                 var subDecisions = new Dictionary<IAlignmentChannel, AlignmentDecision>();
-                RunSingleSideFront(stageChannels, reprocess, log, lockedDelays, lockedPolarities, request.MaxDelayMs, subDecisions);
+                RunSingleSideFront(stageChannels, reprocess, log, lockedDelays, lockedPolarities, maxDelayMs, subDecisions);
                 foreach (var kv in subDecisions)
                 {
                     decisions[kv.Key] = kv.Value;
@@ -1361,11 +1454,11 @@ public static class AutoAlignmentService
     }
 
     private sealed record SystemCurvesBundle(
-        List<double[]> SumMagnitude,
-        List<double[]> SumPhase,
-        List<double[]> SumLossCurve,
-        List<double[]> LeftSumMagnitude,
-        List<double[]> RightSumMagnitude,
+        List<double?[]> SumMagnitude,
+        List<double?[]> SumPhase,
+        List<double?[]> SumLossCurve,
+        List<double?[]> LeftSumMagnitude,
+        List<double?[]> RightSumMagnitude,
         double? AverageSumLossDb,
         double? DeepestDipDb,
         List<ProcessedChannelCurveDto> ChannelCurves);
@@ -1395,7 +1488,7 @@ public static class AutoAlignmentService
         };
         var phaseSettings = new PhaseAnalysisSettings(
             PhaseWindowMode.FrequencyDependent,
-            FdwCycles: 15,
+            FdwCycles: PhaseAnalysisSettings.DisplayFdwCycles,
             PhaseDetrendMode.Auto,
             ManualDetrendMilliseconds: 0.0,
             GateOffsetMs: 0.0,
@@ -1405,6 +1498,9 @@ public static class AutoAlignmentService
             Unwrap: false,
             SmoothingInverseOctaves: smoothingInverseOctaves);
 
+        // Display only: the curves of every channel and of the sums share one Grade_Log and one display smoothing.
+        var display = new DisplayOptions(SmoothingCode: smoothingInverseOctaves);
+
         var channelDtos = new List<ProcessedChannelCurveDto>(channels.Count);
         var unsmoothedChannelPoints = new List<IReadOnlyList<SignalPoint>>(channels.Count);
 
@@ -1413,12 +1509,10 @@ public static class AutoAlignmentService
             var snap = snapByChannel[rc];
             var view = new MeasurementAdapter(snap.ImpulseResponse, sharedAnchor, rc.SampleRate);
             var unsmoothed = DataHelper.GetPrimarySpectrum(view, unsmoothedOptions, null);
-            var smoothed = DataHelper.GetPrimarySpectrum(view, displayOptions, null);
             unsmoothedChannelPoints.Add(unsmoothed.Points);
 
             var phaseView = new MeasurementAdapter(snap.ImpulseResponse, snap.PeakIndex, rc.SampleRate);
-            var phase = DataHelper.GetPhase(phaseView, phaseSettings);
-            var gd = DataHelper.GetGroupDelayCurves(phaseView, 0, 2.0, 10.0, 5.0, smoothingInverseOctaves).Measured;
+            DisplayCurves curves = DisplayCurveBuilder.Shared.Build(phaseView, null, display);
 
             channelDtos.Add(new ProcessedChannelCurveDto
             {
@@ -1427,9 +1521,9 @@ public static class AutoAlignmentService
                 Side = rc.Dto.Side,
                 Zone = rc.Dto.Zone,
                 Role = rc.Dto.Role,
-                Magnitude = ToPointArrays(smoothed.Points),
-                Phase = ToPointArrays(phase.Points),
-                GroupDelay = ToPointArrays(gd.Points)
+                Magnitude = CurveValue.ToPairs(curves.Magnitude),
+                Phase = CurveValue.ToPairs(curves.Phase),
+                GroupDelay = CurveValue.ToPairs(curves.GroupDelay)
             });
         }
 
@@ -1439,18 +1533,26 @@ public static class AutoAlignmentService
         int sumPeak = VirtualCrossoverAnalysis.FindPeakIndex(totalSumIr);
         var sumView = new MeasurementAdapter(totalSumIr, sharedAnchor, sampleRate);
         var sumUnsmoothed = DataHelper.GetPrimarySpectrum(sumView, unsmoothedOptions, null);
-        var sumSmoothed = DataHelper.GetPrimarySpectrum(sumView, displayOptions, null);
-        var sumPhase = DataHelper.GetPhase(new MeasurementAdapter(totalSumIr, sumPeak, sampleRate), phaseSettings);
+        DisplayCurves sumCurves = DisplayCurveBuilder.Shared.Build(
+            new MeasurementAdapter(totalSumIr, sumPeak, sampleRate), null, display);
 
-        List<SignalPoint> lossCurve = snapshots.Count >= 2
-            ? VirtualCrossoverAnalysis.SumLossCurve(sumUnsmoothed.Points, unsmoothedChannelPoints, smoothingInverseOctaves)
+        // The loss readings are decisions, so they read the unsmoothed pair (Req. 5.10); the curve handed back is the
+        // display copy, carrying the display smoothing.
+        List<SignalPoint> lossReading = snapshots.Count >= 2
+            ? VirtualCrossoverAnalysis.SumLossCurve(sumUnsmoothed.Points, unsmoothedChannelPoints, smoothingInverseOctaves: 0)
             : new List<SignalPoint>();
+        List<SignalPoint> lossCurve = smoothingInverseOctaves == 0
+            ? lossReading
+            : snapshots.Count >= 2
+                ? VirtualCrossoverAnalysis.SumLossCurve(
+                    sumUnsmoothed.Points, unsmoothedChannelPoints, smoothingInverseOctaves)
+                : new List<SignalPoint>();
 
-        double? avgLossDb = lossCurve.Count > 0
-            ? VirtualCrossoverAnalysis.AverageSumLossDb(lossCurve, minWindowHz, maxWindowHz)
+        double? avgLossDb = lossReading.Count > 0
+            ? VirtualCrossoverAnalysis.AverageSumLossDb(lossReading, minWindowHz, maxWindowHz)
             : null;
-        double? minDipDb = lossCurve.Count > 0
-            ? VirtualCrossoverAnalysis.MinimumSumLossDb(lossCurve, minWindowHz, maxWindowHz)
+        double? minDipDb = lossReading.Count > 0
+            ? VirtualCrossoverAnalysis.MinimumSumLossDb(lossReading, minWindowHz, maxWindowHz)
             : null;
 
         // Per-side sums (Left + Mono and Right + Mono)
@@ -1463,21 +1565,25 @@ public static class AutoAlignmentService
             .Select(c => snapByChannel[c].ImpulseResponse)
             .ToList();
 
-        List<double[]> leftSumMag = leftIrs.Count > 0
-            ? ToPointArrays(DataHelper.GetPrimarySpectrum(
-                new MeasurementAdapter(VirtualCrossoverAnalysis.SumImpulseResponses(leftIrs), sharedAnchor, sampleRate),
-                displayOptions, null).Points)
-            : new List<double[]>();
+        List<double?[]> leftSumMag = leftIrs.Count > 0
+            ? CurveValue.ToPairs(DisplayCurveBuilder.Shared.Build(
+                new MeasurementAdapter(
+                    VirtualCrossoverAnalysis.SumImpulseResponses(leftIrs), sharedAnchor, sampleRate),
+                null,
+                display).Magnitude)
+            : new List<double?[]>();
 
-        List<double[]> rightSumMag = rightIrs.Count > 0
-            ? ToPointArrays(DataHelper.GetPrimarySpectrum(
-                new MeasurementAdapter(VirtualCrossoverAnalysis.SumImpulseResponses(rightIrs), sharedAnchor, sampleRate),
-                displayOptions, null).Points)
-            : new List<double[]>();
+        List<double?[]> rightSumMag = rightIrs.Count > 0
+            ? CurveValue.ToPairs(DisplayCurveBuilder.Shared.Build(
+                new MeasurementAdapter(
+                    VirtualCrossoverAnalysis.SumImpulseResponses(rightIrs), sharedAnchor, sampleRate),
+                null,
+                display).Magnitude)
+            : new List<double?[]>();
 
         return new SystemCurvesBundle(
-            ToPointArrays(sumSmoothed.Points),
-            ToPointArrays(sumPhase.Points),
+            CurveValue.ToPairs(sumCurves.Magnitude),
+            CurveValue.ToPairs(sumCurves.Phase),
             ToPointArrays(lossCurve),
             leftSumMag,
             rightSumMag,
@@ -1486,10 +1592,10 @@ public static class AutoAlignmentService
             channelDtos);
     }
 
-    private static List<double[]> ToPointArrays(IReadOnlyList<SignalPoint> points) =>
+    private static List<double?[]> ToPointArrays(IReadOnlyList<SignalPoint> points) =>
         points
             .Where(p => double.IsFinite(p.X) && double.IsFinite(p.Y))
-            .Select(p => new[] { Math.Round(p.X, 2), Math.Round(p.Y, 3) })
+            .Select(p => new double?[] { Math.Round(p.X, 2), Math.Round(p.Y, 3) })
             .ToList();
 
     private static AlignmentReprocessor CreateReprocessor(List<RuntimeChannel> channels)
@@ -1854,6 +1960,229 @@ public static class AutoAlignmentService
 
     private static int SearchCropPrePeakSamples(int maxSampleRate) =>
         SearchCropLength(maxSampleRate) / 8;
+
+    // Null or blank keeps the request-driven path; an unknown id or an invalid fact is refused with the reason in Portuguese.
+    private static DeviceProfile? ResolveProfile(AutoAlignStudioRequest request)
+    {
+        Dictionary<string, DeviceFact<object?>>? stated = request.ProfileOverrides;
+        bool hasOverrides = stated is { Count: > 0 };
+        if (string.IsNullOrWhiteSpace(request.ProfileId))
+        {
+            if (hasOverrides)
+            {
+                throw new ArgumentException(
+                    "Escolha o perfil do processador (profileId) para aplicar os fatos informados.");
+            }
+
+            return null;
+        }
+
+        if (!hasOverrides)
+        {
+            return DeviceProfile.FromPreset(request.ProfileId);
+        }
+
+        foreach (var (factKey, fact) in stated!)
+        {
+            if (fact is not null && !Enum.IsDefined(fact.Status))
+            {
+                throw new ArgumentException(
+                    $"O status do fato '{factKey}' precisa ser Unverified (não verificado), UserProvided (informado " +
+                    "pelo usuário) ou Verified (verificado).");
+            }
+        }
+
+        return DeviceProfile.FromPreset(request.ProfileId, ProfileOverrides.From(stated!));
+    }
+
+    private static ListeningPosition RequireListeningPosition(ListeningPosition position)
+    {
+        if (!Enum.IsDefined(position))
+        {
+            throw new ArgumentException("A posição de escuta precisa ser Driver (Motorista) ou Both (Ambos).");
+        }
+
+        return position;
+    }
+
+    // A profile's internal rate is the device's filter rate (Req. 1.9); without one the request's rate applies as before.
+    private static void ApplyProcessorSampleRate(
+        List<VirtualChannelDto> dtos,
+        AutoAlignStudioRequest request,
+        DeviceProfile? profile)
+    {
+        int processorSampleRate = profile?.SampleRateHz.Value ?? request.ProcessorSampleRate;
+        if (processorSampleRate <= 0)
+        {
+            return;
+        }
+
+        foreach (var dto in dtos)
+        {
+            dto.ProcessorSampleRate = processorSampleRate;
+        }
+    }
+
+    private static void AppendSetupHeader(
+        StringBuilder log,
+        DeviceProfile? profile,
+        ListeningPosition listeningPosition,
+        bool quantizeToDspClock)
+    {
+        string seats = listeningPosition == ListeningPosition.Both ? "Ambos" : "Motorista";
+        if (profile is null)
+        {
+            // The request-driven log stays as it was unless the request asks for something it did not have before.
+            if (listeningPosition != ListeningPosition.Driver)
+            {
+                log.AppendLine($"Posição de escuta: {seats}.");
+            }
+
+            return;
+        }
+
+        DeviceGrid grid = profile.Grid;
+        log.AppendLine($"── Perfil do processador: {profile.DisplayName} ──");
+        log.AppendLine(FormattableString.Invariant(
+            $"  Taxa interna: {profile.SampleRateHz.Value} Hz. Delay de saída: de 0 a {grid.MaxDelayMs:0.00##} ms."));
+        if (profile.HasDelayStep)
+        {
+            log.AppendLine(FormattableString.Invariant(
+                $"  Passo do delay: {grid.DelayStepMs:0.00##} ms; todo delay recomendado fica na grade do aparelho."));
+            if (quantizeToDspClock)
+            {
+                log.AppendLine("  O passo do perfil substitui a quantização pelo clock de amostra.");
+            }
+        }
+        else
+        {
+            log.AppendLine("  O perfil não informa o passo do delay: vale a quantização pelo clock de amostra, quando pedida.");
+        }
+
+        log.AppendLine($"  Posição de escuta: {seats}.");
+    }
+
+    // Every delay becomes a whole number of device steps, a locked one too: the device holds nothing else (Req. 2.1, 2.2).
+    private static void QuantizeToDeviceGrid(
+        List<RuntimeChannel> channels,
+        DeviceGrid grid,
+        IReadOnlyDictionary<IAlignmentChannel, double> lockedDelays,
+        StringBuilder log)
+    {
+        log.AppendLine();
+        log.AppendLine(FormattableString.Invariant(
+            $"── Quantização para a grade do delay de saída (passo de {grid.DelayStepMs:0.00##} ms) ──"));
+        foreach (var rc in channels)
+        {
+            int ticks = grid.ToDelayTicks(rc.WorkingDelayMs);
+            double quantizedMs = grid.DelayMs(ticks);
+            string lockedNote = lockedDelays.ContainsKey(rc) && quantizedMs != rc.WorkingDelayMs
+                ? " (delay travado levado à grade do aparelho)"
+                : string.Empty;
+            log.AppendLine(FormattableString.Invariant(
+                $"  {rc.Dto.Name}: {rc.WorkingDelayMs:0.000} ms -> {quantizedMs:0.00##} ms ({ticks} passos){lockedNote}"));
+            rc.WorkingDelayMs = quantizedMs;
+        }
+    }
+
+    // Nothing is limited in silence: with a profile, a delay outside [0, ceiling] marks the result infeasible with the
+    // channel and the excess (Req. 2.5). Without one there is no device range to check.
+    private static List<DelayInfeasibilityDto> CheckDelayRange(
+        List<RuntimeChannel> channels,
+        DeviceProfile? profile,
+        StringBuilder? log)
+    {
+        var infeasible = new List<DelayInfeasibilityDto>();
+        if (profile is null)
+        {
+            return infeasible;
+        }
+
+        DeviceGrid grid = profile.Grid;
+        foreach (var rc in channels)
+        {
+            GridResult<int> check = grid.CheckDelayTicks(grid.ToDelayTicks(rc.WorkingDelayMs), rc.Name);
+            if (!check.IsAccepted)
+            {
+                infeasible.Add(ToInfeasibility(rc.Dto.Id, rc.Name, check, grid));
+            }
+        }
+
+        if (log is not null)
+        {
+            log.AppendLine();
+            log.AppendLine(FormattableString.Invariant($"── Teto do delay de saída ({grid.MaxDelayMs:0.00##} ms) ──"));
+            if (infeasible.Count == 0)
+            {
+                log.AppendLine(FormattableString.Invariant(
+                    $"  Todos os delays ficam entre 0 e {grid.MaxDelayMs:0.00##} ms."));
+            }
+
+            foreach (var item in infeasible)
+            {
+                log.AppendLine($"  {item.Message}");
+            }
+        }
+
+        return infeasible;
+    }
+
+    // The engine refuses a span past the ceiling plus half a hundredth of a millisecond; rounding the need up to the grid
+    // keeps it past the ceiling on steps coarser than that, such as a 48 kHz sample period.
+    private static AutoAlignStudioResponse RefusedAlignmentResponse(
+        DelayRangeExceededException refusal,
+        DeviceProfile profile,
+        ListeningPosition listeningPosition,
+        StringBuilder log)
+    {
+        DeviceGrid grid = profile.Grid;
+        int ticks = Math.Max(grid.ToDelayTicks(refusal.RequiredDelayMs), grid.MaxDelayTicks + 1);
+        string channelName = refusal.Channel.Name;
+        string channelId = refusal.Channel is RuntimeChannel channel ? channel.Dto.Id : string.Empty;
+        DelayInfeasibilityDto infeasibility = ToInfeasibility(
+            channelId, channelName, grid.CheckDelayTicks(ticks, channelName), grid);
+
+        log.AppendLine();
+        log.AppendLine("── Solução inviável ──");
+        log.AppendLine($"  {infeasibility.Message}");
+
+        return new AutoAlignStudioResponse
+        {
+            Success = false,
+            Summary = $"{InfeasibleSummary(profile, new[] { infeasibility })} A diferença de chegada entre o canal mais " +
+                      "adiantado e o mais atrasado passa do que o delay de saída do aparelho alcança, então nenhum " +
+                      "alinhamento foi proposto.",
+            EngineLog = log.ToString(),
+            ProfileId = profile.PresetId,
+            ListeningPosition = listeningPosition,
+            Feasible = false,
+            InfeasibleChannels = new List<DelayInfeasibilityDto> { infeasibility }
+        };
+    }
+
+    private static DelayInfeasibilityDto ToInfeasibility(
+        string channelId,
+        string channelName,
+        GridResult<int> check,
+        DeviceGrid grid) => new()
+    {
+        ChannelId = channelId,
+        ChannelName = channelName,
+        DelayMs = grid.DelayMs(check.Value),
+        MaxDelayMs = grid.MaxDelayMs,
+        ExcessMs = check.ExcessMs ?? 0.0,
+        Code = check.Code ?? string.Empty,
+        Message = check.Message ?? string.Empty
+    };
+
+    private static string InfeasibleSummary(DeviceProfile profile, IEnumerable<DelayInfeasibilityDto> infeasible) =>
+        $"Solução inviável no perfil {profile.DisplayName}. {string.Join(" ", infeasible.Select(item => item.Message))}";
+
+    // On a device grid the path length comes from the tick count (Req. 2.10); otherwise from the delay, as before.
+    private static double DelayCm(double delayMs, DeviceProfile? profile) =>
+        profile is { HasDelayStep: true }
+            ? profile.Grid.DelayCm(profile.Grid.ToDelayTicks(delayMs))
+            : Math.Round((delayMs / 1000.0) * SpeedOfSoundMetersPerSecond * 100.0, 2);
 
     private static string BuildExecutiveSummary(
         List<ChannelAlignmentResultDto> channels,

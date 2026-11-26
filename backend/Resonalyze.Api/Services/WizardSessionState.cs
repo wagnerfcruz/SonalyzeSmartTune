@@ -1,0 +1,595 @@
+using System.Collections.Concurrent;
+using Resonalyze.Tuning;
+using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Projects;
+
+namespace Resonalyze.Api.Services;
+
+/// <summary>
+/// Abstraction over the active measurement session store so <see cref="WizardSessionState"/> uses
+/// <see cref="MeasurementSessionStore"/> in the running application and can be isolated in parallel tests.
+/// </summary>
+public interface ICaptureSession
+{
+    IReadOnlyList<StoredMeasurementRecord> GetAll();
+    StoredMeasurementRecord? TryGet(string? id);
+    void ReplaceAll(IEnumerable<StoredMeasurementRecord> records);
+}
+
+/// <summary>The application's static <see cref="MeasurementSessionStore"/> exposed as an <see cref="ICaptureSession"/>.</summary>
+public sealed class GlobalCaptureSession : ICaptureSession
+{
+    private GlobalCaptureSession()
+    {
+    }
+
+    public static GlobalCaptureSession Instance { get; } = new();
+
+    public IReadOnlyList<StoredMeasurementRecord> GetAll() => MeasurementSessionStore.GetAll();
+
+    public StoredMeasurementRecord? TryGet(string? id) => MeasurementSessionStore.TryGet(id);
+
+    public void ReplaceAll(IEnumerable<StoredMeasurementRecord> records) => MeasurementSessionStore.ReplaceAll(records);
+}
+
+/// <summary>Isolated in-memory capture session for tests.</summary>
+public sealed class InMemoryCaptureSession : ICaptureSession
+{
+    private readonly ConcurrentDictionary<string, StoredMeasurementRecord> store = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object mutationLock = new();
+
+    public IReadOnlyList<StoredMeasurementRecord> GetAll() =>
+        store.Values.OrderBy(record => record.CreatedAtUtc).ThenBy(record => record.Id, StringComparer.Ordinal).ToList();
+
+    public StoredMeasurementRecord? TryGet(string? id) =>
+        string.IsNullOrWhiteSpace(id) ? null : store.TryGetValue(id, out StoredMeasurementRecord? record) ? record : null;
+
+    public void AddOrUpdate(StoredMeasurementRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        lock (mutationLock)
+        {
+            store[record.Id] = record;
+        }
+    }
+
+    public void ReplaceAll(IEnumerable<StoredMeasurementRecord> records)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        List<StoredMeasurementRecord> snapshot = records.ToList();
+        lock (mutationLock)
+        {
+            store.Clear();
+            foreach (StoredMeasurementRecord record in snapshot)
+            {
+                ArgumentNullException.ThrowIfNull(record);
+                store[record.Id] = record;
+            }
+        }
+    }
+}
+
+/// <summary>Immutable point-in-time snapshot of <see cref="WizardSessionState"/>.</summary>
+public sealed record WizardSessionSnapshot(
+    string? ProjectId,
+    string ProjectName,
+    DateTimeOffset? CreatedUtc,
+    DateTimeOffset? UpdatedUtc,
+    CarSetup Car,
+    DeviceProfile Profile,
+    FingerprintReport? Fingerprint,
+    TargetSpec? Target,
+    IReadOnlyList<ConfigVersion> ConfigVersions,
+    ConfigVersion? CurrentConfigVersion,
+    IReadOnlyList<RoundDocument> Rounds,
+    IReadOnlyList<VariantDocument> Variants,
+    IReadOnlyList<StoredMeasurementRecord> Captures);
+
+/// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
+public sealed record ProjectSaveOutcome(ProjectSaveResult Result, ProjectDocument? Document);
+
+/// <summary>
+/// In-memory singleton holding the active wizard project state (profile, car topology, listening position, target curve,
+/// configuration versions, measurement rounds and variants) alongside the session captures (Req. 3.1, 3.2, 4.1, 4.2, 4.8).
+/// All reads, mutations, saves, loads and version appends are serialized with a <see cref="SemaphoreSlim"/>.
+/// </summary>
+public sealed class WizardSessionState
+{
+    public const string DefaultPresetId = "steg-ss-dsp12";
+    public const string DefaultProjectName = "Novo Projeto";
+
+    private readonly ICaptureSession captureSession;
+    private readonly SemaphoreSlim gate = new(1, 1);
+
+    private string? projectId;
+    private string projectName = DefaultProjectName;
+    private DateTimeOffset? createdUtc;
+    private DateTimeOffset? updatedUtc;
+    private CarSetup car = new(ListeningPosition.Driver, SteeringSide.Lhd, Array.Empty<ChannelSetup>());
+    private DeviceProfile profile = DeviceProfile.FromPreset(DefaultPresetId);
+    private FingerprintReport? fingerprint;
+    private TargetSpec? target;
+    private IReadOnlyList<ConfigVersion> configVersions = Array.Empty<ConfigVersion>();
+    private IReadOnlyList<RoundDocument> rounds = Array.Empty<RoundDocument>();
+    private IReadOnlyList<VariantDocument> variants = Array.Empty<VariantDocument>();
+
+    public WizardSessionState()
+        : this(GlobalCaptureSession.Instance)
+    {
+    }
+
+    public WizardSessionState(ICaptureSession captureSession)
+    {
+        ArgumentNullException.ThrowIfNull(captureSession);
+        this.captureSession = captureSession;
+    }
+
+    /// <summary>Returns a consistent snapshot of the open project, state and session captures.</summary>
+    public WizardSessionSnapshot GetSnapshot()
+    {
+        gate.Wait();
+        try
+        {
+            return SnapshotCore();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Starts a fresh project with <see cref="ListeningPosition.Driver"/> (Req. 3.1) and clears captures.</summary>
+    public WizardSessionSnapshot ResetNewProject(
+        string? name = null,
+        string presetId = DefaultPresetId,
+        SteeringSide steering = SteeringSide.Lhd)
+    {
+        if (!Enum.IsDefined(steering))
+        {
+            throw new ArgumentOutOfRangeException(nameof(steering), steering, "O lado de direção informado não é válido.");
+        }
+
+        DeviceProfile freshProfile = DeviceProfile.FromPreset(presetId);
+
+        gate.Wait();
+        try
+        {
+            projectId = null;
+            projectName = string.IsNullOrWhiteSpace(name) ? DefaultProjectName : name.Trim();
+            createdUtc = null;
+            updatedUtc = null;
+            car = new CarSetup(ListeningPosition.Driver, steering, Array.Empty<ChannelSetup>());
+            profile = freshProfile;
+            fingerprint = null;
+            target = null;
+            configVersions = Array.Empty<ConfigVersion>();
+            rounds = Array.Empty<RoundDocument>();
+            variants = Array.Empty<VariantDocument>();
+            captureSession.ReplaceAll(Array.Empty<StoredMeasurementRecord>());
+            return SnapshotCore();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Updates the car topology, steering side and listening position.</summary>
+    public void SetCarSetup(CarSetup newCar)
+    {
+        ArgumentNullException.ThrowIfNull(newCar);
+        if (!Enum.IsDefined(newCar.ListeningPosition))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(newCar), newCar.ListeningPosition, "A posição de escuta informada não é válida.");
+        }
+        if (!Enum.IsDefined(newCar.Steering))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(newCar), newCar.Steering, "O lado de direção informado não é válido.");
+        }
+        if (newCar.Channels is null)
+        {
+            throw new ArgumentException("Informe a lista de canais do carro.", nameof(newCar));
+        }
+
+        ChannelSetup[] channelsCopy = newCar.Channels.ToArray();
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ChannelSetup channel in channelsCopy)
+        {
+            ArgumentNullException.ThrowIfNull(channel);
+            if (string.IsNullOrWhiteSpace(channel.ChannelId))
+            {
+                throw new ArgumentException("Todo canal precisa ter um identificador.", nameof(newCar));
+            }
+            if (!seenIds.Add(channel.ChannelId))
+            {
+                throw new ArgumentException($"O identificador de canal '{channel.ChannelId}' está repetido.", nameof(newCar));
+            }
+        }
+
+        gate.Wait();
+        try
+        {
+            car = newCar with { Channels = Array.AsReadOnly(channelsCopy) };
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Changes only the listening position (<see cref="ListeningPosition.Driver"/> or <see cref="ListeningPosition.Both"/>).</summary>
+    public void SetListeningPosition(ListeningPosition listeningPosition)
+    {
+        if (!Enum.IsDefined(listeningPosition))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(listeningPosition), listeningPosition, "A posição de escuta informada não é válida.");
+        }
+
+        gate.Wait();
+        try
+        {
+            car = car with { ListeningPosition = listeningPosition };
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Replaces the effective processor profile and optionally its electrical-fingerprint report.</summary>
+    public void SetProfile(DeviceProfile newProfile, FingerprintReport? newFingerprint = null)
+    {
+        ArgumentNullException.ThrowIfNull(newProfile);
+
+        gate.Wait();
+        try
+        {
+            profile = newProfile;
+            fingerprint = newFingerprint;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Updates the effective processor profile atomically using <paramref name="updater"/>.</summary>
+    public DeviceProfile UpdateProfile(Func<DeviceProfile, DeviceProfile> updater)
+    {
+        ArgumentNullException.ThrowIfNull(updater);
+
+        gate.Wait();
+        try
+        {
+            DeviceProfile updated = updater(profile) ?? throw new InvalidOperationException("Updated profile cannot be null.");
+            profile = updated;
+            return updated;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Sets or clears the electrical-fingerprint report.</summary>
+    public void SetFingerprint(FingerprintReport? newFingerprint)
+    {
+        gate.Wait();
+        try
+        {
+            fingerprint = newFingerprint;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Sets or clears the target curve.</summary>
+    public void SetTarget(TargetSpec? newTarget)
+    {
+        gate.Wait();
+        try
+        {
+            target = newTarget;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Appends <paramref name="draft"/> as the next configuration version (<c>v{n}</c>) using
+    /// <see cref="ConfigVersionLog.Append"/>, leaving every prior version unchanged (Req. 4.5, 4.6).</summary>
+    public ConfigVersion AppendConfigVersion(ConfigVersion draft)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+
+        gate.Wait();
+        try
+        {
+            DateTimeOffset stamp = DateTimeOffset.UtcNow;
+            ProjectDocument container = BuildDocumentCore(
+                id: projectId ?? "draft",
+                name: projectName,
+                created: createdUtc ?? stamp,
+                updated: stamp,
+                captures: Array.Empty<CaptureDocument>());
+
+            ProjectDocument updated = ConfigVersionLog.Append(container, draft);
+            configVersions = updated.ConfigVersions;
+            return configVersions[^1];
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Registers a measurement round referencing an existing configuration version.</summary>
+    public void AddRound(RoundDocument round)
+    {
+        ArgumentNullException.ThrowIfNull(round);
+        if (string.IsNullOrWhiteSpace(round.Id))
+        {
+            throw new ArgumentException("A rodada precisa ter um identificador.", nameof(round));
+        }
+
+        gate.Wait();
+        try
+        {
+            if (rounds.Any(existing => string.Equals(existing.Id, round.Id, StringComparison.Ordinal)))
+            {
+                throw new ArgumentException($"Já existe uma rodada com o identificador '{round.Id}'.", nameof(round));
+            }
+            if (!configVersions.Any(version => string.Equals(version.Id, round.ConfigVersionId, StringComparison.Ordinal)))
+            {
+                throw new ArgumentException(
+                    $"A rodada '{round.Id}' referencia a versão '{round.ConfigVersionId}', que não existe no projeto.",
+                    nameof(round));
+            }
+
+            rounds = Array.AsReadOnly(rounds.Concat(new[] { round }).ToArray());
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Registers a configuration variant for A/B listening referencing an existing configuration version.</summary>
+    public void AddVariant(VariantDocument variant)
+    {
+        ArgumentNullException.ThrowIfNull(variant);
+        if (string.IsNullOrWhiteSpace(variant.Id))
+        {
+            throw new ArgumentException("A variante precisa ter um identificador.", nameof(variant));
+        }
+        if (variant.Channels is null)
+        {
+            throw new ArgumentException("A variante precisa informar as configurações de canais.", nameof(variant));
+        }
+
+        gate.Wait();
+        try
+        {
+            if (variants.Any(existing => string.Equals(existing.Id, variant.Id, StringComparison.Ordinal)))
+            {
+                throw new ArgumentException($"Já existe uma variante com o identificador '{variant.Id}'.", nameof(variant));
+            }
+            if (!configVersions.Any(version => string.Equals(version.Id, variant.BaseConfigVersionId, StringComparison.Ordinal)))
+            {
+                throw new ArgumentException(
+                    $"A variante '{variant.Id}' referencia a versão '{variant.BaseConfigVersionId}', que não existe no projeto.",
+                    nameof(variant));
+            }
+
+            VariantDocument copied = variant with { Channels = Array.AsReadOnly(variant.Channels.ToArray()) };
+            variants = Array.AsReadOnly(variants.Concat(new[] { copied }).ToArray());
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Builds a <see cref="ProjectDocument"/> from the current wizard state and session captures.</summary>
+    public ProjectDocument BuildProjectDocument(
+        string targetProjectId,
+        string? targetProjectName = null,
+        DateTimeOffset? nowUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(targetProjectId);
+
+        gate.Wait();
+        try
+        {
+            DateTimeOffset stamp = nowUtc ?? DateTimeOffset.UtcNow;
+            string resolvedName = ResolveProjectName(targetProjectName, targetProjectId);
+            IReadOnlyList<CaptureDocument> captures = ProjectMapper.ToCaptureDocuments(captureSession.GetAll());
+            return BuildDocumentCore(targetProjectId, resolvedName, createdUtc ?? stamp, stamp, captures);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Saves the current wizard state and captures atomically via <paramref name="repository"/>.
+    /// When saving fails, the in-memory project identity and timestamps stay unchanged.</summary>
+    public ProjectSaveOutcome Save(
+        ProjectRepository repository,
+        string targetProjectId,
+        string? targetProjectName = null,
+        DateTimeOffset? nowUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(repository);
+        ArgumentNullException.ThrowIfNull(targetProjectId);
+
+        gate.Wait();
+        try
+        {
+            DateTimeOffset stamp = nowUtc ?? DateTimeOffset.UtcNow;
+            string resolvedName = ResolveProjectName(targetProjectName, targetProjectId);
+
+            IReadOnlyList<CaptureDocument> captures;
+            try
+            {
+                captures = ProjectMapper.ToCaptureDocuments(captureSession.GetAll());
+            }
+            catch (ArgumentException exception)
+            {
+                return new ProjectSaveOutcome(
+                    new ProjectSaveResult(
+                        ProjectSaveStatus.InvalidContent,
+                        ProjectRepository.InvalidContentCode,
+                        $"O projeto não pode ser gravado: {exception.Message}"),
+                    Document: null);
+            }
+
+            ProjectDocument document = BuildDocumentCore(targetProjectId, resolvedName, createdUtc ?? stamp, stamp, captures);
+            ProjectSaveResult result = repository.Save(document);
+            if (!result.IsSaved)
+            {
+                return new ProjectSaveOutcome(result, Document: null);
+            }
+
+            projectId = document.ProjectId;
+            projectName = document.Name;
+            createdUtc = document.CreatedUtc;
+            updatedUtc = document.UpdatedUtc;
+            return new ProjectSaveOutcome(result, document);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Loads <paramref name="targetProjectId"/> from <paramref name="repository"/> and restores the wizard state
+    /// and measurement session captures (Req. 4.2). A refusal keeps the current session completely intact (Req. 4.8).</summary>
+    public ProjectLoadResult Load(ProjectRepository repository, string targetProjectId)
+    {
+        ArgumentNullException.ThrowIfNull(repository);
+
+        gate.Wait();
+        try
+        {
+            ProjectLoadResult result = repository.Load(targetProjectId);
+            if (!result.IsLoaded)
+            {
+                return result;
+            }
+
+            return LoadDocumentCore(result.Project);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Restores <paramref name="document"/> into this state and its capture session atomically.
+    /// If conversion fails, the existing session remains untouched.</summary>
+    public ProjectLoadResult LoadDocument(ProjectDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+
+        gate.Wait();
+        try
+        {
+            return LoadDocumentCore(document);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private ProjectLoadResult LoadDocumentCore(ProjectDocument document)
+    {
+        DeviceProfile restoredProfile;
+        IReadOnlyList<StoredMeasurementRecord> restoredCaptures;
+        try
+        {
+            restoredProfile = ProjectMapper.ToDeviceProfile(document.Profile);
+            restoredCaptures = ProjectMapper.ToSessionRecords(document.Captures, document.Car);
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            return new ProjectLoadResult(
+                ProjectLoadStatus.Corrupt,
+                Project: null,
+                ProjectSerializer.CorruptCode,
+                $"O arquivo do projeto está corrompido: {exception.Message}");
+        }
+
+        CarSetup restoredCar = document.Car with { Channels = Array.AsReadOnly(document.Car.Channels.ToArray()) };
+        IReadOnlyList<ConfigVersion> restoredVersions = Array.AsReadOnly(
+            document.ConfigVersions.Select(version => version with { Channels = Array.AsReadOnly(version.Channels.ToArray()) }).ToArray());
+        IReadOnlyList<RoundDocument> restoredRounds = Array.AsReadOnly(document.Rounds.ToArray());
+        IReadOnlyList<VariantDocument> restoredVariants = Array.AsReadOnly(
+            document.Variants.Select(variant => variant with { Channels = Array.AsReadOnly(variant.Channels.ToArray()) }).ToArray());
+
+        captureSession.ReplaceAll(restoredCaptures);
+
+        projectId = document.ProjectId;
+        projectName = document.Name;
+        createdUtc = document.CreatedUtc;
+        updatedUtc = document.UpdatedUtc;
+        car = restoredCar;
+        profile = restoredProfile;
+        fingerprint = document.Profile.Fingerprint;
+        target = document.Target;
+        configVersions = restoredVersions;
+        rounds = restoredRounds;
+        variants = restoredVariants;
+
+        return new ProjectLoadResult(ProjectLoadStatus.Loaded, document);
+    }
+
+    private ProjectDocument BuildDocumentCore(
+        string id,
+        string name,
+        DateTimeOffset created,
+        DateTimeOffset updated,
+        IReadOnlyList<CaptureDocument> captures) =>
+        new(
+            FormatVersion: ProjectDocument.CurrentFormatVersion,
+            ProjectId: id,
+            Name: name,
+            CreatedUtc: created,
+            UpdatedUtc: updated,
+            Car: car,
+            Profile: ProjectMapper.ToProfileState(profile, fingerprint),
+            Target: target,
+            ConfigVersions: configVersions,
+            Rounds: rounds,
+            Captures: captures,
+            Variants: variants);
+
+    private string ResolveProjectName(string? requestedName, string fallbackProjectId) =>
+        !string.IsNullOrWhiteSpace(requestedName) ? requestedName.Trim()
+        : !string.IsNullOrWhiteSpace(projectName) && projectName != DefaultProjectName ? projectName
+        : projectId is not null ? projectName
+        : fallbackProjectId;
+
+    private WizardSessionSnapshot SnapshotCore() =>
+        new(
+            ProjectId: projectId,
+            ProjectName: projectName,
+            CreatedUtc: createdUtc,
+            UpdatedUtc: updatedUtc,
+            Car: car,
+            Profile: profile,
+            Fingerprint: fingerprint,
+            Target: target,
+            ConfigVersions: configVersions,
+            CurrentConfigVersion: configVersions.Count > 0 ? configVersions[^1] : null,
+            Rounds: rounds,
+            Variants: variants,
+            Captures: captureSession.GetAll());
+}

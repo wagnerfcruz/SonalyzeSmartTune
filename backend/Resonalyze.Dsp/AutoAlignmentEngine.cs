@@ -3554,12 +3554,7 @@ public static class AutoAlignmentEngine
         double widestDelayMs = alignment.GetValueOrDefault(widest.Channel).DelayMs;
         if (widestDelayMs > maxDelayMs + 0.005)
         {
-            throw new InvalidOperationException(
-                "The proposed alignment does not fit the DSP delay range: " +
-                $"{widest.Channel.Name} needs {widestDelayMs:0.00} ms with the " +
-                $"earliest channel at 0, but the limit is {maxDelayMs:0.##} ms. " +
-                "The measured spread between the earliest and latest channels " +
-                "is wider than the DSP can realize.");
+            throw new DelayRangeExceededException(widest.Channel, widestDelayMs, maxDelayMs);
         }
     }
 

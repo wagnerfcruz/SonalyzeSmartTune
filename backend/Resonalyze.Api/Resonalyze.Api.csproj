@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Resonalyze.Dsp\Resonalyze.Dsp.csproj" />
+    <ProjectReference Include="..\Resonalyze.Tuning\Resonalyze.Tuning.csproj" />
   </ItemGroup>
 
 </Project>

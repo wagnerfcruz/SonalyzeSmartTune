@@ -7,7 +7,9 @@ using Resonalyze.Audio;
 using Resonalyze.Audio.Mac;
 using Resonalyze;
 using Resonalyze.Api;
+using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
+using Resonalyze.Tuning.Projects;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Linq;
@@ -27,10 +29,19 @@ builder.Services.AddCors(options =>
 
 builder.Services.AddControllers();
 
+// Projects live in Projects:Root, or in ~/Documents/SonalyzeSmartTune/Projetos when it is blank; the directory is created
+// on the first save.
+builder.Services.AddSingleton(new ProjectRepository(
+    ProjectRepository.ResolveRootDirectory(builder.Configuration["Projects:Root"])));
+builder.Services.AddSingleton<WizardSessionState>();
+
 try { PortAudioSharp.PortAudio.Initialize(); } catch { }
 var app = builder.Build();
 app.UseCors("AllowFrontend");
 app.MapControllers();
+app.MapProfileEndpoints();
+app.MapProjectEndpoints();
+app.MapAnalysisEndpoints();
 
 static ExcitationBandGate BuildExcitationGate(ExponentialSineSweep sweep, int effectiveSampleRate)
 {
@@ -374,13 +385,7 @@ app.MapPost("/api/measure/simulate-car", ([FromBody] SimulateCarRequest? req) =>
     return Results.Ok(new { success = true, isSyntheticDemo = true, measurements = suite });
 });
 
-app.MapGet("/api/measure/sessions", () =>
-{
-    var list = MeasurementSessionStore.GetAll()
-        .Select(r => MeasurementSessionStore.BuildDisplayDto(r))
-        .ToList();
-    return Results.Ok(list);
-});
+// /api/measure/sessions and /api/analysis/curves were registered with the other endpoint modules above (Req. 5.9, 5.13).
 
 app.Run("http://127.0.0.1:5050");
 

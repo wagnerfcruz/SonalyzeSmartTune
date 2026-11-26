@@ -24,12 +24,22 @@
 | Package | Version | License | Copyright Notice |
 |---------|---------|---------|------------------|
 | React, React-DOM | ^18.2.0 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates |
-| Apache ECharts | ^5.5.0 | Apache-2.0 | Copyright (c) 2017-2024 The Apache Software Foundation |
-| echarts-for-react | ^3.0.2 | MIT | Copyright (c) 2016 Hustcc |
+| Apache ECharts | ^6.1.0 | Apache-2.0 | Copyright (c) 2017-2025 The Apache Software Foundation |
+| echarts-for-react | ^3.0.6 | MIT | Copyright (c) 2016 Hustcc |
 | Lucide React | ^0.344.0 | ISC | Copyright (c) 2020 Lucide Contributors |
 | @tauri-apps/api, @tauri-apps/cli | ^1.5.x | Apache-2.0 / MIT | Copyright (c) 2019-2024 Tauri Programme within The Commons Conservancy |
 | Tauri Rust Crate (`tauri`) | 1.5 | Apache-2.0 / MIT | Copyright (c) 2019-2024 Tauri Programme within The Commons Conservancy |
 | Serde / Serde_JSON | 1.0 | Apache-2.0 / MIT | Copyright (c) Erick Tryzelaar and David Tolnay |
+
+### Frontend test-only packages (not bundled)
+
+Referenced only by `frontend`'s automated tests (`npm --prefix frontend test`). They are not compiled into or shipped
+with the application bundle.
+
+| Package | Version | License | Copyright Notice |
+|---------|---------|---------|------------------|
+| Vitest | 3.2.x | MIT | Copyright (c) 2021-Present Vitest Team |
+| fast-check | 3.23.x | MIT | Copyright (c) 2017 Nicolas Dubien |
 
 ## 4. Bundled Reference Data (Upstream `Resonalyze.Dsp`)
 
@@ -38,6 +48,15 @@
 ## 5. Upstream Windows-Only Packages (Not Bundled in macOS Build)
 
 The upstream Windows WinForms application (`DIMOSUS/Resonalyze`) additionally references `NAudio` (2.3.0, MIT), `OxyPlot` (2.2.0, MIT), `SkiaSharp` / `HarfBuzzSharp` (2.88.8 / 7.3.0.2, MIT), `PDFsharp-GDI` (6.2.4, MIT), `YamlDotNet` (16.2.1, MIT), `NetSparkleUpdater` (3.0.1, MIT), and `Tracy-CSharp` (0.13.1, MIT/BSD-3-Clause in `Tracy` profile only). Those packages are not compiled or distributed in the macOS `Resonalyze.Tauri` binary.
+
+## 6. Backend Test-Only Packages (Not Bundled)
+
+The packages below are referenced only by the automated test project `backend/Resonalyze.Tests` (property-based tests). They are not compiled into or distributed with the `Resonalyze.Tauri` application.
+
+| Package | Version | License | Copyright Notice |
+|---------|---------|---------|------------------|
+| FsCheck, FsCheck.Xunit | 2.16.6 | BSD-3-Clause | Copyright (c) 2008-2014, Kurt Schelfthout |
+| FSharp.Core (transitive dependency of FsCheck) | 4.2.3 | MIT | Copyright (c) Microsoft Corporation |
 
 ## MIT License
 
@@ -58,4 +77,36 @@ PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIG
 HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
 CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
 OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## BSD 3-Clause License (FsCheck)
+
+```text
+Copyright (c) 2008-2014, Kurt Schelfthout
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+* Neither the name of FsCheck nor the names of its contributors may be used to
+  endorse or promote products derived from this software without specific prior
+  written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
 ```
