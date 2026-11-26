@@ -39,3 +39,7 @@
 - Em loops C# por amostra, use zero LINQ e zero alocações. Prepare e reutilize buffers e estado fora do loop.
 - No frontend, mantenha a memoização de cálculos caros, séries e specs estáveis com `useMemo`. Use `AbortController` com o `signal` da requisição e aborte requisições obsoletas ao mudar dependências ou desmontar o componente.
 - Preserve os pontos nulos das curvas e use a suavização de exibição apenas no caminho de apresentação. Mantenha as decisões do motor sobre suas próprias curvas de análise.
+
+## Limite de concorrência da API (`max_parallel_requests`)
+- **NUNCA** dispare subagentes (`Agent`/`Task`) em paralelo — esta chave API permite apenas 1 requisição simultânea.
+- Continue agrupando múltiplas chamadas de `Read`/`Glob`/`Grep` no mesmo turno, mas sempre dentro do agente principal.
