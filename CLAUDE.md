@@ -1,0 +1,41 @@
+# SonalyzeSmartTune
+
+## Mapa do repositório
+
+| Projeto C# (.NET 8) | Responsabilidade |
+| --- | --- |
+| `backend/Resonalyze.Api/Resonalyze.Api.csproj` | API ASP.NET Core, captura PortAudio e sessão. A entrada é `backend/Resonalyze.Api/Program.cs`. |
+| `backend/Resonalyze.Dsp/Resonalyze.Dsp.csproj` | Motor portátil de análise acústica, simulação e alinhamento. |
+| `backend/Resonalyze.Tuning/Resonalyze.Tuning.csproj` | Serviços puros de ajuste, perfis, curvas de exibição e persistência. Depende de DSP. |
+| `backend/Resonalyze.Tests/Resonalyze.Tests.csproj` | Testes xUnit e FsCheck em `backend/Resonalyze.Tests/`. Casos acústicos em `backend/Resonalyze.Tests/AcousticGroundTruthTests.cs`, testes do assistente em `backend/Resonalyze.Tests/Tuning/` e geradores em `backend/Resonalyze.Tests/Generators/`. |
+
+- **Alinhamento e simulação** — `backend/Resonalyze.Api/Services/AutoAlignmentService.cs` orquestra o alinhamento. No DSP, os pontos de entrada são `backend/Resonalyze.Dsp/AutoAlignmentEngine.cs`, `backend/Resonalyze.Dsp/TimeAlignmentAnalysis.cs`, `backend/Resonalyze.Dsp/DspChannelChain.cs`, `backend/Resonalyze.Dsp/CrossoverFilter.cs`, `backend/Resonalyze.Dsp/CrossoverJunctionTuner.cs`, `backend/Resonalyze.Dsp/GainBalanceEngine.cs` e `backend/Resonalyze.Dsp/AllPassFilter.cs`.
+- **Perfil efetivo** — `backend/Resonalyze.Tuning/Profiles/DeviceProfile.cs` combina o preset com as sobreposições do carro e expõe a grade de `backend/Resonalyze.Tuning/Profiles/DeviceGrid.cs`. Presets e fatos de hardware ficam em `backend/Resonalyze.Dsp/DspProcessorProfile.cs` e `backend/Resonalyze.Dsp/DspDeviceFacts.cs`.
+- **Contratos C#** — `backend/Resonalyze.Dsp/IImpulseMeasurement.cs` e `backend/Resonalyze.Dsp/AnalysisModels.cs` definem os contratos de análise. A captura usa `backend/Resonalyze.Api/audio/Contracts/`. Os modelos de projeto ficam em `backend/Resonalyze.Tuning/Projects/`.
+- **DTOs HTTP e TypeScript** — `backend/Resonalyze.Api/Program.cs` define `MeasureRequest`. `backend/Resonalyze.Api/Services/MeasurementSessionStore.cs` define `MeasurementDisplayDto`, lido como `MeasurementDto` em `frontend/src/measurement/mapping.ts` e convertido para `MeasurementRecord` em `frontend/src/measurement/types.ts`. Os DTOs de análise, perfil e projeto ficam em `backend/Resonalyze.Api/Endpoints/AnalysisEndpoints.cs`, `backend/Resonalyze.Api/Endpoints/ProfileEndpoints.cs` e `backend/Resonalyze.Api/Endpoints/ProjectEndpoints.cs`. Os DTOs do estúdio ficam em `backend/Resonalyze.Api/Services/AutoAlignmentService.cs`.
+- **Curvas de exibição** — `backend/Resonalyze.Tuning/Curves/DisplayCurveBuilder.cs` e `backend/Resonalyze.Tuning/Curves/LogGrid.cs` produzem pares `[x, y | null]`, preservando as lacunas. No frontend, renderize todos os gráficos acústicos em `frontend/src/components/charts/AcousticChart.tsx`, o único import de `echarts-for-react`. Use `frontend/src/charts/option.ts` para opções, `frontend/src/charts/analysisSpec.ts` para a vista de análise e `frontend/src/charts/transforms.ts` para transformações puras.
+- **Frontend** — `frontend/package.json` reúne os comandos React/Vite e `frontend/package-lock.json` fixa as dependências. A entrada é `frontend/src/main.tsx`, o casco é `frontend/src/App.tsx` e as áreas ficam em `frontend/src/areas/`. O desktop Tauri fica em `frontend/src-tauri/`. O Vitest usa `frontend/vitest.config.ts` e encontra os testes `*.test.ts` em `frontend/src/`.
+
+## Validação e latência
+
+- Leia em paralelo, no mesmo turno, todos os arquivos independentes necessários. Agrupe edições relacionadas em um lote.
+- Na raiz do checkout, rode toda a validação em uma única chamada Bash, com este comando encadeado.
+
+```bash
+~/.dotnet/dotnet test backend/Resonalyze.Tests && npm --prefix frontend test -- --run && npm --prefix frontend run typecheck && npm --prefix frontend run build
+```
+
+- Nunca suba servidores bloqueantes com `run_mac.sh`, `vite` ou `dotnet run`. Use sempre o Vitest em execução única, sem watch.
+
+## Worktrees
+
+- Leia `.kiro/specs/car-audio-alignment-wizard/tasks.md` para seguir a ordem e as dependências do plano. Num `git worktree` paralelo, não edite esse arquivo. Atualize o checklist no checkout principal após integrar o trabalho.
+- Use `scripts/wt.sh start <nome> <branch>` para criar a branch a partir de `main` e preparar o worktree irmão. Após integrar a branch em `main`, use `scripts/wt.sh clean <nome>` para remover o worktree.
+- Use `scripts/run_claude_task.sh <caminho-do-worktree> <modelo> <arquivo-de-prompt>` para rodar uma tarefa em modo não interativo, registrar a saída em `logs/` do worktree e rodar a validação ao final.
+
+## Regras técnicas
+
+- Preserve a neutralidade de hardware. Toda restrição de delay, ganho, crossover e all-pass deve vir do `DeviceProfile` ativo, pela grade ou pelos fatos e capacidades do perfil. Faça a UI consumir esses dados da API. Mantenha constantes específicas do STEG no catálogo de hardware, fora do motor e da UI.
+- Em loops C# por amostra, use zero LINQ e zero alocações. Prepare e reutilize buffers e estado fora do loop.
+- No frontend, mantenha a memoização de cálculos caros, séries e specs estáveis com `useMemo`. Use `AbortController` com o `signal` da requisição e aborte requisições obsoletas ao mudar dependências ou desmontar o componente.
+- Preserve os pontos nulos das curvas e use a suavização de exibição apenas no caminho de apresentação. Mantenha as decisões do motor sobre suas próprias curvas de análise.

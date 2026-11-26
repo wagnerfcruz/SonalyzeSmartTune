@@ -16,3 +16,7 @@ src-tauri/bin/
 # Scratch / temporary debug scripts
 check_default.py
 test_audio.py
+
+# Claude Code local settings and task logs
+/.claude/settings.local.json
+/logs/
