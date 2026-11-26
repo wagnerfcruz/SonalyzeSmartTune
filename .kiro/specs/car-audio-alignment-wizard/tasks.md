@@ -156,33 +156,33 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Rodar `dotnet test backend/Resonalyze.Tests`, `npm --prefix frontend test`, `npm --prefix frontend run typecheck` e `npm --prefix frontend run build` até ficarem verdes
     - _Requirements: 7.1, 7.2, 7.5, 7.6, 7.7, 7.8, 7.9_
 
-- [ ] 6. Marco A — Distorção, IR filtrada e checkpoint do Marco A
-  - [ ] 6.1 Extrair a captura nativa para `NativeCaptureService` com backend injetável
+- [x] 6. Marco A — Distorção, IR filtrada e checkpoint do Marco A
+  - [x] 6.1 Extrair a captura nativa para `NativeCaptureService` com backend injetável
     - `backend/Resonalyze.Api/Services/NativeCaptureService.cs` sobre `IAudioBackend` (DI com `MacAudioBackend`); `/api/measure` resolve os dispositivos e delega; a requisição aceita Canal, ponto e Rodada
     - `FakeAudioBackend` em `backend/Resonalyze.Tests/Generators/` (loopback atrasado, microfone com IR, não linearidade polinomial, ruído e clipping opcionais)
     - _Requirements: 8.1, 26.1_
-  - [ ] 6.2 Implementar o `DistortionAnalyzer`
+  - [x] 6.2 Implementar o `DistortionAnalyzer`
     - `backend/Resonalyze.Tuning/Distortion/DistortionAnalyzer.cs`: deconvolução com o filtro inverso, `EssSweepMetadata` com a geometria real da varredura e `EssDistortion.ComputeDistortionCurvesResult` com piso de ruído; `DistortionRecord` gravado na Captura; `GET /api/analysis/distortion/{id}`
     - _Requirements: 8.1, 8.2_
-  - [ ] 6.3 Gerar Capturas sintéticas com harmônicas conhecidas
+  - [x] 6.3 Gerar Capturas sintéticas com harmônicas conhecidas
     - `backend/Resonalyze.Tuning/Synthetic/SyntheticCabin.cs` com modo de IR e modo de varredura pela não linearidade; a suíte de demonstração ganha distorção conhecida no sub e num midbass
     - _Requirements: 8.6_
-  - [ ] 6.4 Implementar a IR filtrada
+  - [x] 6.4 Implementar a IR filtrada
     - `FilteredImpulse.Compute` com `BandpassWindow` (fase zero), larguras de 1/1, 1/2 e 1/3 de oitava (padrão 1/3) e eixo referenciado ao loopback; `POST /api/analysis/filtered-ir`
     - _Requirements: 8.5_
-  - [ ] 6.5 Adicionar as vistas de distorção e de IR filtrada na Area_Analisar
+  - [x] 6.5 Adicionar as vistas de distorção e de IR filtrada na Area_Analisar
     - Fundamental, HD2, HD3, THD e piso de ruído em % ou dB, com os trechos abaixo do piso esmaecidos (`belowFloorSplit`); aviso em português para Capturas REW; IR filtrada com escolha de frequência e largura
     - _Requirements: 8.3, 8.4, 8.5_
-  - [ ] 6.6 Escrever os testes de exemplo da captura nativa, da distorção e da IR filtrada
+  - [x] 6.6 Escrever os testes de exemplo da captura nativa, da distorção e da IR filtrada
     - Captura de ponta a ponta pelo `FakeAudioBackend` com a distorção gravada; Captura REW sem distorção e com o aviso; `belowFloorSplit` com exemplos (Vitest)
     - _Requirements: 8.2, 8.3, 8.4, 26.1_
-  - [ ] 6.7 Escrever o teste de propriedade da recuperação da distorção
+  - [x] 6.7 Escrever o teste de propriedade da recuperação da distorção
     - **Property 12: Recuperação da distorção**
     - **Validates: Requirements 8.1, 8.6, 8.7**
-  - [ ] 6.8 Escrever o teste de propriedade da IR filtrada
+  - [x] 6.8 Escrever o teste de propriedade da IR filtrada
     - **Property 13: IR filtrada preserva a chegada**
     - **Validates: Requirements 8.5, 8.8**
-  - [ ] 6.9 Checkpoint do Marco A
+  - [x] 6.9 Checkpoint do Marco A
     - Rodar as suítes completas: `dotnet test backend/Resonalyze.Tests`, `npm --prefix frontend test`, `npm --prefix frontend run typecheck` e `npm --prefix frontend run build`; corrigir regressões; confirmar os critérios de aceitação dos Requisitos 1 a 8 e os 9 casos de `AcousticGroundTruthTests`
     - Ensure all tests pass, ask the user if questions arise.
     - _Requirements: 1.1, 2.1, 4.3, 5.1, 6.10, 7.5, 8.1, 26.2_
