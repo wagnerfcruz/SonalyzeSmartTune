@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Distortion;
 using HttpJsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
 
 namespace Resonalyze.Api.Endpoints;
@@ -52,6 +53,49 @@ public sealed record PointAveragesDto(
     List<double?[]> Rms,
     List<double?[]> Vectorial);
 
+/// <summary>One harmonic curve in both units the view offers (Req. 8.3): percent and dB, each on the analysis grid.</summary>
+/// <param name="Percent">The ratio as a percentage, with a null where the analysis could not read the point.</param>
+/// <param name="Db">The same ratio in dB, with the same nulls.</param>
+public sealed record DistortionCurveDto(List<double?[]> Percent, List<double?[]> Db);
+
+/// <summary>
+/// The distortion of one capture (Req. 8.1–8.3): the fundamental in dB, HD2…HD5, THD and the noise floor, plus the orders
+/// the analysis could not isolate and its warnings.
+/// </summary>
+/// <param name="FundamentalDb">The level of the fundamental, in dB.</param>
+/// <param name="Harmonics">The harmonic curves, keyed by order (2 = HD2).</param>
+/// <param name="UnreliableOrders">The orders the analysis could not isolate, drawn nowhere.</param>
+/// <param name="Warnings">The analysis warnings, in Portuguese.</param>
+public sealed record DistortionDto(
+    string MeasurementId,
+    double[] FrequenciesHz,
+    List<double?[]> FundamentalDb,
+    Dictionary<int, DistortionCurveDto> Harmonics,
+    DistortionCurveDto Thd,
+    DistortionCurveDto NoiseFloor,
+    List<int> UnreliableOrders,
+    List<string> Warnings);
+
+/// <summary>A <c>POST /api/analysis/filtered-ir</c> request (Req. 8.5).</summary>
+/// <param name="MeasurementId">A capture of the session.</param>
+/// <param name="CenterHz">Centre of the band.</param>
+/// <param name="WidthOctaves">1/1, 1/2 or 1/3 octave; 1/3 when null.</param>
+public sealed record FilteredIrRequest(
+    string? MeasurementId,
+    double CenterHz,
+    double? WidthOctaves = null);
+
+/// <summary>The filtered impulse of one capture, on the loopback-referenced time axis.</summary>
+/// <param name="PeakMs">Where the filtered impulse peaks, in ms.</param>
+/// <param name="Impulse">The curve, as (ms, amplitude %) pairs.</param>
+public sealed record FilteredIrDto(
+    string MeasurementId,
+    double CenterHz,
+    double WidthOctaves,
+    int SampleRate,
+    double PeakMs,
+    List<double?[]> Impulse);
+
 /// <summary>
 /// <c>GET /api/measure/sessions?smoothing=</c> and <c>POST /api/analysis/curves</c>: the REW-style curves of the session
 /// (Req. 5.1–5.9, 5.13). The handlers are static so tests call them without a server.
@@ -61,6 +105,19 @@ public static class AnalysisEndpoints
     public const string MeasurementNotFoundCode = "MEASUREMENT_NOT_FOUND";
 
     public const string InvalidSmoothingCode = "INVALID_SMOOTHING";
+
+    /// <summary>A REW import carries no distortion (Req. 8.4, 9.8).</summary>
+    public const string RewNoDistortionCode = "REW_NO_DISTORTION";
+
+    /// <summary>The capture has neither a stored analysis nor a source that could carry one.</summary>
+    public const string DistortionMissingCode = "DISTORTION_MISSING";
+
+    public const string InvalidCenterCode = "INVALID_CENTER_FREQUENCY";
+
+    public const string InvalidWidthCode = "INVALID_WIDTH";
+
+    /// <summary>What the interface says when a REW capture is asked for distortion (Req. 8.4).</summary>
+    public const string RewNoDistortionMessage = "A exportação de IR do REW não carrega distorção.";
 
     /// <summary>The smoothing codes the display accepts (Req. 5.9): 1, 3, 6, 12, 24, 48, the psychoacoustic code and 0.</summary>
     public static IReadOnlyList<int> AcceptedSmoothingCodes => DisplayCurveBuilder.AcceptedSmoothingCodes;
@@ -73,8 +130,187 @@ public static class AnalysisEndpoints
         ArgumentNullException.ThrowIfNull(endpoints);
         endpoints.MapGet("/api/measure/sessions", GetSessions);
         endpoints.MapPost("/api/analysis/curves", PostCurves);
+        endpoints.MapGet("/api/analysis/distortion/{id}", GetDistortion);
+        endpoints.MapPost("/api/analysis/filtered-ir", PostFilteredIr);
         return endpoints;
     }
+
+    /// <summary>
+    /// <c>GET /api/analysis/distortion/{id}</c>: the harmonic distortion recorded with a capture (Req. 8.1, 8.2). A REW
+    /// import carries none, and says so in Portuguese rather than returning an empty curve (Req. 8.4, 9.8).
+    /// </summary>
+    public static Results<JsonHttpResult<DistortionDto>, ProblemHttpResult> GetDistortion(string? id)
+    {
+        if (MeasurementSessionStore.TryGet(id) is not { } record)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status404NotFound,
+                "Medição não encontrada",
+                MeasurementNotFoundCode,
+                NotFoundMessage(id));
+        }
+
+        if (record.Distortion is not { } distortion)
+        {
+            // REW exports carry the impulse only; the exponential-sweep method needs the sweep that was played.
+            if (record.Source == Resonalyze.Tuning.Projects.CaptureSource.Rew)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "Distorção indisponível",
+                    RewNoDistortionCode,
+                    RewNoDistortionMessage);
+            }
+
+            return ApiProblems.Create(
+                StatusCodes.Status404NotFound,
+                "Sem distorção",
+                DistortionMissingCode,
+                "Esta captura não tem análise de distorção gravada; meça o canal de novo para obtê-la.");
+        }
+
+        return TypedResults.Json(ToDistortionDto(record.Id, distortion), JsonOptions, statusCode: StatusCodes.Status200OK);
+    }
+
+    /// <summary>
+    /// <c>POST /api/analysis/filtered-ir</c>: the impulse band-passed around a chosen frequency (Req. 8.5), on the
+    /// loopback-referenced time axis.
+    /// </summary>
+    public static Results<JsonHttpResult<FilteredIrDto>, ProblemHttpResult> PostFilteredIr(FilteredIrRequest? request)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.MeasurementId))
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest,
+                "Requisição inválida",
+                "MISSING_MEASUREMENT",
+                "Informe o identificador da medição (measurementId).");
+        }
+
+        if (!double.IsFinite(request.CenterHz) || request.CenterHz <= 0.0)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest,
+                "Frequência inválida",
+                InvalidCenterCode,
+                "A frequência central precisa ser um número positivo em Hz.");
+        }
+
+        double? width = request.WidthOctaves;
+        if (width is { } requested && !FilteredImpulseWidths.IsAccepted(requested))
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest,
+                "Largura inválida",
+                InvalidWidthCode,
+                "A largura da IR filtrada precisa ser 1/1, 1/2 ou 1/3 de oitava (padrão 1/3).");
+        }
+
+        if (MeasurementSessionStore.TryGet(request.MeasurementId) is not { } record)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status404NotFound,
+                "Medição não encontrada",
+                MeasurementNotFoundCode,
+                NotFoundMessage(request.MeasurementId));
+        }
+
+        // Above Nyquist the band would be empty; refuse instead of returning a flat zero curve.
+        if (request.CenterHz > record.SampleRate / 2.0)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest,
+                "Frequência fora da banda",
+                InvalidCenterCode,
+                $"A frequência central precisa ficar abaixo de {record.SampleRate / 2.0:0} Hz, o limite da captura.");
+        }
+
+        double resolvedWidth = width ?? FilteredImpulseWidths.Default;
+        IReadOnlyList<CurveValue> curve = FilteredImpulse.Compute(
+            record.ImpulseResponse,
+            record.SampleRate,
+            request.CenterHz,
+            resolvedWidth,
+            record.PeakIndex);
+
+        CurveValue peak = curve.Count > 0 ? curve[0] : new CurveValue(0.0, null);
+        foreach (CurveValue point in curve)
+        {
+            if (!peak.HasValue || (point.HasValue && Math.Abs(point.Y!.Value) > Math.Abs(peak.Y!.Value)))
+            {
+                peak = point;
+            }
+        }
+
+        var dto = new FilteredIrDto(
+            MeasurementId: record.Id,
+            CenterHz: request.CenterHz,
+            WidthOctaves: resolvedWidth,
+            SampleRate: record.SampleRate,
+            PeakMs: peak.HasValue ? peak.X : 0.0,
+            Impulse: CurveValue.ToPairs(curve));
+
+        return TypedResults.Json(dto, JsonOptions, statusCode: StatusCodes.Status200OK);
+    }
+
+    /// <summary>A <see cref="DistortionRecord"/> as the chart reads it: every curve on the record's own frequencies, in
+    /// % and dB, with the nulls the analysis kept.</summary>
+    public static DistortionDto ToDistortionDto(string measurementId, DistortionRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        static List<double?[]> OnGrid(double[] frequencies, double?[] curve)
+        {
+            int count = Math.Min(curve.Length, frequencies.Length);
+            var pairs = new List<double?[]>(count);
+            for (int i = 0; i < count; i++)
+            {
+                pairs.Add([frequencies[i], curve[i] is { } value && double.IsFinite(value) ? value : null]);
+            }
+
+            return pairs;
+        }
+
+        static DistortionCurveDto ToRatioCurve(double[] frequencies, double?[] ratio)
+        {
+            int count = Math.Min(ratio.Length, frequencies.Length);
+            var percent = new List<double?[]>(count);
+            var db = new List<double?[]>(count);
+            for (int i = 0; i < count; i++)
+            {
+                double frequency = frequencies[i];
+                if (ratio[i] is { } value && double.IsFinite(value))
+                {
+                    percent.Add([frequency, value * 100.0]);
+                    db.Add([frequency, value > 0.0 ? 20.0 * Math.Log10(value) : null]);
+                }
+                else
+                {
+                    percent.Add([frequency, null]);
+                    db.Add([frequency, null]);
+                }
+            }
+
+            return new DistortionCurveDto(percent, db);
+        }
+
+        Dictionary<int, DistortionCurveDto> harmonics = [];
+        foreach ((int order, double?[] ratio) in record.HarmonicRatio)
+        {
+            harmonics[order] = ToRatioCurve(record.FrequenciesHz, ratio);
+        }
+
+        return new DistortionDto(
+            measurementId,
+            record.FrequenciesHz,
+            OnGrid(record.FrequenciesHz, record.FundamentalDb),
+            harmonics,
+            ToRatioCurve(record.FrequenciesHz, record.ThdRatio),
+            ToRatioCurve(record.FrequenciesHz, record.NoiseFloorRatio),
+            [.. record.UnreliableOrders],
+            [.. record.Warnings]);
+    }
+
 
     /// <summary>Every measurement of the session, its curves built with <paramref name="smoothing"/> (1/6 octave by
     /// default).</summary>

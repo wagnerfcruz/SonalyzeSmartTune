@@ -6,6 +6,7 @@ using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tests.Generators;
 using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Distortion;
 using Xunit;
 namespace Resonalyze.Tests.Tuning;
 
@@ -112,6 +113,30 @@ public sealed class DisplayCurveExampleTests
             new DisplayOptions());
 
         Assert.InRange(curves.PhaseDetrendMs, PureDelayMs - DetrendToleranceMs, PureDelayMs + DetrendToleranceMs);
+    }
+
+    [Fact]
+    public void DemonstrationSuite_CarriesKnownDistortionOnTheSubAndTheMidbasses()
+    {
+        // The suite's sub and front mid-basses carry a known harmonic analysis (Req. 8.6), so the distortion view has
+        // something real to show without playing a sweep.
+        MeasurementSessionStore.GenerateAutomotiveSuite();
+
+        StoredMeasurementRecord sub = MeasurementSessionStore.TryGet("car-sub-mono")!;
+        DistortionRecord distortion = Assert.IsType<DistortionRecord>(sub.Distortion);
+        Assert.Equal(LogGrid.Count, distortion.FrequenciesHz.Length);
+        Assert.True(distortion.HarmonicRatio.ContainsKey(2));
+        Assert.True(distortion.HarmonicRatio.ContainsKey(3));
+
+        // Every point is null outside the driver's band and above the harmonic's own product, never zero.
+        Assert.Contains(distortion.HarmonicRatio[2], value => value is null);
+        Assert.Contains(distortion.HarmonicRatio[2], value => value is not null);
+
+        Assert.NotNull(MeasurementSessionStore.TryGet("car-midbass-fl")!.Distortion);
+        Assert.NotNull(MeasurementSessionStore.TryGet("car-midbass-fr")!.Distortion);
+
+        // A driver outside the two gets none, which the view reads as "not analyzed".
+        Assert.Null(MeasurementSessionStore.TryGet("car-tweeter-fl")!.Distortion);
     }
 
     [Fact]

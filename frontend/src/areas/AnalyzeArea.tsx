@@ -1,9 +1,22 @@
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
+import { Badge } from '../components/ui/Badge';
 import { AcousticChart } from '../components/charts/AcousticChart';
+import { DistortionView } from '../components/DistortionView';
+import { FilteredIrView } from '../components/FilteredIrView';
 import { buildAnalysisChartSpec } from '../charts/analysisSpec';
 import type { ChartView, IrSubView } from '../charts/analysisSpec';
+import { distortionUnavailableReason } from '../charts/distortionSpec';
+import type { DistortionDto, DistortionUnits } from '../charts/distortionSpec';
+import {
+  buildFilteredIrRequest,
+  FILTERED_IR_CENTER_RANGE,
+  FILTERED_IR_WIDTHS
+} from '../charts/filteredIrSpec';
+import type { FilteredIrDto } from '../charts/filteredIrSpec';
 import type { MeasurementRecord } from '../measurement/types';
+import type { CurvePoint } from '../charts/transforms';
 
 /** The display smoothing codes the backend accepts (Req. 5.9); the area is their only selector (Req. 7.6). */
 const SMOOTHING_CHOICES: Array<{ code: number; label: string }> = [
@@ -17,11 +30,20 @@ const SMOOTHING_CHOICES: Array<{ code: number; label: string }> = [
   { code: -6, label: 'Psicoacústica' }
 ];
 
-const VIEWS: Array<{ id: ChartView; label: string }> = [
+/**
+ * Every view of the area: the four curve families of Req. 6 and the two views the same area carries for Req. 8.3 and
+ * 8.5 — the harmonic distortion and the filtered IR. They are views, not separate screens, because they read the same
+ * capture the analysis views read.
+ */
+type AnalyzeView = ChartView | 'distortion' | 'filtered';
+
+const VIEWS: Array<{ id: AnalyzeView; label: string }> = [
   { id: 'spl', label: 'SPL + coerência' },
   { id: 'phase', label: 'Fase' },
   { id: 'gd', label: 'Group delay' },
-  { id: 'ir', label: 'Impulso' }
+  { id: 'ir', label: 'Impulso' },
+  { id: 'distortion', label: 'Distorção' },
+  { id: 'filtered', label: 'IR filtrada' }
 ];
 
 const IR_VIEWS: Array<{ id: IrSubView; label: string }> = [
@@ -45,6 +67,7 @@ export function AnalyzeArea({
   showExcessPhase,
   showCoherence,
   smoothingCode,
+  apiBase,
   onChartViewChange,
   onIrSubViewChange,
   onToggleWrapPhase,
@@ -61,6 +84,8 @@ export function AnalyzeArea({
   showExcessPhase: boolean;
   showCoherence: boolean;
   smoothingCode: number;
+  /** Base URL of the API; the area fetches its own distortion and filtered IR. */
+  apiBase: string;
   onChartViewChange: (view: ChartView) => void;
   onIrSubViewChange: (view: IrSubView) => void;
   onToggleWrapPhase: (enabled: boolean) => void;
@@ -69,18 +94,166 @@ export function AnalyzeArea({
   onToggleCoherence: (enabled: boolean) => void;
   onSmoothingChange: (code: number) => void;
 }) {
+  // The new views are local state: they belong to this area's reading, not to the session the whole app shares.
+  const [analyzeView, setAnalyzeView] = useState<AnalyzeView>(chartView);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [distortion, setDistortion] = useState<DistortionDto | null>(null);
+  const [distortionProblem, setDistortionProblem] = useState<{ code?: string } | null>(null);
+  const [distortionUnits, setDistortionUnits] = useState<DistortionUnits>('percent');
+  const [distortionLoading, setDistortionLoading] = useState(false);
+  const [filtered, setFiltered] = useState<FilteredIrDto | null>(null);
+  const [filteredProblem, setFilteredProblem] = useState<string | null>(null);
+  const [filteredLoading, setFilteredLoading] = useState(false);
+  const [centerHz, setCenterHz] = useState<number>(1_000);
+  const [widthOctaves, setWidthOctaves] = useState<number>(FILTERED_IR_WIDTHS[2].value);
+
+  // The captures that carry an id the backend knows: only those can be asked for a distortion or a filtered IR.
+  const captured = useMemo(
+    () =>
+      history
+        .map((trace) => ({ trace, measurementId: trace.measurementId }))
+        .filter((entry): entry is { trace: MeasurementRecord; measurementId: string } =>
+          typeof entry.measurementId === 'string' && entry.measurementId.length > 0
+        ),
+    [history]
+  );
+
+  const activeId = captured.some((entry) => entry.measurementId === selectedId)
+    ? selectedId
+    : (captured[0]?.measurementId ?? null);
+
+  // A smoothing or view change that keeps the old curves on screen while the new ones arrive.
   const hasTraces = history.some((h) => h.visible);
 
-  const spec = buildAnalysisChartSpec({
-    history,
-    chartView,
-    irSubView,
-    simulations: {},
-    wrapPhase,
-    showMinPhase,
-    showExcessPhase,
-    showCoherence
-  });
+  const spec = useMemo(
+    () =>
+      buildAnalysisChartSpec({
+        history,
+        chartView,
+        irSubView,
+        simulations: {},
+        wrapPhase,
+        showMinPhase,
+        showExcessPhase,
+        showCoherence
+      }),
+    [history, chartView, irSubView, wrapPhase, showMinPhase, showExcessPhase, showCoherence]
+  );
+
+  // The distortion is stored with the capture, so opening the view is one GET; a REW capture answers with a refusal,
+  // which is exactly the message the view shows (Req. 8.4).
+  useEffect(() => {
+    if (analyzeView !== 'distortion') {
+      return;
+    }
+    if (activeId === null) {
+      setDistortion(null);
+      setDistortionProblem(null);
+      setDistortionLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setDistortionLoading(true);
+    setDistortionProblem(null);
+
+    fetch(`${apiBase}/api/analysis/distortion/${encodeURIComponent(activeId)}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) {
+          let code: string | undefined;
+          try {
+            const body = (await response.json()) as { codigo?: string };
+            code = body.codigo;
+          } catch {
+            code = undefined;
+          }
+
+          throw { code };
+        }
+
+        return (await response.json()) as DistortionDto;
+      })
+      .then((payload) => {
+        setDistortion(normalizeDistortion(payload));
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        setDistortion(null);
+        setDistortionProblem(typeof error === 'object' && error !== null ? (error as { code?: string }) : {});
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setDistortionLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [analyzeView, activeId, apiBase]);
+
+  // The filtered IR is computed per request, so every frequency or width change aborts the previous one.
+  useEffect(() => {
+    if (analyzeView !== 'filtered') {
+      return;
+    }
+    if (activeId === null) {
+      setFiltered(null);
+      setFilteredProblem(null);
+      setFilteredLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setFilteredLoading(true);
+    setFilteredProblem(null);
+
+    fetch(`${apiBase}/api/analysis/filtered-ir`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildFilteredIrRequest(activeId, centerHz, widthOctaves)),
+      signal: controller.signal
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          let message = `HTTP ${response.status}`;
+          try {
+            const body = (await response.json()) as { mensagem?: string };
+            message = body.mensagem ?? message;
+          } catch {
+            // Keep the status code when the body is not the problem contract.
+          }
+
+          throw new Error(message);
+        }
+
+        return (await response.json()) as FilteredIrDto;
+      })
+      .then((payload) => setFiltered(normalizeFilteredIr(payload)))
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        setFiltered(null);
+        setFilteredProblem(error instanceof Error ? error.message : 'Falha ao filtrar a IR.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setFilteredLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [analyzeView, activeId, apiBase, centerHz, widthOctaves]);
+
+  const changeView = (view: AnalyzeView) => {
+    setAnalyzeView(view);
+    if (view === 'spl' || view === 'phase' || view === 'gd' || view === 'ir') {
+      onChartViewChange(view);
+    }
+  };
 
   return (
     <div className="area">
@@ -114,15 +287,15 @@ export function AnalyzeArea({
           {VIEWS.map((view) => (
             <Button
               key={view.id}
-              variant={chartView === view.id ? 'primary' : 'ghost'}
-              onClick={() => onChartViewChange(view.id)}
+              variant={analyzeView === view.id ? 'primary' : 'ghost'}
+              onClick={() => changeView(view.id)}
             >
               {view.label}
             </Button>
           ))}
         </div>
 
-        {chartView === 'ir' && (
+        {analyzeView === 'ir' && (
           <div className="segmented">
             {IR_VIEWS.map((view) => (
               <Button
@@ -136,8 +309,25 @@ export function AnalyzeArea({
           </div>
         )}
 
+        {(analyzeView === 'distortion' || analyzeView === 'filtered') && captured.length > 0 && (
+          <label className="field-inline" title="Captura que a vista lê.">
+            <span>Captura</span>
+            <select
+              className="dark-select"
+              value={activeId ?? ''}
+              onChange={(e) => setSelectedId(e.target.value)}
+            >
+              {captured.map(({ trace, measurementId }) => (
+                <option key={measurementId} value={measurementId}>
+                  {trace.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
         <div className="segmented">
-          {chartView === 'spl' && (
+          {analyzeView === 'spl' && (
             <label className="inline-toggle">
               <input
                 type="checkbox"
@@ -147,7 +337,7 @@ export function AnalyzeArea({
               Coerência γ²
             </label>
           )}
-          {chartView === 'phase' && (
+          {analyzeView === 'phase' && (
             <>
               <label className="inline-toggle">
                 <input type="checkbox" checked={wrapPhase} onChange={(e) => onToggleWrapPhase(e.target.checked)} />
@@ -167,7 +357,7 @@ export function AnalyzeArea({
               </label>
             </>
           )}
-          {chartView === 'gd' && (
+          {analyzeView === 'gd' && (
             <>
               <label className="inline-toggle">
                 <input type="checkbox" checked={showMinPhase} onChange={(e) => onToggleMinPhase(e.target.checked)} />
@@ -183,29 +373,99 @@ export function AnalyzeArea({
               </label>
             </>
           )}
+          {analyzeView === 'distortion' && (
+            <Badge tone="neutral" title="Percentual do fundamental, ou o nível relativo em dB.">
+              {distortionUnits === 'percent' ? 'Percentual' : 'dB'}
+            </Badge>
+          )}
         </div>
       </div>
 
-      <div className="area-chart">
-        {hasTraces ? (
-          <AcousticChart spec={spec} />
-        ) : (
-          <div className="chart-empty">
-            <span className="chart-empty-icon">🚗 ∿</span>
-            <strong>Nada medido ainda</strong>
-            <span>
-              Meça as vias na área <strong>Medir</strong> para ver as curvas aqui.
-            </span>
-          </div>
-        )}
-      </div>
+      {analyzeView === 'distortion' ? (
+        <DistortionView
+          distortion={distortion}
+          units={distortionUnits}
+          unavailableReason={distortionProblem === null ? null : distortionUnavailableReason(distortionProblem)}
+          isLoading={distortionLoading}
+          onUnitsChange={setDistortionUnits}
+        />
+      ) : analyzeView === 'filtered' ? (
+        <FilteredIrView
+          filtered={filtered}
+          centerHz={Math.min(Math.max(centerHz, FILTERED_IR_CENTER_RANGE[0]), FILTERED_IR_CENTER_RANGE[1])}
+          widthOctaves={widthOctaves}
+          isLoading={filteredLoading}
+          errorMessage={filteredProblem}
+          onCenterChange={setCenterHz}
+          onWidthChange={setWidthOctaves}
+        />
+      ) : (
+        <div className="area-chart">
+          {hasTraces ? (
+            <AcousticChart spec={spec} />
+          ) : (
+            <div className="chart-empty">
+              <span className="chart-empty-icon">🚗 ∿</span>
+              <strong>Nada medido ainda</strong>
+              <span>
+                Meça as vias na área <strong>Medir</strong> para ver as curvas aqui.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       <Card title="Opções de exibição" collapsible defaultCollapsed>
         <p className="field-hint">
           Aviso de legenda: a lista de séries da legenda do gráfico liga e desliga cada curva. O zoom fica na barra de
           ferramentas do próprio gráfico, com o botão de restaurar ao lado.
         </p>
+        <p className="field-hint">
+          Na vista de distorção, os trechos de cada harmônica abaixo do piso de ruído são desenhados esmaecidos: ali a
+          leitura é do ambiente, não do alto-falante.
+        </p>
       </Card>
     </div>
   );
+}
+
+/**
+ * The payload as the view holds it: every point keeps its null, so a band the analysis could not read stays a gap and
+ * never becomes a zero.
+ */
+function normalizeDistortion(payload: DistortionDto): DistortionDto {
+  const asCurve = (points: CurvePoint[] | undefined): CurvePoint[] =>
+    Array.isArray(points) ? points.map(([x, y]) => [x, y ?? null] as CurvePoint) : [];
+
+  const harmonics: Record<string, { percent: CurvePoint[]; db: CurvePoint[] }> = {};
+  for (const [order, curve] of Object.entries(payload.harmonics ?? {})) {
+    harmonics[order] = { percent: asCurve(curve.percent), db: asCurve(curve.db) };
+  }
+
+  return {
+    measurementId: payload.measurementId,
+    frequenciesHz: payload.frequenciesHz ?? [],
+    fundamentalDb: asCurve(payload.fundamentalDb),
+    harmonics,
+    thd: { percent: asCurve(payload.thd?.percent), db: asCurve(payload.thd?.db) },
+    noiseFloor: { percent: asCurve(payload.noiseFloor?.percent), db: asCurve(payload.noiseFloor?.db) },
+    unreliableOrders: payload.unreliableOrders ?? [],
+    warnings: payload.warnings ?? []
+  };
+}
+
+/** The filtered IR as the view holds it: the same pair shape, with a null where the filter had no value. */
+function normalizeFilteredIr(payload: FilteredIrDto): FilteredIrDto {
+  const impulse: CurvePoint[] = Array.isArray(payload.impulse)
+    ? payload.impulse.map(([x, y]) => [x, y ?? null] as CurvePoint)
+    : [];
+
+  return {
+    measurementId: payload.measurementId,
+    centerHz: payload.centerHz,
+    widthOctaves: payload.widthOctaves,
+    sampleRate: payload.sampleRate,
+    peakMs: payload.peakMs,
+    impulse
+  };
 }
