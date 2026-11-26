@@ -211,35 +211,35 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 9.2, 9.3, 9.4, 9.5, 9.6, 9.7**
 
-- [ ] 8. Marco B — Portões de qualidade e protocolo de captura
-  - [ ] 8.1 Implementar os portões em `backend/Resonalyze.Tuning/Quality/QualityGates.cs`
+- [x] 8. Marco B — Portões de qualidade e protocolo de captura
+  - [x] 8.1 Implementar os portões em `backend/Resonalyze.Tuning/Quality/QualityGates.cs`
     - Verificações de loopback, clipping, SNR na banda do driver, coerência (com "não avaliada"), deriva por correlação cruzada limitada à banda e filtros declarados; `Classify` com os limiares da tabela do design; veredito geral = pior verificação; motivos em português
     - _Requirements: 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 11.5_
-  - [ ] 8.2 Implementar a `SummabilityRule` e aplicá-la onde há somas
+  - [x] 8.2 Implementar a `SummabilityRule` e aplicá-la onde há somas
     - Ordem Rodada, Versao_de_Configuracao, taxa e fase; a recusa informa a condição que falhou
     - _Requirements: 10.10_
-  - [ ] 8.3 Implementar o protocolo, o desconto da cadeia, o detector de subsônico, a calibração e a polaridade
+  - [x] 8.3 Implementar o protocolo, o desconto da cadeia, o detector de subsônico, a calibração e a polaridade
     - `CaptureProtocol` (p1–p9 para frontais, 3 pontos para o sub, p5 para traseiros, pa1–pa3 opcionais com "Ambos", varredura do sub desde 10 Hz), `ChainDeembedder` (bins com |D| < −40 dB viram nulos), `ForgottenSubsonicDetector` (12–20 Hz, 18 dB/oct), aplicação do `CalibrationFile` e `PolarityCheck`; polaridade relativa decidida só pela soma
     - _Requirements: 3.3, 10.11, 10.12, 10.13, 10.14, 11.1, 11.2, 11.3, 11.4, 11.6, 11.7, 11.9_
-  - [ ] 8.4 Ligar os portões à captura e à importação
+  - [x] 8.4 Ligar os portões à captura e à importação
     - Veredito gravado em cada Captura nativa e REW; `POST /api/quality/evaluate` e `GET /api/quality/protocol` em `backend/Resonalyze.Api/Endpoints/QualityEndpoints.cs`; bloqueio da solução com a lista dos pontos faltantes; créditos da somabilidade (autosound-tcc, Apache-2.0) e do protocolo de captura (autosound-tuning-skill) em `THIRD-PARTY-NOTICES.md`
     - _Requirements: 10.1, 11.8, 26.7_
-  - [ ] 8.5 Escrever um teste de exemplo para cada tipo de reprovação e aviso
+  - [x] 8.5 Escrever um teste de exemplo para cada tipo de reprovação e aviso
     - Loopback fraco e ausente, clipping, SNR reprovado e com aviso, coerência reprovada e não avaliada, deriva reprovada e com aviso (repetições sintéticas deslocadas de 0,06 e 0,03 ms), filtros não declarados, subsônico esquecido (Butterworth de 24 dB/oct em 20 Hz sem declaração), polaridade L/R divergente, cada condição da somabilidade e protocolo incompleto
     - _Requirements: 10.2, 10.3, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 10.13, 11.5, 11.7, 11.8, 26.3_
-  - [ ] 8.6 Escrever o teste de propriedade da somabilidade
+  - [x] 8.6 Escrever o teste de propriedade da somabilidade
     - **Property 16: Regra de somabilidade**
     - **Validates: Requirements 10.10**
-  - [ ] 8.7 Escrever o teste de propriedade dos limiares dos portões
+  - [x] 8.7 Escrever o teste de propriedade dos limiares dos portões
     - **Property 17: Limiares dos portões**
     - **Validates: Requirements 10.2, 10.3, 10.4, 10.5, 10.6, 10.8, 10.9**
-  - [ ] 8.8 Escrever o teste de propriedade do protocolo
+  - [x] 8.8 Escrever o teste de propriedade do protocolo
     - **Property 18: Completude do protocolo**
     - **Validates: Requirements 3.3, 11.1, 11.2, 11.3, 11.8**
-  - [ ] 8.9 Escrever o teste de propriedade do desconto dos filtros declarados
+  - [x] 8.9 Escrever o teste de propriedade do desconto dos filtros declarados
     - **Property 19: Desconto dos filtros declarados**
     - **Validates: Requirements 11.6**
-  - [ ] 8.10 Escrever o teste de propriedade do detector de subsônico
+  - [x] 8.10 Escrever o teste de propriedade do detector de subsônico
     - **Property 20: Detector de subsônico não declarado**
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 11.7**
