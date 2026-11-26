@@ -157,7 +157,7 @@ export function buildAcousticOption(spec: AcousticChartSpec): AcousticOption {
     });
   }
 
-  if (spec.kind === 'impulse') {
+  if (spec.kind === 'impulse' || spec.refMs !== undefined) {
     const markers = impulseMarkers(spec.refMs ?? null);
     const first = series[0];
     if (first) {

@@ -118,7 +118,9 @@ export function AnalyzeArea({
     [history]
   );
 
-  const activeId = selectedId ?? captured[0]?.measurementId ?? null;
+  const activeId = captured.some((entry) => entry.measurementId === selectedId)
+    ? selectedId
+    : (captured[0]?.measurementId ?? null);
 
   // A smoothing or view change that keeps the old curves on screen while the new ones arrive.
   const hasTraces = history.some((h) => h.visible);
@@ -141,7 +143,13 @@ export function AnalyzeArea({
   // The distortion is stored with the capture, so opening the view is one GET; a REW capture answers with a refusal,
   // which is exactly the message the view shows (Req. 8.4).
   useEffect(() => {
-    if (analyzeView !== 'distortion' || activeId === null) {
+    if (analyzeView !== 'distortion') {
+      return;
+    }
+    if (activeId === null) {
+      setDistortion(null);
+      setDistortionProblem(null);
+      setDistortionLoading(false);
       return;
     }
 
@@ -187,7 +195,13 @@ export function AnalyzeArea({
 
   // The filtered IR is computed per request, so every frequency or width change aborts the previous one.
   useEffect(() => {
-    if (analyzeView !== 'filtered' || activeId === null) {
+    if (analyzeView !== 'filtered') {
+      return;
+    }
+    if (activeId === null) {
+      setFiltered(null);
+      setFilteredProblem(null);
+      setFilteredLoading(false);
       return;
     }
 

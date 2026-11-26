@@ -105,7 +105,10 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, Nat
         SuggestedZone: req.SuggestedZone,
         ChannelId: req.Canal,
         PointId: req.Ponto,
-        RoundId: req.Rodada);
+        RoundId: req.Rodada,
+        ProtectiveHpfKind: req.ProtectiveHpfKind,
+        ProtectiveHpfFreqHz: req.ProtectiveHpfFreqHz,
+        ProtectiveHpfSlope: req.ProtectiveHpfSlope);
 
     try
     {

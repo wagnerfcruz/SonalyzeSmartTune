@@ -41,7 +41,10 @@ public sealed record NativeCaptureRequest(
     string? SuggestedZone = null,
     string? ChannelId = null,
     string? PointId = null,
-    string? RoundId = null);
+    string? RoundId = null,
+    string ProtectiveHpfKind = "Off",
+    double ProtectiveHpfFreqHz = 80.0,
+    int ProtectiveHpfSlope = 24);
 
 /// <summary>What one native capture produced: the impulse, its coherence, the levels and the distortion when it could be
 /// analyzed (Req. 8.2).</summary>
@@ -160,7 +163,17 @@ public sealed class NativeCaptureService(IAudioBackend backend)
 
         double micPeakDbfs = PeakDbfs(lastMic, out double micPeakSample);
         double? loopbackPeakDbfs = hasLoopback ? PeakDbfs(lastLoop!, out _) : null;
-        bool clipping = captures.Any(c => (c.Anomalies & AudioCaptureAnomalies.SignalClipping) != 0) ||
+        bool hasSignalClippingAnomaly = false;
+        for (int i = 0; i < captures.Count; i++)
+        {
+            if ((captures[i].Anomalies & AudioCaptureAnomalies.SignalClipping) != 0)
+            {
+                hasSignalClippingAnomaly = true;
+                break;
+            }
+        }
+
+        bool clipping = hasSignalClippingAnomaly ||
                         micPeakDbfs >= -0.1 ||
                         loopbackPeakDbfs >= -0.1;
 
@@ -186,22 +199,51 @@ public sealed class NativeCaptureService(IAudioBackend backend)
         double[] impulse;
         double[]? coherence;
         int peakIndex;
+        DistortionRecord? distortion;
 
         if (hasLoopback)
         {
-            TransferFunctionFrame[] frames = captures
-                .Select(capture =>
-                {
-                    float[] micSamples = capture.Channels[Math.Clamp(capture.MicrophoneChannel, 0, capture.Channels.Length - 1)];
-                    float[] loopSamples = capture.Channels[Math.Clamp(capture.LoopbackChannel!.Value, 0, capture.Channels.Length - 1)];
-                    return new TransferFunctionFrame(ToDoubles(loopSamples), ToDoubles(micSamples));
-                })
-                .ToArray();
+            var frames = new TransferFunctionFrame[captures.Count];
+            for (int i = 0; i < captures.Count; i++)
+            {
+                AudioCaptureResult capture = captures[i];
+                float[] micSamples = capture.Channels[Math.Clamp(capture.MicrophoneChannel, 0, capture.Channels.Length - 1)];
+                float[] loopSamples = capture.Channels[Math.Clamp(capture.LoopbackChannel!.Value, 0, capture.Channels.Length - 1)];
+                frames[i] = new TransferFunctionFrame(ToDoubles(loopSamples), ToDoubles(micSamples));
+            }
 
             TransferEstimateResult transfer = TransferFunction.ComputeAveragedRelativeIr(frames, BuildExcitationGate(sweep, sampleRate));
             impulse = transfer.ImpulseResponse;
             coherence = transfer.Coherence;
             peakIndex = transfer.PeakIndex;
+
+            if (!string.IsNullOrEmpty(request.ProtectiveHpfKind) &&
+                !string.Equals(request.ProtectiveHpfKind, "Off", StringComparison.OrdinalIgnoreCase))
+            {
+                var hpfEdge = new CrossoverEdge(
+                    request.ProtectiveHpfKind.Contains("Butterworth", StringComparison.OrdinalIgnoreCase)
+                        ? CrossoverFilterFamily.Butterworth
+                        : CrossoverFilterFamily.LinkwitzRiley,
+                    request.ProtectiveHpfFreqHz,
+                    request.ProtectiveHpfSlope);
+
+                var irComplex = new Complex[impulse.Length];
+                for (int i = 0; i < impulse.Length; i++)
+                {
+                    irComplex[i] = new Complex(impulse[i], 0.0);
+                }
+
+                ProtectiveHighPassCompensationResult compResult =
+                    ProtectiveHighPassCompensation.RemoveFromImpulseResponse(irComplex, hpfEdge, sampleRate, 20);
+                for (int i = 0; i < impulse.Length; i++)
+                {
+                    impulse[i] = compResult.ImpulseResponse[i].Real;
+                }
+
+                peakIndex = VirtualCrossoverAnalysis.FindPeakIndex(compResult.ImpulseResponse);
+            }
+
+            distortion = TryAnalyzeDistortion(lastMic, sweep, sampleRate, preDeconvolved: null, warnings);
         }
         else
         {
@@ -212,11 +254,10 @@ public sealed class NativeCaptureService(IAudioBackend backend)
             impulse = result.ImpulseResponse;
             coherence = null;
             peakIndex = result.PeakIndex;
-        }
 
-        // The distortion needs the sweep's own deconvolution, so it is only read when the capture played one and kept
-        // its reference. A loopback-free capture still deconvolves with the inverse filter, so it can be analyzed too.
-        DistortionRecord? distortion = TryAnalyzeDistortion(lastMic, sweep, sampleRate, peakIndex, warnings);
+            // Reuse the inverse-filter deconvolution we just ran instead of running a second full FFT/IFFT pair.
+            distortion = TryAnalyzeDistortion(lastMic, sweep, sampleRate, (impulse, peakIndex), warnings);
+        }
 
         return new NativeCaptureResult(
             ImpulseResponse: impulse,
@@ -240,7 +281,7 @@ public sealed class NativeCaptureService(IAudioBackend backend)
         float[] microphone,
         ExponentialSineSweep sweep,
         int sampleRate,
-        int peakIndex,
+        (double[] Impulse, int PeakIndex)? preDeconvolved,
         List<string> warnings)
     {
         try
@@ -256,7 +297,14 @@ public sealed class NativeCaptureService(IAudioBackend backend)
                     spec.FullAmplitudeHighFrequencyHz),
                 sampleRate);
 
-            // The same deconvolution the capture used, so the peak the analyzer is handed agrees with it.
+            if (preDeconvolved is { } existing)
+            {
+                return DistortionAnalyzer.AnalyzeDeconvolved(
+                    existing.Impulse,
+                    existing.PeakIndex,
+                    geometry);
+            }
+
             SweepDeconvolutionResult deconvolved = SweepAnalysis.DeconvolveWithInverseFilter(
                 microphone,
                 sweep.InverseFilter,

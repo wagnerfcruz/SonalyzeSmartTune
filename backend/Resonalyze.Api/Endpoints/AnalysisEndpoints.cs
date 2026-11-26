@@ -258,51 +258,55 @@ public static class AnalysisEndpoints
     public static DistortionDto ToDistortionDto(string measurementId, DistortionRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
-        List<double?[]> OnGrid(double?[] curve)
+
+        static List<double?[]> OnGrid(double[] frequencies, double?[] curve)
         {
-            int count = Math.Min(curve.Length, record.FrequenciesHz.Length);
+            int count = Math.Min(curve.Length, frequencies.Length);
             var pairs = new List<double?[]>(count);
             for (int i = 0; i < count; i++)
             {
-                pairs.Add([record.FrequenciesHz[i], curve[i] is { } value && double.IsFinite(value) ? value : null]);
+                pairs.Add([frequencies[i], curve[i] is { } value && double.IsFinite(value) ? value : null]);
             }
 
             return pairs;
         }
 
-        List<double?[]> ToPercent(double?[] ratio) =>
-        [
-            .. OnGrid(ratio)
-                .Select(pair => new double?[]
+        static DistortionCurveDto ToRatioCurve(double[] frequencies, double?[] ratio)
+        {
+            int count = Math.Min(ratio.Length, frequencies.Length);
+            var percent = new List<double?[]>(count);
+            var db = new List<double?[]>(count);
+            for (int i = 0; i < count; i++)
+            {
+                double frequency = frequencies[i];
+                if (ratio[i] is { } value && double.IsFinite(value))
                 {
-                    pair[0],
-                    pair[1] is { } value ? value * 100.0 : null
-                })
-        ];
+                    percent.Add([frequency, value * 100.0]);
+                    db.Add([frequency, value > 0.0 ? 20.0 * Math.Log10(value) : null]);
+                }
+                else
+                {
+                    percent.Add([frequency, null]);
+                    db.Add([frequency, null]);
+                }
+            }
 
-        List<double?[]> ToDb(double?[] ratio) =>
-        [
-            .. OnGrid(ratio)
-                .Select(pair => new double?[]
-                {
-                    pair[0],
-                    pair[1] is { } value && value > 0.0 ? 20.0 * Math.Log10(value) : null
-                })
-        ];
+            return new DistortionCurveDto(percent, db);
+        }
 
         Dictionary<int, DistortionCurveDto> harmonics = [];
         foreach ((int order, double?[] ratio) in record.HarmonicRatio)
         {
-            harmonics[order] = new DistortionCurveDto(ToPercent(ratio), ToDb(ratio));
+            harmonics[order] = ToRatioCurve(record.FrequenciesHz, ratio);
         }
 
         return new DistortionDto(
             measurementId,
             record.FrequenciesHz,
-            OnGrid(record.FundamentalDb),
+            OnGrid(record.FrequenciesHz, record.FundamentalDb),
             harmonics,
-            new DistortionCurveDto(ToPercent(record.ThdRatio), ToDb(record.ThdRatio)),
-            new DistortionCurveDto(ToPercent(record.NoiseFloorRatio), ToDb(record.NoiseFloorRatio)),
+            ToRatioCurve(record.FrequenciesHz, record.ThdRatio),
+            ToRatioCurve(record.FrequenciesHz, record.NoiseFloorRatio),
             [.. record.UnreliableOrders],
             [.. record.Warnings]);
     }

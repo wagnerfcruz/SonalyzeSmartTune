@@ -4,6 +4,7 @@ import { buildDistortionChartSpec, distortionUnavailableReason } from './distort
 import type { DistortionDto } from './distortionSpec';
 import { buildFilteredIrChartSpec, formatFrequency, formatWidth } from './filteredIrSpec';
 import type { FilteredIrDto } from './filteredIrSpec';
+import { buildAcousticOption } from './option';
 import type { CurvePoint } from './transforms';
 
 /**
@@ -113,6 +114,13 @@ describe('filtered IR view', () => {
     const spec = buildFilteredIrChartSpec({ filtered: fixture() });
     expect(spec.refMs).toBe(2.4);
     expect(spec.xRangeMs).toEqual([-20, 180]);
+
+    const option = buildAcousticOption(spec);
+    const markLine = (option.series[0] as Record<string, unknown>).markLine as Record<string, unknown>;
+    const markers = markLine.data as Array<Record<string, unknown>>;
+    expect(markers.map((marker) => marker.name)).toEqual(['T', 'Ref']);
+    expect(markers[0].xAxis).toBe(0);
+    expect(markers[1].xAxis).toBe(2.4);
   });
 
   it('adds a comparison series so two captures can be read together', () => {
