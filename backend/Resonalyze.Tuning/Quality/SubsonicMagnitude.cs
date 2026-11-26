@@ -56,21 +56,23 @@ public static class SubsonicMagnitude
         Fourier.Forward(spectrum, FourierOptions.Matlab);
 
         int half = length / 2;
-        var frequencies = new double[half + 1];
-        for (int bin = 0; bin <= half; bin++)
+        double nyquist = (double)half * sampleRateHz / length;
+        double top = Math.Min(Math.Min(highestHz, sampleRateHz / 2.0 * 0.95), nyquist);
+        if (!(top > LowestHz) || half < 1)
+        {
+            return Array.Empty<CurveValue>();
+        }
+
+        // Only bins up to `top` are interpolated for the 5–40 Hz read, saving work on long FFTs.
+        int topBin = Math.Min(half, (int)Math.Ceiling(top * length / sampleRateHz) + 1);
+        var frequencies = new double[topBin + 1];
+        for (int bin = 0; bin <= topBin; bin++)
         {
             frequencies[bin] = (double)bin * sampleRateHz / length;
         }
 
         DeembedResult plant = ChainDeembedder.Deembed(
-            new ArraySegment<Complex>(spectrum, 0, half + 1), frequencies, declared, processorSampleRateHz);
-
-        double top = Math.Min(Math.Min(highestHz, sampleRateHz / 2.0 * 0.95),
-            frequencies[half]);
-        if (!(top > LowestHz))
-        {
-            return Array.Empty<CurveValue>();
-        }
+            new ArraySegment<Complex>(spectrum, 0, topBin + 1), frequencies, declared, processorSampleRateHz);
 
         // The 1/6-octave window at 12–20 Hz is narrower than an FFT bin of a one-second record, so the plant is read by
         // interpolating it in log frequency and averaging samples across the window: a window that took whole bins would
@@ -79,10 +81,19 @@ public static class SubsonicMagnitude
         int samplesPerWindow = Math.Max(3, (int)Math.Round(AverageOctaves * samplesPerOctave) | 1);
         int halfWindow = samplesPerWindow / 2;
 
-        // The capture carries the arrival's linear phase. A vector average over a frequency window would cancel it out —
-        // the window is seconds wide in phase — so the plant is time-referenced at its own peak first, exactly as a level
-        // read of the method does. What remains is the response's shape.
-        double arrivalSeconds = ArrivalSeconds(impulse, sampleRateHz);
+        // Remove the arrival's linear phase per bin before complex interpolation across bins; otherwise large delays
+        // (up to ±180° per bin) cause destructive interference between neighbouring bins. Also subtract the declared DSP
+        // delay that ChainDeembedder already removed so the deembedded plant stays centred near t = 0.
+        double declaredDelaySeconds = double.IsFinite(declared.DelayMs) ? declared.DelayMs / 1000.0 : 0.0;
+        double residualArrivalSeconds = ArrivalSeconds(impulse, sampleRateHz) - declaredDelaySeconds;
+        var aligned = new Complex?[topBin + 1];
+        for (int bin = 1; bin <= topBin; bin++)
+        {
+            if (plant.Plant[bin] is { } value)
+            {
+                aligned[bin] = value * Complex.FromPolarCoordinates(1.0, 2.0 * Math.PI * frequencies[bin] * residualArrivalSeconds);
+            }
+        }
 
         var points = new List<CurveValue>(64);
         for (double hz = LowestHz; hz <= top; hz *= GridRatio)
@@ -97,12 +108,12 @@ public static class SubsonicMagnitude
                     continue;
                 }
 
-                if (Interpolate(plant.Plant, frequencies, sampleHz) is not { } value)
+                if (Interpolate(aligned, frequencies, sampleHz, length, sampleRateHz) is not { } value)
                 {
                     continue;
                 }
 
-                sum += value * Complex.FromPolarCoordinates(1.0, 2.0 * Math.PI * sampleHz * arrivalSeconds);
+                sum += value;
                 count++;
             }
 
@@ -132,34 +143,44 @@ public static class SubsonicMagnitude
         return DspMath.ToSignedLag(peak, impulse.Count) / (double)sampleRateHz;
     }
 
-    /// <summary>The plant at <paramref name="hz"/>, interpolated linearly in log frequency between its two neighbouring
-    /// bins; null when either neighbour is null, so the chain's floors never leak into the average.</summary>
-    private static Complex? Interpolate(IReadOnlyList<Complex?> plant, IReadOnlyList<double> frequencies, double hz)
+    /// <summary>The time-aligned plant at <paramref name="hz"/>, interpolated linearly in log frequency between its two
+    /// neighbouring AC bins; null when either neighbour is null, so the chain's floors never leak into the average.</summary>
+    private static Complex? Interpolate(
+        Complex?[] plant, double[] frequencies, double hz, int length, int sampleRateHz)
     {
-        int above = -1;
-        for (int bin = 1; bin < frequencies.Count; bin++)
-        {
-            if (frequencies[bin] >= hz)
-            {
-                above = bin;
-                break;
-            }
-        }
-
-        if (above <= 0)
+        int maxBin = frequencies.Length - 1;
+        if (maxBin < 1 || hz < frequencies[1] || hz > frequencies[maxBin])
         {
             return null;
         }
 
-        Complex? lower = plant[above - 1];
-        Complex? upper = plant[above];
+        int lowerBin = Math.Clamp((int)Math.Floor(hz * length / sampleRateHz), 1, Math.Max(1, maxBin - 1));
+        while (lowerBin + 1 < maxBin && frequencies[lowerBin + 1] < hz)
+        {
+            lowerBin++;
+        }
+        while (lowerBin > 1 && frequencies[lowerBin] > hz)
+        {
+            lowerBin--;
+        }
+
+        if (lowerBin >= maxBin)
+        {
+            return plant[maxBin];
+        }
+
+        int upperBin = lowerBin + 1;
+        Complex? lower = plant[lowerBin];
+        Complex? upper = plant[upperBin];
         if (lower is not { } a || upper is not { } b)
         {
             return null;
         }
 
-        double span = Math.Log(frequencies[above]) - Math.Log(frequencies[above - 1]);
-        double fraction = span > 0.0 ? (Math.Log(hz) - Math.Log(frequencies[above - 1])) / span : 0.0;
+        double lowHz = frequencies[lowerBin];
+        double highHz = frequencies[upperBin];
+        double span = Math.Log(highHz) - Math.Log(lowHz);
+        double fraction = span > 0.0 ? (Math.Log(hz) - Math.Log(lowHz)) / span : 0.0;
         fraction = Math.Clamp(fraction, 0.0, 1.0);
         return a * (1.0 - fraction) + b * fraction;
     }

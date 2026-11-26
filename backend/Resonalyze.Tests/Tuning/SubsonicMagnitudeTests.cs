@@ -51,9 +51,24 @@ public sealed class SubsonicMagnitudeTests
         Assert.Equal(CheckStatus.Passed, check.Status);
     }
 
+    [Fact]
+    public void HalfRecordWrappedImpulseWithDeclaredDelayPreservesSubsonicDetection()
+    {
+        var subsonic = new FilterSetting(CrossoverFilterFamily.Butterworth, 24, 20.0);
+        double[] capture = Capture(subsonic, shiftRatio: 0.5);
+        var declared = new DeclaredChain(DelayMs: 12.0);
+
+        IReadOnlyList<CurveValue> magnitude = SubsonicMagnitude.FromCapture(capture, SampleRate, declared, 192_000);
+        QualityCheck check = ForgottenSubsonicDetector.Check(magnitude, declared, lowestMeasuredHz: 10.0);
+
+        Assert.NotEmpty(magnitude);
+        Assert.All(magnitude, point => Assert.True(double.IsFinite(point.Y ?? 0.0)));
+        Assert.Equal(CheckStatus.Warning, check.Status);
+    }
+
     /// <summary>A subwoofer's impulse from 5 Hz to 2 kHz: a cabin shelf plus the optional subsonic filter, with a
     /// cosine taper at the top of the band so the record's edges never ring into the 12–20 Hz read.</summary>
-    private static double[] Capture(FilterSetting? subsonic)
+    internal static double[] Capture(FilterSetting? subsonic, double shiftRatio = 1.0 / 3.0)
     {
         const int length = 262_144;
         const double lowHz = 5.0;
@@ -84,8 +99,7 @@ public sealed class SubsonicMagnitudeTests
         MathNet.Numerics.IntegralTransforms.Fourier.Inverse(
             spectrum, MathNet.Numerics.IntegralTransforms.FourierOptions.Matlab);
 
-        // Rotate the zero-phase response a third of the record, so the impulse wraps like a real capture's.
-        int shift = length / 3;
+        int shift = (int)Math.Round(length * shiftRatio);
         var impulse = new double[length];
         for (int i = 0; i < length; i++)
         {

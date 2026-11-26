@@ -180,7 +180,7 @@ public static class ChainDeembedder
         {
             Complex divisor = chainResponse[i];
             double magnitude = divisor.Magnitude;
-            plant[i] = magnitude > floorAmplitude && double.IsFinite(magnitude)
+            plant[i] = magnitude >= floorAmplitude && double.IsFinite(magnitude)
                 ? spectrum[i] / divisor
                 : null;
         }

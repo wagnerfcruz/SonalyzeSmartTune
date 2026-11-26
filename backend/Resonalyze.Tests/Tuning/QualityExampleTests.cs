@@ -257,6 +257,16 @@ public sealed class QualityExampleTests
         Assert.Null(result.Plant[0]);
         Assert.NotNull(result.Plant[3]);
         Assert.False(result.IsComplete);
+
+        // Exactly −40 dB stays intact (Req. 11.6: only |D| < −40 dB becomes null).
+        DeembedResult atFloor = ChainDeembedder.Deembed(
+            [Complex.One], [1_000.0], new DeclaredChain(GainDb: -40.0), 192_000);
+        Assert.NotNull(atFloor.Plant[0]);
+        Assert.True(atFloor.IsComplete);
+
+        DeembedResult belowFloor = ChainDeembedder.Deembed(
+            [Complex.One], [1_000.0], new DeclaredChain(GainDb: -40.1), 192_000);
+        Assert.Null(belowFloor.Plant[0]);
     }
 
     [Fact]

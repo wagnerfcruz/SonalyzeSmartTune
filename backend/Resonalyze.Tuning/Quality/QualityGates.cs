@@ -122,26 +122,30 @@ public static class QualityGates
     {
         ArgumentNullException.ThrowIfNull(checks);
 
-        // NotEvaluated sorts above Warning in the enum, so it is skipped by name rather than by order.
-        bool evaluated = false;
-        CheckStatus overall = CheckStatus.Passed;
+        // Ranked explicitly rather than relying on the numeric order of CheckStatus.
+        CheckStatus overall = CheckStatus.NotEvaluated;
+        int worstSeverity = 0;
         for (int i = 0; i < checks.Count; i++)
         {
             CheckStatus status = checks[i].Status;
-            if (status == CheckStatus.NotEvaluated)
+            int severity = SeverityOf(status);
+            if (severity > worstSeverity)
             {
-                continue;
-            }
-
-            evaluated = true;
-            if (status > overall)
-            {
+                worstSeverity = severity;
                 overall = status;
             }
         }
 
-        return evaluated ? overall : CheckStatus.NotEvaluated;
+        return overall;
     }
+
+    private static int SeverityOf(CheckStatus status) => status switch
+    {
+        CheckStatus.Failed => 3,
+        CheckStatus.Warning => 2,
+        CheckStatus.Passed => 1,
+        _ => 0
+    };
 
     /// <summary>
     /// Evaluates one capture (Req. 10.1): reads what the evidence and its context carry and returns one check per

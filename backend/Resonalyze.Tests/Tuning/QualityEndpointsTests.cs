@@ -40,6 +40,28 @@ public sealed class QualityEndpointsTests
     }
 
     [Fact]
+    public void AppendSubsonicUpdatesNotEvaluatedOverallVerdictWhenSubsonicWarns()
+    {
+        var session = new InMemoryCaptureSession();
+        var state = new WizardSessionState(session);
+        state.SetCarSetup(new CarSetup(ListeningPosition.Driver, SteeringSide.Lhd, Array.AsReadOnly(new[]
+        {
+            new ChannelSetup("sub", "Sub", 1, ChannelRole.Subwoofer, ChannelSide.Mono, null)
+        })));
+        var subsonic = new Resonalyze.Tuning.Profiles.FilterSetting(
+            Resonalyze.Dsp.CrossoverFilterFamily.Butterworth, 24, 20.0);
+        double[] capture = SubsonicMagnitudeTests.Capture(subsonic);
+        var baseVerdict = new QualityVerdict(CheckStatus.NotEvaluated, Array.Empty<QualityCheck>());
+
+        QualityVerdict updated = QualityGateRunner.AppendSubsonic(
+            state.GetSnapshot(), baseVerdict, capture, SampleRate, "sub", roundId: null, lowFrequencyHz: 10.0);
+
+        Assert.Equal(CheckStatus.Warning, updated.Overall);
+        Assert.Contains(updated.Checks, check =>
+            check.Code == ForgottenSubsonicDetector.Code && check.Status == CheckStatus.Warning);
+    }
+
+    [Fact]
     public void EvaluateReadsTheDriversBandFromTheRole()
     {
         WizardSessionState state = PrepareProject(out StoredMeasurementRecord capture);

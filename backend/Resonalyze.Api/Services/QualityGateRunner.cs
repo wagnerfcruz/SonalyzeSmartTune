@@ -118,13 +118,7 @@ public static class QualityGateRunner
         checks.AddRange(verdict.Checks);
         checks.Add(pair);
 
-        CheckStatus overall = verdict.Overall;
-        if (pair.Status != CheckStatus.NotEvaluated && pair.Status > overall)
-        {
-            overall = pair.Status;
-        }
-
-        return new QualityVerdict(overall, checks);
+        return new QualityVerdict(QualityGates.Overall(checks), checks);
     }
 
     /// <summary>
@@ -152,26 +146,20 @@ public static class QualityGateRunner
         }
 
         ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
+        DeclaredChain declared = project.DeclaredChainFor(roundId, channelId);
         IReadOnlyList<CurveValue> magnitude = SubsonicMagnitude.FromCapture(
             impulse,
             sampleRateHz,
-            project.DeclaredChainFor(roundId, channelId),
+            declared,
             snapshot.Profile.Grid.ProcessorSampleRateHz);
 
-        QualityCheck check = ForgottenSubsonicDetector.Check(
-            magnitude, project.DeclaredChainFor(roundId, channelId), lowFrequencyHz);
+        QualityCheck check = ForgottenSubsonicDetector.Check(magnitude, declared, lowFrequencyHz);
 
         var checks = new List<QualityCheck>(verdict.Checks.Count + 1);
         checks.AddRange(verdict.Checks);
         checks.Add(check);
 
-        CheckStatus overall = verdict.Overall;
-        if (check.Status != CheckStatus.NotEvaluated && check.Status > overall)
-        {
-            overall = check.Status;
-        }
-
-        return new QualityVerdict(overall, checks);
+        return new QualityVerdict(QualityGates.Overall(checks), checks);
     }
 
     private static DriverBand ResolveBand(WizardSessionSnapshot snapshot, string? channelId, string? role)
