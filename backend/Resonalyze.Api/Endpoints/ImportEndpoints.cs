@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning.Import;
 using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
 
 namespace Resonalyze.Api.Endpoints;
 
@@ -103,6 +104,25 @@ public static class ImportEndpoints
         string name = string.IsNullOrWhiteSpace(capture.MeasurementName)
             ? $"{channel.DisplayName} ({pointId})"
             : capture.MeasurementName;
+        // The gates run on the imported capture too (Req. 10.1). A REW export carries neither coherence nor levels
+        // (Req. 9.8), so those checks come back not evaluated and never fail the import (Req. 10.7).
+        QualityVerdict verdict = QualityGateRunner.Evaluate(
+            snapshot,
+            impulse: capture.ImpulseResponse,
+            sampleRateHz: capture.SampleRateHz,
+            coherence: capture.Coherence,
+            micPeakDbfs: null,
+            loopbackPeakDbfs: null,
+            hasLoopbackReference: capture.HasLoopbackReference,
+            clipping: null,
+            lowFrequencyHz: capture.LowFrequencyHz,
+            highFrequencyHz: capture.HighFrequencyHz,
+            channelId: channelId,
+            pointId: pointId,
+            roundId: round.Id,
+            role: role.ToString(),
+            previousImpulse: null);
+
         var record = new StoredMeasurementRecord(
             Id: Guid.NewGuid().ToString("N"),
             Name: name,
@@ -123,7 +143,8 @@ public static class ImportEndpoints
             RoundId: round.Id,
             Source: capture.Source,
             Distortion: capture.Distortion,
-            CalibrationApplied: capture.CalibrationApplied);
+            CalibrationApplied: capture.CalibrationApplied,
+            Quality: verdict);
 
         cancellationToken.ThrowIfCancellationRequested();
         if (!state.TryAddCapture(record, round, channel))

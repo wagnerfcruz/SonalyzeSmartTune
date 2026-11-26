@@ -408,7 +408,8 @@ public static class MeasurementSessionStore
     public static MeasurementDisplayDto BuildDisplayDto(
         StoredMeasurementRecord record,
         int smoothingInverseOctaves = DisplayOptions.DefaultSmoothingCode,
-        double fdwCycles = DisplayOptions.DefaultFdwCycles)
+        double fdwCycles = DisplayOptions.DefaultFdwCycles,
+        CalibrationFile? calibration = null)
     {
         int sampleRate = record.SampleRate;
         double[] irData = record.ImpulseResponse;
@@ -494,7 +495,10 @@ public static class MeasurementSessionStore
             SuggestedSide: record.SuggestedSide,
             SuggestedZone: record.SuggestedZone,
             Impulse: CurveValue.ToPairs(curves.Impulse),
-            Magnitude: CurveValue.ToPairs(curves.Magnitude),
+            // A loaded microphone calibration corrects the displayed magnitude and nothing else (Req. 10.11); with no
+            // calibration the pairs are the builder's own, unchanged.
+            Magnitude: CurveValue.ToPairs(
+                new CalibrationApplication(calibration).ApplyToMagnitude(curves.Magnitude)),
             Coherence: CurveValue.ToPairs(curves.Coherence),
             Phase: CurveValue.ToPairs(curves.Phase),
             PhaseWrapped: CurveValue.ToPairs(curves.PhaseWrapped),

@@ -5,6 +5,7 @@ using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Distortion;
+using Resonalyze.Tuning.Quality;
 using HttpJsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
 
 namespace Resonalyze.Api.Endpoints;
@@ -17,11 +18,14 @@ namespace Resonalyze.Api.Endpoints;
 /// <param name="Smoothing">A <see cref="SpectrumSmoothing"/> code; 6 (1/6 octave) when omitted.</param>
 /// <param name="FdwCycles">Cycles of the frequency-dependent gate; 15 when omitted.</param>
 /// <param name="DelayMs">A simulated delay added to the unwrapped phase, for the "what if" view.</param>
+/// <param name="CalibrationText">A microphone calibration in the two-column text format; when present the displayed
+/// magnitude is corrected by it (Req. 10.11).</param>
 public sealed record CurvesRequest(
     string? MeasurementId,
     int? Smoothing = null,
     int? FdwCycles = null,
-    double DelayMs = 0.0);
+    double DelayMs = 0.0,
+    string? CalibrationText = null);
 
 /// <summary>The display curves of one capture, on the Grade_Log, with nulls where nothing was measured.</summary>
 /// <param name="PhaseDetrendMs">Arrival time removed from the phase slope (Req. 5.3).</param>
@@ -397,7 +401,7 @@ public static class AnalysisEndpoints
             curves.PeakMs,
             curves.ImpulsePeakValue,
             curves.ImpulseRefMs,
-            CurveValue.ToPairs(curves.Magnitude),
+            CurveValue.ToPairs(CalibrationApplication.Load(request.CalibrationText).ApplyToMagnitude(curves.Magnitude)),
             CurveValue.ToPairs(phase),
             CurveValue.ToPairs(DisplayCurveBuilder.WrapWithBreaks(phase)),
             CurveValue.ToPairs(curves.MinimumPhase),

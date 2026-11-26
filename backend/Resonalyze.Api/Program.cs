@@ -10,6 +10,7 @@ using Resonalyze.Api;
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Linq;
@@ -47,6 +48,7 @@ app.MapProfileEndpoints();
 app.MapProjectEndpoints();
 app.MapAnalysisEndpoints();
 app.MapImportEndpoints();
+app.MapQualityEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {
@@ -86,7 +88,7 @@ static double ComputeRmsDbfs(float[]? samples)
     return rms <= 1e-6 ? -120.0 : Math.Round(20.0 * Math.Log10(rms), 1);
 }
 
-app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, NativeCaptureService capture) =>
+app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, NativeCaptureService capture, WizardSessionState session) =>
 {
     var request = new NativeCaptureRequest(
         InputDeviceId: req.InputDeviceId,
@@ -121,6 +123,26 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, Nat
             ? $"Medição {DateTime.Now:HH:mm:ss}"
             : req.Name;
 
+        // The gates run on every native capture and their verdict is stored with it (Req. 10.1, 11.5): no decision of the
+        // engine later rests on a capture nobody evaluated.
+        WizardSessionSnapshot snapshot = session.GetSnapshot();
+        QualityVerdict verdict = QualityGateRunner.Evaluate(
+            snapshot,
+            impulse: captured.ImpulseResponse,
+            sampleRateHz: captured.SampleRate,
+            coherence: captured.Coherence,
+            micPeakDbfs: captured.MicPeakDbfs,
+            loopbackPeakDbfs: captured.LoopbackPeakDbfs,
+            hasLoopbackReference: captured.HasLoopbackReference,
+            clipping: captured.ClippingDetected,
+            lowFrequencyHz: req.LowFrequencyHz,
+            highFrequencyHz: req.HighFrequencyHz,
+            channelId: req.Canal,
+            pointId: req.Ponto,
+            roundId: req.Rodada,
+            role: req.SuggestedRole,
+            previousImpulse: null);
+
         StoredMeasurementRecord stored = MeasurementSessionStore.Save(
             name: measurementName,
             sampleRate: captured.SampleRate,
@@ -141,7 +163,8 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, Nat
             channelId: req.Canal,
             pointId: req.Ponto,
             roundId: req.Rodada,
-            distortion: captured.Distortion);
+            distortion: captured.Distortion,
+            quality: verdict);
 
         MeasurementDisplayDto display = MeasurementSessionStore.BuildDisplayDto(
             stored,
