@@ -1,0 +1,145 @@
+using System.Text.Json;
+using Resonalyze.Api.Services;
+using Resonalyze.Dsp;
+using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Projects;
+
+namespace Resonalyze.Api.Endpoints;
+
+public sealed record WizardProfileRequest(string PresetId, Dictionary<string, JsonElement> Edits);
+
+public sealed record BaselineRequest(string? ProjectId, CarSetup Car, WizardProfileRequest Profile,
+    TargetSpec Target, ChannelConfig[] Channels, int SampleRateHz, bool NoSubsonicConfirmed);
+
+public static class WizardSetupEndpoints
+{
+    public static void MapWizardSetup(this IEndpointRouteBuilder endpoints)
+    {
+        endpoints.MapGet("/api/project/wizard-setup", (WizardSessionState state) => View(state.GetSnapshot()));
+        endpoints.MapPost("/api/project/wizard-profile", (WizardProfileRequest input, WizardSessionState state) =>
+        {
+            try
+            {
+                var effective = ResolveProfile(input, state.GetSnapshot().Profile);
+                return Results.Json(ProfileEndpoints.ToDto(effective), ProfileEndpoints.JsonOptions);
+            }
+            catch (ArgumentException error)
+            {
+                return Invalid(error.Message);
+            }
+        });
+        endpoints.MapPost("/api/project/wizard-target", (TargetFile input) =>
+        {
+            if (string.IsNullOrWhiteSpace(input.Text) ||
+                !FrequencyResponseTextFile.TryParse(input.Text, out var file, out _))
+            {
+                return Invalid("Use uma resposta em frequência do REW com frequências crescentes em Hz e níveis em dB.");
+            }
+            var points = file!.FrequenciesHz.Zip(file.LevelsDb, (hz, db) => new TargetPoint(hz, db)).ToArray();
+            return Results.Json(new TargetSpec(TargetKind.Imported, input.Name, null, points), ProjectEndpoints.JsonOptions);
+        });
+        endpoints.MapPost("/api/project/baseline", Declare);
+    }
+
+    public sealed record TargetFile(string Name, string Text);
+
+    private static DeviceProfile ResolveProfile(WizardProfileRequest request, DeviceProfile current)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Edits);
+        var overrides = request.PresetId == current.PresetId ? current.Overrides : ProfileOverrides.Empty;
+        foreach (var edit in request.Edits)
+        {
+            overrides = overrides.With(edit.Key, edit.Value, FactStatus.UserProvided);
+        }
+        return DeviceProfile.FromPreset(request.PresetId, overrides);
+    }
+
+    public static async Task<IResult> Declare(HttpRequest http, WizardSessionState state, CancellationToken ct)
+    {
+        try
+        {
+            // Filter families are string enums on this wire contract, as on project reads.
+            var input = await http.ReadFromJsonAsync<BaselineRequest>(ProjectEndpoints.JsonOptions, ct);
+            if (input?.Car?.Channels is not { Count: > 0 } topology || input.Channels is null ||
+                input.SampleRateHz <= 0 || !Enum.IsDefined(input.Car.ListeningPosition) || !Enum.IsDefined(input.Car.Steering))
+                return Invalid("Informe a topologia, a posição de escuta e a taxa da rodada.");
+
+            if (topology.Any(ch => ch is null || string.IsNullOrWhiteSpace(ch.ChannelId) ||
+                    string.IsNullOrWhiteSpace(ch.DisplayName) || ch.DspOutput < 1 || ch.TapeDistanceCm is <= 0 ||
+                    !Enum.IsDefined(ch.Role) || !Enum.IsDefined(ch.Side)) ||
+                topology.DistinctBy(ch => ch.DspOutput).Count() != topology.Count ||
+                topology.DistinctBy(ch => ch.ChannelId).Count() != topology.Count)
+                return Invalid("Confira os nomes, as saídas e as distâncias dos canais.");
+
+            var invalidConfig = ProjectEndpoints.ValidateConfigVersionRequest(new(ConfigKind.Raw, null, null, input.Channels));
+            if (invalidConfig is not null) return Invalid(invalidConfig);
+            var configs = input.Channels.ToDictionary(ch => ch.ChannelId);
+            if (configs.Count != topology.Count || topology.Any(ch =>
+                    !configs.TryGetValue(ch.ChannelId, out var config) || !config.FiltersDeclared))
+                return Invalid("Declare os filtros ativos de cada canal.");
+            if (!input.NoSubsonicConfirmed && topology.Any(ch =>
+                    ch.Role == ChannelRole.Subwoofer && configs[ch.ChannelId].HighPass is null))
+                return Invalid("Confirme que nenhum subsônico está ativo no DSP.");
+
+            if (input.Target is null || string.IsNullOrWhiteSpace(input.Target.Name) ||
+                input.Target.Points is null || input.Target.Kind switch
+                {
+                    TargetKind.Parametric => input.Target.Parametric is not { LfCornerHz: > 0 },
+                    TargetKind.Imported => input.Target.Points.Count < 2 ||
+                        input.Target.Points.Any(p => p is null || p.FrequencyHz <= 0) ||
+                        input.Target.Points.Zip(input.Target.Points.Skip(1)).Any(p => p.First.FrequencyHz >= p.Second.FrequencyHz),
+                    _ => true
+                })
+                return Invalid("Informe uma curva-alvo válida.");
+
+            var current = state.GetSnapshot();
+            var profile = ResolveProfile(input.Profile, current.Profile);
+            foreach (var config in input.Channels)
+            {
+                foreach (var edge in new[] { config.HighPass, config.LowPass })
+                {
+                    if (edge is null) continue;
+                    var check = profile.Grid.CheckFilter(edge);
+                    if (!check.IsAccepted) return Invalid(check.Message!);
+                    if (Math.Abs(edge.FrequencyHz - check.Value.FrequencyHz) > 1e-8)
+                        return Invalid("Informe a frequência na grade do perfil ativo.");
+                }
+            }
+            var stamp = DateTimeOffset.UtcNow;
+            var version = new ConfigVersion("v0", 0, ConfigKind.Raw, stamp,
+                input.NoSubsonicConfirmed ? "Ausência de subsônico confirmada." : null, null, input.Channels);
+            var round = new RoundDocument(Guid.NewGuid().ToString("N"), version.Id, input.SampleRateHz, CaptureSource.Native, stamp);
+            var saved = state.TryDeclareBaseline(input.ProjectId, current.Profile, input.Car, profile, input.Target, version, round);
+            return saved is null
+                ? ApiProblems.Create(409, "Projeto alterado", "BASELINE_CONFLICT", "Reabra o assistente para consultar a configuração atual.")
+                : View(saved);
+        }
+        catch (JsonException)
+        {
+            return Invalid("Revise os valores da configuração.");
+        }
+        catch (ArgumentException error)
+        {
+            return Invalid(error.Message);
+        }
+    }
+
+    private static IResult Invalid(string message) =>
+        ApiProblems.Create(400, "Configuração inválida", "INVALID_WIZARD_SETUP", message);
+
+    private static IResult View(WizardSessionSnapshot snapshot)
+    {
+        var round = snapshot.Rounds.LastOrDefault(r => r.ConfigVersionId == "v0");
+        var captures = snapshot.Captures.Where(c => round is not null && c.RoundId == round.Id &&
+                c.ChannelId is not null && c.PointId is not null && c.Kind == CaptureKind.Acoustic)
+            .OrderBy(c => c.CreatedAtUtc).ThenBy(c => c.Id)
+            .Select(c => new { c.Id, c.ChannelId, c.PointId, c.Quality });
+        return Results.Json(new
+        {
+            snapshot.ProjectId, snapshot.Car, Profile = ProfileEndpoints.ToDto(snapshot.Profile), snapshot.Target,
+            Baseline = snapshot.ConfigVersions.FirstOrDefault(), CurrentVersion = snapshot.CurrentConfigVersion?.Id,
+            Round = round, Captures = captures
+        }, ProjectEndpoints.JsonOptions);
+    }
+}

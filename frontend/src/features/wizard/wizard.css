@@ -1,0 +1,43 @@
+.wizard {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  color: var(--color-text);
+  font: var(--font-size-md) var(--font-ui);
+}
+.wizard p, .wizard h3 { margin: 0; }
+.wizard form, .wizard fieldset, .wizard-grid {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  max-width: 100%;
+}
+.wizard form, .wizard-grid { width: 100%; }
+.wizard fieldset {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-2);
+}
+.wizard .wizard-step { border: 0; padding: 0; }
+.wizard legend { color: var(--color-text-dim); }
+.wizard label { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.wizard input, .wizard select, .wizard-points button {
+  color: var(--color-text);
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-2);
+  padding: var(--space-1) var(--space-2);
+  font: inherit;
+  max-width: 100%;
+}
+.wizard input[type=number] { width: 8ch; }
+.wizard .wizard-fact input { flex: 1; min-width: 12ch; }
+.wizard-fields, .wizard-points { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.wizard-points button { cursor: pointer; }
+.wizard-points button[aria-pressed=true] { border-color: var(--color-accent); }
+.wizard [role=alert] { color: var(--color-fail); }
+.wizard .ui-button { justify-self: start; }
+.wizard .ui-stepper { flex-wrap: wrap; }

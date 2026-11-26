@@ -74,6 +74,7 @@ public static class ProjectEndpoints
         endpoints.MapPost("/api/project/save", SaveProject);
         endpoints.MapPost("/api/project/load", LoadProject);
         endpoints.MapGet("/api/project", ListProjects);
+        endpoints.MapWizardSetup();
         endpoints.MapGet("/api/project/current", GetCurrentProject);
         endpoints.MapPost("/api/project/config-versions", AppendConfigVersion);
         return endpoints;
@@ -278,7 +279,7 @@ public static class ProjectEndpoints
             CapturesByChannel: capturesByChannel);
     }
 
-    private static string? ValidateConfigVersionRequest(AppendConfigVersionRequest? request)
+    internal static string? ValidateConfigVersionRequest(AppendConfigVersionRequest? request)
     {
         if (request is null)
         {

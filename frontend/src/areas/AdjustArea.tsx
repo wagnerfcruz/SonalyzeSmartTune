@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import type { MeasurementDto } from '../measurement/mapping';
+import { WizardShell } from '../features/wizard/WizardShell';
+import type { AudioSelection, SweepSettings } from '../measurement/sweepSettings';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { AutomatedAlignmentStudio } from '../components/AutomatedAlignmentStudio';
@@ -6,25 +9,24 @@ import { TimeAlignmentPanel } from '../components/TimeAlignmentPanel';
 import type { MeasurementRecord } from '../measurement/types';
 
 /** The adjustment tools of the Ajustar area. */
-type AdjustTool = 'studio' | 'time-alignment';
+type AdjustTool = 'wizard' | 'studio' | 'time-alignment';
 
-/**
- * The Ajustar area (Req. 7.1, 7.2): the assistant is the primary action; the studio and the pair alignment are the
- * tools a user reaches for when they want to do one step by hand.
- *
- * The wizard itself arrives in task 15; until then the primary action opens the studio's guided pipeline, so the area
- * never shows a button that does nothing.
- */
 export function AdjustArea({
+  audio,
+  onMeasured,
+  settings,
   history,
   simulations,
   onApplyDelay,
 }: {
+  audio: AudioSelection;
+  onMeasured: (dto: MeasurementDto) => void;
+  settings: SweepSettings;
   history: MeasurementRecord[];
   simulations: Record<number, number>;
   onApplyDelay: (traceId: number, delayMs: number) => void;
 }) {
-  const [tool, setTool] = useState<AdjustTool>('studio');
+  const [tool, setTool] = useState<AdjustTool>('wizard');
   const [isWide, setIsWide] = useState(false);
 
   return (
@@ -37,22 +39,8 @@ export function AdjustArea({
           </p>
         </div>
         <div className="area-primary">
-          {history.length === 0 ? (
-            <Button variant="primary" disabled title="Meça pelo menos uma via na área Medir antes de ajustar.">
-              ▶ Rodar o assistente
-            </Button>
-          ) : (
-            <Button
-              variant="primary"
-              onClick={() => {
-                setTool('studio');
-                setIsWide(true);
-              }}
-              title="Roda crossovers, frente, sub e traseiros e entrega a folha do STEG."
-            >
-              ▶ Rodar o assistente
-            </Button>
-          )}
+          <Button onClick={() => setTool('wizard')} disabled={tool === 'wizard'}>Assistente de alinhamento</Button>
+          <Button onClick={() => setTool('studio')} disabled={tool === 'studio'}>Estúdio automático</Button>
           <Button
             onClick={() => setTool('time-alignment')}
             title="Alinha um par de vias pela chegada, pelo envelope e pela fase na junção."
@@ -63,7 +51,7 @@ export function AdjustArea({
       </header>
 
       <div className="area-body">
-        <Card
+        {tool === 'wizard' ? <WizardShell onMeasured={onMeasured} audio={audio} settings={settings} /> : <Card
           title={tool === 'studio' ? 'Estúdio automático (6 fases)' : 'Alinhamento de tempo por par'}
           style={{ flex: 1, minWidth: 0 }}
         >
@@ -83,7 +71,7 @@ export function AdjustArea({
           ) : (
             <TimeAlignmentPanel history={history} onApplyDelay={onApplyDelay} simulations={simulations} />
           )}
-        </Card>
+        </Card>}
       </div>
     </div>
   );

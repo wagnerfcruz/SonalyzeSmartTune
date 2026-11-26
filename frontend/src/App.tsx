@@ -345,6 +345,9 @@ function App() {
 
         {area === 'adjust' && (
           <AdjustArea
+            onMeasured={dto => upsertTrace(toMeasurementRecord(dto, history.length))}
+            audio={audioSelection}
+            settings={settings}
             history={history}
             simulations={simulations}
             onApplyDelay={(traceId, delayMs) =>

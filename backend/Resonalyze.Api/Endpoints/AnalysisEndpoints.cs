@@ -315,7 +315,7 @@ public static class AnalysisEndpoints
     /// <summary>Every measurement of the session, its curves built with <paramref name="smoothing"/> (1/6 octave by
     /// default).</summary>
     public static Results<JsonHttpResult<IReadOnlyList<MeasurementDisplayDto>>, ProblemHttpResult> GetSessions(
-        int? smoothing = null)
+        int? smoothing = null, string? measurementId = null)
     {
         if (!IsAcceptedSmoothing(smoothing))
         {
@@ -324,6 +324,7 @@ public static class AnalysisEndpoints
 
         int code = smoothing ?? DisplayOptions.DefaultSmoothingCode;
         IReadOnlyList<MeasurementDisplayDto> list = MeasurementSessionStore.GetAll()
+            .Where(record => measurementId is null || record.Id == measurementId)
             .Select(record => MeasurementSessionStore.BuildDisplayDto(record, code))
             .ToArray();
         return TypedResults.Json(list, JsonOptions, statusCode: StatusCodes.Status200OK);

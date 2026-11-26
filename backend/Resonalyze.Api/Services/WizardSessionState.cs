@@ -332,6 +332,31 @@ public sealed class WizardSessionState
         }
     }
 
+    /// <summary>Publishes the initial configuration and its capture destinations as one session change.</summary>
+    public WizardSessionSnapshot? TryDeclareBaseline(string? expectedProjectId, DeviceProfile expectedProfile,
+        CarSetup setup, DeviceProfile effective, TargetSpec curve, ConfigVersion baseline, RoundDocument round)
+    {
+        gate.Wait();
+        try
+        {
+            if (projectId != expectedProjectId || profile != expectedProfile || configVersions.Count != 0 ||
+                rounds.Count != 0)
+                return null;
+
+            car = setup;
+            if (profile.PresetId != effective.PresetId) fingerprint = null;
+            profile = effective;
+            target = curve;
+            configVersions = new[] { baseline };
+            rounds = new[] { round };
+            return SnapshotCore();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>Registers a measurement round referencing an existing configuration version.</summary>
     public void AddRound(RoundDocument round)
     {
