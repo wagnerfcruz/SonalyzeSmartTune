@@ -67,12 +67,11 @@ public static class FractionalSampleShift
 
         Fourier.Inverse(spectrum, FourierOptions.Matlab);
 
-        var shifted = new double[n];
         for (int i = 0; i < n; i++)
         {
-            shifted[i] = spectrum[i].Real;
+            rotated[i] = spectrum[i].Real;
         }
 
-        return shifted;
+        return rotated;
     }
 }

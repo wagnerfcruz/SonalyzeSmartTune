@@ -124,11 +124,7 @@ public static class MeasurementSessionStore
         DateTime? createdAtUtc = null)
     {
         string recordId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id;
-        var complexIr = new Complex[impulseResponse.Length];
-        for (int i = 0; i < impulseResponse.Length; i++)
-        {
-            complexIr[i] = new Complex(impulseResponse[i], 0.0);
-        }
+        Complex[] complexIr = ToComplexImpulseResponse(impulseResponse);
 
         double[]? resolvedCoherence = coherence is { Length: > 0 }
             ? coherence
@@ -175,12 +171,27 @@ public static class MeasurementSessionStore
             Sum: sum,
             CalibrationApplied: calibrationApplied);
 
-        lock (SessionMutationLock)
+        AddOrUpdate(record);
+        return record;
+    }
+
+    internal static Complex[] ToComplexImpulseResponse(double[] impulseResponse)
+    {
+        var complexIr = new Complex[impulseResponse.Length];
+        for (int i = 0; i < impulseResponse.Length; i++)
         {
-            Store[recordId] = record;
+            complexIr[i] = new Complex(impulseResponse[i], 0.0);
         }
 
-        return record;
+        return complexIr;
+    }
+
+    internal static void AddOrUpdate(StoredMeasurementRecord record)
+    {
+        lock (SessionMutationLock)
+        {
+            Store[record.Id] = record;
+        }
     }
 
     /// <summary>
