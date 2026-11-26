@@ -409,6 +409,33 @@ public sealed class WizardSessionState
         }
     }
 
+    /// <summary>Replaces a session capture in place — used when the quality gate records its verdict on a capture
+    /// already taken (Req. 10.1).</summary>
+    /// <exception cref="ArgumentException">The capture has no identifier or is not in the session.</exception>
+    internal void UpdateCapture(StoredMeasurementRecord capture)
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        if (string.IsNullOrWhiteSpace(capture.Id))
+        {
+            throw new ArgumentException("A captura precisa ter um identificador.", nameof(capture));
+        }
+
+        gate.Wait();
+        try
+        {
+            if (captureSession.TryGet(capture.Id) is null)
+            {
+                throw new ArgumentException($"A captura '{capture.Id}' não está na sessão de medição.", nameof(capture));
+            }
+
+            captureSession.AddOrUpdate(capture);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>Registers a configuration variant for A/B listening referencing an existing configuration version.</summary>
     public void AddVariant(VariantDocument variant)
     {

@@ -49,7 +49,18 @@ with the application bundle.
 
 The upstream Windows WinForms application (`DIMOSUS/Resonalyze`) additionally references `NAudio` (2.3.0, MIT), `OxyPlot` (2.2.0, MIT), `SkiaSharp` / `HarfBuzzSharp` (2.88.8 / 7.3.0.2, MIT), `PDFsharp-GDI` (6.2.4, MIT), `YamlDotNet` (16.2.1, MIT), `NetSparkleUpdater` (3.0.1, MIT), and `Tracy-CSharp` (0.13.1, MIT/BSD-3-Clause in `Tracy` profile only). Those packages are not compiled or distributed in the macOS `Resonalyze.Tauri` binary.
 
-## 6. Backend Test-Only Packages (Not Bundled)
+## 6. Method and Protocol Credits
+
+Ideas, thresholds and procedures from the projects below were reimplemented in C# in `Resonalyze.Tuning` and the
+corresponding UI flows. No source file is copied, and documentation released under a share-alike licence is only
+paraphrased, never reproduced.
+
+| Project | License | What was taken |
+|---------|---------|----------------|
+| autosound-tcc | Apache-2.0 | The idea of the summability rule: two captures may only be summed when they share a round, a configuration version, a sample rate and phase (`Resonalyze.Tuning/Quality/SummabilityRule.cs`, Req. 10.10). |
+| autosound-tuning-skill | MIT (code) / CC BY-SA 4.0 (documentation, paraphrased) | The capture protocol — nine driver points for each front driver, at least three for the subwoofer, p5 for each rear door, optional passenger points — and the subwoofer sweep starting at 10 Hz (`Resonalyze.Tuning/Quality/CaptureProtocol.cs`, Req. 3.3, 11.1–11.3, 11.9), plus the forgotten-subsonic heuristic between 12 and 20 Hz (`Resonalyze.Tuning/Quality/ForgottenSubsonicDetector.cs`, Req. 11.7). |
+
+## 7. Backend Test-Only Packages (Not Bundled)
 
 The packages below are referenced only by the automated test project `backend/Resonalyze.Tests` (property-based tests). They are not compiled into or distributed with the `Resonalyze.Tauri` application.
 
