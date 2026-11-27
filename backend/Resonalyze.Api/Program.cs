@@ -115,7 +115,7 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, Nat
         ProtectiveHpfFreqHz: req.ProtectiveHpfFreqHz,
         ProtectiveHpfSlope: req.ProtectiveHpfSlope,
         ProfileRevision: $"preset:{session.GetSnapshot().Profile.PresetId}",
-        RotationLawRevision: session.GetSnapshot().Profile.RotationLaw.Status.ToString());
+        RotationLawRevision: Resonalyze.Tuning.Fingerprint.PhaseRotationLaws.RevisionOf(session.GetSnapshot().Profile));
 
     try
     {

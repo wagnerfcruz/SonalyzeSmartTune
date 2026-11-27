@@ -303,16 +303,21 @@ public sealed class FingerprintExampleTests
     }
 
     [Fact]
-    public void TheSessionVerifiesTheGridFromABypassAndAHighPass()
+    public void OneApprovedFilterStep_DoesNotVerifyTheWholeGrid_AndTwoAgreeingStepsDo()
     {
-        // Two captures of the sheet — the bypass and one high-pass — are enough for a run: the filter fact is verified,
-        // the settings that were not measured are reported and left alone.
+        // A single high-pass capture is evidence about THAT setting, not about the device's whole filter grid: the fact
+        // stays as it was and the run says why. Two approved fits that agree on the same family and slope are what promote
+        // the grid (Req. 12.2, 12.6).
         IReadOnlyList<FingerprintStep> plan = FingerprintPlan.Default(Steg);
         ElectricalCapture bypass = SyntheticElectricalCapture.Bypass(SampleRate);
+        ElectricalCapture lowPass = SyntheticElectricalCapture.Filter(
+            CrossoverFilterFamily.LinkwitzRiley, 24, 1_000.0, highPass: false, SampleRate);
         ElectricalCapture highPass = SyntheticElectricalCapture.Filter(
             CrossoverFilterFamily.LinkwitzRiley, 24, 1_000.0, highPass: true, SampleRate);
 
-        FingerprintOutcome outcome = ElectricalFingerprintSession.Run(
+        var stamp = new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero);
+
+        FingerprintOutcome single = ElectricalFingerprintSession.Run(
             Steg,
             plan,
             new[]
@@ -320,17 +325,35 @@ public sealed class FingerprintExampleTests
                 new FingerprintCapture(FingerprintPlan.BypassId, bypass),
                 new FingerprintCapture("hp-lr24-1000", highPass)
             },
-            new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+            stamp);
 
-        Assert.Equal(FactStatus.Verified, outcome.Profile.FilterGrid.Status);
-        Assert.NotEmpty(outcome.Report.Fits);
-        Assert.All(outcome.Report.Fits, fit => Assert.True(fit.Verified));
-        Assert.Contains("hp-bw12-1000", outcome.MissingStepIds);
-        Assert.Contains(outcome.Messages, message => message.Contains("não foi medida", StringComparison.Ordinal));
+        Assert.Equal(FactStatus.Unverified, single.Profile.FilterGrid.Status);
+        Assert.NotEmpty(single.Report.Fits);
+        Assert.All(single.Report.Fits, fit => Assert.True(fit.Verified));
+        Assert.Contains("hp-bw12-1000", single.MissingStepIds);
+        Assert.Contains(single.Messages, message => message.Contains("não foi medida", StringComparison.Ordinal));
+        Assert.Contains(single.Messages, message => message.Contains("Uma única configuração", StringComparison.Ordinal));
 
         // The laws were not touched: nothing about them was measured, and a missing capture never un-verifies a fact.
-        Assert.Equal(FactStatus.Unverified, outcome.Profile.RotationLaw.Status);
-        Assert.Equal(FactStatus.Unverified, outcome.Profile.AllPassLaw.Status);
+        Assert.Equal(FactStatus.Unverified, single.Profile.RotationLaw.Status);
+        Assert.Equal(FactStatus.Unverified, single.Profile.AllPassLaw.Status);
+
+        // Two approved fits — one high-pass and one low-pass, each recovered as the family and slope dialled — are evidence
+        // that the unit realizes what is dialled, and the fact is verified with the worse of their two errors.
+        FingerprintOutcome twice = ElectricalFingerprintSession.Run(
+            Steg,
+            plan,
+            new[]
+            {
+                new FingerprintCapture(FingerprintPlan.BypassId, bypass),
+                new FingerprintCapture("hp-lr24-1000", highPass),
+                new FingerprintCapture("lp-lr24-1000", lowPass)
+            },
+            stamp);
+
+        Assert.Equal(FactStatus.Verified, twice.Profile.FilterGrid.Status);
+        Assert.NotNull(twice.Profile.FilterGrid.Error);
+        Assert.DoesNotContain(twice.Messages, message => message.Contains("Uma única configuração", StringComparison.Ordinal));
     }
 
     [Fact]

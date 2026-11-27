@@ -169,6 +169,38 @@ public sealed class ConstantLaw : IPhaseRotationLaw
 /// an unverified unit is assumed to do.</summary>
 public static class PhaseRotationLaws
 {
+    /// <summary>
+    /// A stable string naming the rotation law a capture was realized with, from the law's OWN PARAMETERS: two verified
+    /// laws with different order, Q or reference are different revisions, and a capture compensated with one must not be
+    /// divided with the other (Req. 11.12, 12.7). The status alone ("Verified") would name both identically.
+    /// </summary>
+    /// <param name="fact">The profile's rotation-law fact; null when nobody stated or fitted one.</param>
+    /// <param name="status">How far the fact is trusted.</param>
+    public static string RevisionOf(RotationLawFact? fact, FactStatus status)
+    {
+        if (fact is null)
+        {
+            return status.ToString();
+        }
+
+        string reference = fact.Reference == RotationReference.FixedFrequency
+            ? string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"fixed:{fact.FixedReferenceHz?.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) ?? "?"}")
+            : "crossover";
+        return string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{status}:{fact.Kind}:ap{fact.AllPassOrder}:q{fact.Q.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)}:{reference}");
+    }
+
+    /// <summary>The revision of a profile's rotation law, from its fact and status.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="profile"/> is null.</exception>
+    public static string RevisionOf(Resonalyze.Tuning.Profiles.DeviceProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return RevisionOf(profile.RotationLaw.Value, profile.RotationLaw.Status);
+    }
+
     /// <exception cref="ArgumentOutOfRangeException">The fact names values the law cannot take, with the reason in
     /// Portuguese.</exception>
     public static IPhaseRotationLaw FromFact(RotationLawFact? fact)

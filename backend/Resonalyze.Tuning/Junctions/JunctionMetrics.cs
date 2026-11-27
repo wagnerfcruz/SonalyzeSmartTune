@@ -155,8 +155,11 @@ public static class JunctionMetrics
     /// The Vale (Req. 13.8): the worst deviation, in dB, of the summed response from the target over the class's dip band,
     /// after the offset fitted over its fitting band is removed. Both bands are CLIPPED to where the sum still carries the
     /// response — the fitting band of the design sits above the subwoofer's own low-pass, and a level fitted on the
-    /// midbass's skirt alone would read a slope as a dip. No artificial floor is applied on top: the fit uses every bin the
-    /// sum has, so a deep dip lowers the fit as much as it lowers the deviation. NaN when no usable bin falls in either band.
+    /// midbass's skirt alone would read a slope as a dip. The offset is fitted over the bins the sum CARRIES, so a bin the
+    /// sum cancels at never drags the fitted level down with the very reading being measured. A bin whose sum is EXACTLY zero — the
+    /// physical cancellation b = −a — is a real reading at <see cref="JunctionConstants.SumLossFloorDb"/>, never a bin to
+    /// skip: skipping it would let the worst possible sum read as a shallow, benign Vale. Only a bin with no reading at
+    /// all (null) is skipped. NaN when no usable bin falls in either band.
     /// </summary>
     /// <param name="sum">The summed complex response.</param>
     /// <param name="f">Its frequencies.</param>
@@ -188,7 +191,11 @@ public static class JunctionMetrics
                 continue;
             }
 
-            if (sum[i] is { } value && targetDb[i] is { } target && double.IsFinite(target) && value.Magnitude > 0.0)
+            // The offset is fitted on the bins the sum actually CARRIES. A bin whose sum is exactly zero is a physical
+            // cancellation at that bin and enters the deviation as the floor; letting it into the fit as well would drag
+            // the fitted level down with the very dip being measured, and an entirely cancelled sum would then read 0 dB.
+            if (sum[i] is { } value && targetDb[i] is { } target && double.IsFinite(target) &&
+                double.IsFinite(value.Real) && double.IsFinite(value.Imaginary) && value.Magnitude > 0.0)
             {
                 double db = 20.0 * Math.Log10(value.Magnitude);
                 fitSum += db - target;
@@ -205,9 +212,10 @@ public static class JunctionMetrics
                 continue;
             }
 
-            if (sum[i] is { } value && targetDb[i] is { } target && double.IsFinite(target) && value.Magnitude > 0.0)
+            if (sum[i] is { } value && targetDb[i] is { } target && double.IsFinite(target) &&
+                double.IsFinite(value.Real) && double.IsFinite(value.Imaginary))
             {
-                double db = 20.0 * Math.Log10(value.Magnitude);
+                double db = LevelDbOf(value);
                 deviations.Add(db - offset - target);
             }
         }
@@ -383,6 +391,19 @@ public static class JunctionMetrics
 
     private static Complex? Indexed(Complex?[] values, int index) =>
         index >= 0 && index < values.Length ? values[index] : null;
+
+    // A bin's level in dB. A bin that carries NOTHING (an exact cancellation) reads the catastrophic floor, not NaN:
+    // the Vale must see the cancellation as the worst possible dip, and only a bin with no sample at all is unavailable.
+    private static double LevelDbOf(Complex value)
+    {
+        double magnitude = value.Magnitude;
+        if (!double.IsFinite(magnitude))
+        {
+            return double.NaN;
+        }
+
+        return magnitude > 0.0 ? 20.0 * Math.Log10(magnitude) : JunctionConstants.SumLossFloorDb;
+    }
 
     /// <summary>
     /// The robust power sum of a junction (Req. 13.11): the WORST group among the left (p2–p4), right (p6–p8) and central

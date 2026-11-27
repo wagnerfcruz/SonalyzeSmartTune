@@ -11,7 +11,19 @@ public static class WizardPoints
     /// <summary>The canonical physical point of a capture's point id, or false when the id names none.</summary>
     /// <param name="pointId">The capture's point id.</param>
     /// <param name="canonical">The canonical point, when the id names one.</param>
-    public static bool TryCanonical(string? pointId, out string canonical)
+    public static bool TryCanonical(string? pointId, out string canonical) =>
+        TryCanonical(pointId, channelId: null, out canonical);
+
+    /// <summary>
+    /// The canonical physical point of <paramref name="pointId"/> for a capture of <paramref name="channelId"/>: the whole
+    /// id when it is a protocol point, otherwise its suffix when that suffix is a protocol point AND the prefix before the
+    /// last dash names this same channel. A suffix that follows another channel's prefix is refused, so two different
+    /// physical places never collapse onto one (Req. 3.3, 13.15).
+    /// </summary>
+    /// <param name="pointId">The capture's point id.</param>
+    /// <param name="channelId">The channel the capture belongs to; null reads a suffix without proving the prefix.</param>
+    /// <param name="canonical">The canonical point, when the id names one.</param>
+    public static bool TryCanonical(string? pointId, string? channelId, out string canonical)
     {
         canonical = string.Empty;
         if (string.IsNullOrWhiteSpace(pointId))
@@ -26,17 +38,25 @@ public static class WizardPoints
         }
 
         int dash = pointId.LastIndexOf('-');
-        if (dash >= 0 && dash + 1 < pointId.Length)
+        if (dash < 0 || dash + 1 >= pointId.Length)
         {
-            string suffix = pointId[(dash + 1)..];
-            if (IsProtocolPoint(suffix))
-            {
-                canonical = suffix;
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        string suffix = pointId[(dash + 1)..];
+        if (!IsProtocolPoint(suffix))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(channelId) &&
+            !string.Equals(pointId[..dash], channelId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        canonical = suffix;
+        return true;
     }
 
     /// <summary>True when <paramref name="value"/> is p1…p9 or pa1…pa3 — the protocol's own points, and nothing else.</summary>

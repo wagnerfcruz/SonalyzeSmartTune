@@ -42,7 +42,9 @@ public sealed record SubCandidateDto(
     double? CrossingHz,
     double? ResidualGroupDelayMs,
     double? ResidualGroupDelayDispersionMs,
+    double? ResidualGroupDelayWorstMs,
     string? ResidualGroupDelayReason,
+    IReadOnlyList<SideGroupDelayDto> ResidualGroupDelays,
     double? PowerSumDb,
     LeakDto? Leak,
     IReadOnlyList<CycleSkipDto> CycleSkips,
@@ -61,6 +63,9 @@ public sealed record LeakDto(
     double? AnchorHz,
     bool Leaks,
     string? Reason);
+
+/// <summary>One side's residual group delay as the API shows it (Req. 13.16).</summary>
+public sealed record SideGroupDelayDto(string Side, double? MedianMs, double? DispersionMs, double? WorstMs, string? Reason);
 
 /// <summary>An all-pass the candidate dials as the API shows it (Req. 14.10).</summary>
 public sealed record AllPassDto(int Order, double FrequencyHz, double Q);
@@ -177,6 +182,18 @@ public static class WizardEndpoints
         BuiltSide rightBuilt = BuildSide(project, documents, roundId, sub, right, profile);
         JunctionSide leftSide = leftBuilt.Side;
         JunctionSide rightSide = rightBuilt.Side;
+
+        // The MANDATORY set, on BOTH channels: the protocol's required points for the subwoofer and for each midbass, not
+        // only the points the sub happens to have. A round that lacks or refuses any of them is refused as a whole, with
+        // the reason and the capture ids — even when another valid pair remains on each side, because the junction's
+        // decisions read the whole set and a partial one would silently score a different car (Req. 11.2, 11.8, 13.15).
+        string? incomplete = MandatoryPointsRefusal(leftBuilt, rightBuilt, left.ChannelId, right.ChannelId);
+        if (incomplete is not null)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Capturas insuficientes", InvalidRequestCode, incomplete);
+        }
+
         if (leftSide.Points.Count == 0 || rightSide.Points.Count == 0)
         {
             // Every refusal carries its reason and the captures involved, so the user can fix the measurement rather than
@@ -192,11 +209,27 @@ public static class WizardEndpoints
                     : "Não foi possível montar a junção. " + string.Join(" | ", refused));
         }
 
+        // Each side's own midbass channel carries its own filters and its own delay: replicating the left midbass's chain
+        // on the right one would predict a junction the car does not have (Req. 14.1, 14.6).
+        string? versionId = project.ConfigVersionOfRound(roundId)?.Id;
+        ChannelConfig? leftConfig = project.ChannelConfigFor(versionId, left.ChannelId);
+        ChannelConfig? rightConfig = project.ChannelConfigFor(versionId, right.ChannelId);
+        leftSide = leftSide with
+        {
+            SideDelayMs = leftConfig?.DelayMs ?? 0.0,
+            Filters = new MidbassFilters(leftConfig?.HighPass, leftConfig?.LowPass)
+        };
+        rightSide = rightSide with
+        {
+            SideDelayMs = rightConfig?.DelayMs ?? 0.0,
+            Filters = new MidbassFilters(rightConfig?.HighPass, rightConfig?.LowPass)
+        };
+
         var filters = new SubFilters(
             SubHighPass: subConfig?.HighPass,
             SubLowPass: subConfig?.LowPass,
-            MidbassHighPass: project.ChannelConfigFor(project.ConfigVersionOfRound(roundId)?.Id, left.ChannelId)?.HighPass,
-            MidbassLowPass: project.ChannelConfigFor(project.ConfigVersionOfRound(roundId)?.Id, left.ChannelId)?.LowPass,
+            MidbassHighPass: leftConfig?.HighPass,
+            MidbassLowPass: leftConfig?.LowPass,
             SubLevelHighDb: profile.Grid.Gain.MaxDb);
 
         ArrivalReading arrival = ReadSubArrival(documents, roundId, sub.ChannelId);
@@ -207,7 +240,7 @@ public static class WizardEndpoints
             Right: rightSide,
             Filters: filters,
             Profile: profile,
-            Front: new FrontBlock(LargestInternalDelayMs(project, roundId, left, right)),
+            Front: new FrontBlock(LargestInternalDelayMs(project, roundId, sub.ChannelId)),
             JunctionClass: JunctionClass.Bass,
             Tape: request.TapeDistanceCm is { } distance
                 ? new TapePrior(distance, request.TapeSigmaMs is { } sigma && sigma > 0 ? sigma : JunctionConstants.TapeSigmaMs)
@@ -241,7 +274,12 @@ public static class WizardEndpoints
                 Fn(candidate.CrossingHz),
                 Fn(candidate.ResidualGroupDelayMs),
                 Fn(candidate.ResidualGroupDelayDispersionMs),
+                Fn(candidate.ResidualGroupDelayWorstMs),
                 candidate.ResidualGroupDelayReason,
+                Array.AsReadOnly(candidate.ResidualGroupDelays
+                    .Select(reading => new SideGroupDelayDto(
+                        reading.Side, Fn(reading.MedianMs), Fn(reading.DispersionMs), Fn(reading.WorstMs), reading.Reason))
+                    .ToArray()),
                 Fn(candidate.PowerSumDb),
                 candidate.Leak is { } leak
                     ? new LeakDto(
@@ -275,6 +313,78 @@ public static class WizardEndpoints
     /// <param name="Side">The points that passed every gate.</param>
     /// <param name="Refusals">One entry per pair that was refused, with the reason in Portuguese and the capture ids.</param>
     public sealed record BuiltSide(JunctionSide Side, IReadOnlyList<SideRefusal> Refusals);
+
+    /// <summary>
+    /// Why the round cannot be solved at all because the MANDATORY set of points is incomplete, in Portuguese; null when
+    /// every mandatory point of the subwoofer and of both midbasses is present and admissible. A point that is missing,
+    /// refused by a gate or measured with a capture that cannot be summed makes the whole round incomplete — the junction
+    /// reads the worst point, and a partial set would score a car nobody measured (Req. 11.2, 11.8, 13.15).
+    /// </summary>
+    private static string? MandatoryPointsRefusal(BuiltSide left, BuiltSide right, string leftChannelId, string rightChannelId)
+    {
+        var problems = new List<string>();
+
+        // The subwoofer requires at least three of its nine points (Req. 11.2): the points that made a valid pair on
+        // either side are the ones the sub really delivered.
+        var subPoints = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (JunctionPoint point in left.Side.Points)
+        {
+            subPoints.Add(point.PointId);
+        }
+
+        foreach (JunctionPoint point in right.Side.Points)
+        {
+            subPoints.Add(point.PointId);
+        }
+
+        if (subPoints.Count < CaptureProtocol.SubwooferMinimumPoints)
+        {
+            var refused = left.Refusals.Concat(right.Refusals)
+                .Where(refusal => CaptureProtocol.SubwooferPoints.Contains(refusal.PointId, StringComparer.Ordinal))
+                .Select(refusal => $"{DescribeRefusal(refusal)}")
+                .ToArray();
+            string detail = refused.Length > 0 ? " Recusas: " + string.Join(" | ", refused) : string.Empty;
+            problems.Add(
+                $"o subwoofer tem {subPoints.Count} ponto(s) utilizável(is) e o protocolo pede ao menos " +
+                $"{CaptureProtocol.SubwooferMinimumPoints}.{detail}");
+        }
+
+        AppendMissingPoints(problems, left, leftChannelId, "o midbass esquerdo");
+        AppendMissingPoints(problems, right, rightChannelId, "o midbass direito");
+
+        return problems.Count == 0
+            ? null
+            : "A rodada está incompleta para a junção do sub: " + string.Join(" | ", problems);
+    }
+
+    // A midbass channel needs EVERY driver point of the protocol; a missing or refused one refuses the round, with the
+    // reason and the capture ids of that point.
+    private static void AppendMissingPoints(
+        List<string> problems, BuiltSide built, string channelId, string description)
+    {
+        var presented = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JunctionPoint point in built.Side.Points)
+        {
+            presented.Add(point.PointId);
+        }
+
+        foreach (string required in CaptureProtocol.DriverPoints)
+        {
+            if (presented.Contains(required))
+            {
+                continue;
+            }
+
+            SideRefusal? refusal = built.Refusals.FirstOrDefault(
+                candidate => string.Equals(candidate.PointId, required, StringComparison.Ordinal));
+            problems.Add(refusal is null
+                ? $"{description} ('{channelId}') não tem captura no ponto obrigatório '{required}'."
+                : $"{description} ('{channelId}') no ponto obrigatório '{required}': {DescribeRefusal(refusal)}");
+        }
+    }
+
+    private static string DescribeRefusal(SideRefusal refusal) =>
+        $"ponto '{refusal.PointId}' ({string.Join(", ", refusal.CaptureIds)}): {refusal.Reason}";
 
     /// <summary>A pair of captures the junction could not use, and why (Req. 13.15).</summary>
     /// <param name="PointId">The canonical physical point.</param>
@@ -514,11 +624,12 @@ public static class WizardEndpoints
                 continue;
             }
 
-            if (!TryCanonicalPoint(capture.PointId, out string pointId))
+            if (!TryCanonicalPoint(capture.PointId, channelId, out string pointId))
             {
                 refusals.Add(new SideRefusal(
                     capture.PointId, new[] { capture.Id },
-                    $"'{capture.PointId}' não é um ponto físico do protocolo (p1–p9 ou pa1–pa3)."));
+                    $"'{capture.PointId}' não é um ponto físico do protocolo do canal '{channelId}' (p1–p9 ou pa1–pa3, " +
+                    "com o prefixo do próprio canal quando houver)."));
                 continue;
             }
 
@@ -538,11 +649,27 @@ public static class WizardEndpoints
     }
 
     /// <summary>
-    /// The canonical physical point of a capture's point id: the whole id when it is already a protocol point, otherwise its
-    /// last dash-separated segment when that segment is one. A suffixed id that is not a protocol point is not canonical.
+    /// The canonical physical point of a capture's point id (Req. 3.3, 13.15): the whole id when it already is a protocol
+    /// point, otherwise a channel-prefixed id whose SUFFIX is a protocol point AND whose prefix names the channel the
+    /// capture really belongs to. A bare suffix match is not enough: "outro-p5", "x-p5" or a point of another channel
+    /// would otherwise collapse onto p5 and two different physical places would share one. Anything else is not canonical.
     /// </summary>
+    /// <param name="pointId">The capture's point id.</param>
+    /// <param name="canonical">The canonical point, when the id names one.</param>
     /// <exception cref="ArgumentException">The point id is null or empty.</exception>
-    public static bool TryCanonicalPoint(string? pointId, out string canonical)
+    public static bool TryCanonicalPoint(string? pointId, out string canonical) =>
+        TryCanonicalPoint(pointId, channelId: null, out canonical);
+
+    /// <summary>
+    /// The canonical physical point of <paramref name="pointId"/> for a capture of <paramref name="channelId"/>: the whole
+    /// id when it is a protocol point, otherwise its suffix when that suffix is a protocol point AND the prefix before the
+    /// last dash names this same channel. A suffix that follows a prefix of another channel is refused, so a point is only
+    /// canonical when the identity of the place is proven by both parts of the id (Req. 3.3, 13.15).
+    /// </summary>
+    /// <param name="pointId">The capture's point id.</param>
+    /// <param name="channelId">The channel the capture belongs to; null reads a suffix without proving the prefix.</param>
+    /// <param name="canonical">The canonical point, when the id names one.</param>
+    public static bool TryCanonicalPoint(string? pointId, string? channelId, out string canonical)
     {
         canonical = string.Empty;
         if (string.IsNullOrWhiteSpace(pointId))
@@ -557,17 +684,33 @@ public static class WizardEndpoints
         }
 
         int dash = pointId.LastIndexOf('-');
-        if (dash >= 0 && dash + 1 < pointId.Length)
+        if (dash < 0 || dash + 1 >= pointId.Length)
         {
-            string suffix = pointId[(dash + 1)..];
-            if (IsProtocolPoint(suffix))
-            {
-                canonical = suffix;
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        string suffix = pointId[(dash + 1)..];
+        if (!IsProtocolPoint(suffix))
+        {
+            return false;
+        }
+
+        // The prefix must name THIS channel: "mb-l-p5" is canonical only for the channel whose id is "mb-l". Without that
+        // proof any id ending in "-p5" would collapse onto p5 and two physical points would share one.
+        if (string.IsNullOrWhiteSpace(channelId))
+        {
+            canonical = suffix;
+            return true;
+        }
+
+        string prefix = pointId[..dash];
+        if (!string.Equals(prefix, channelId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        canonical = suffix;
+        return true;
     }
 
     private static bool IsProtocolPoint(string value)
@@ -610,7 +753,12 @@ public static class WizardEndpoints
         return null;
     }
 
-    private static PointSpectrum? PlantOf(
+    /// <summary>
+    /// The plant of <paramref name="capture"/> on the junction's decision grid: its impulse read with the residual chain
+    /// divided out bin by bin BEFORE the 1/6-octave average, with the same verified rotation law the synthesis will apply
+    /// (Req. 11.6, 11.12). Null with the reason, in Portuguese, when the chain makes the prediction indeterminate.
+    /// </summary>
+    public static PointSpectrum? PlantOf(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
@@ -638,14 +786,17 @@ public static class WizardEndpoints
             DeclaredChain residual = project.ResidualChainFor(roundId, capture.ChannelId, capture.Id, documents);
 
             // The divisor is the residual chain's own response on the SAME grid the reader uses, realized with the
-            // profile's verified law and its verified Bessel corner scale, so a stage is neither kept nor removed twice.
+            // profile's verified law and its verified Bessel corner scale — the SAME law object the synthesis multiplies
+            // the plant by, passed explicitly. A divisor realized with a different law than the simulator's would model a
+            // device nobody dialled, because a rotation's realized filter depends on the law's order, Q and reference
+            // (Req. 11.6, 11.12, 12.7).
             double[] grid = JunctionReader.GridOf(junction);
             IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
             double besselScale = ChainSimulator.BesselCornerScaleOf(profile);
             Complex[] divisor = residual.IsTransparent
                 ? []
                 : Resonalyze.Tuning.Quality.ChainDeembedder.ChainResponse(
-                    grid, residual, profile.Grid.ProcessorSampleRateHz, besselScale);
+                    grid, residual, profile.Grid.ProcessorSampleRateHz, besselScale, law);
 
             return JunctionReader.ReadDivided(complex, capture.SampleRateHz, junction, divisor);
         }
@@ -656,13 +807,22 @@ public static class WizardEndpoints
         }
     }
 
-    private static double LargestInternalDelayMs(
-        ProjectSnapshot project, string roundId, params ChannelSetup[] others)
+    // The largest delay already dialled on the FRONT block: every channel that is not the subwoofer, not only the two
+    // midbasses. The candidate's common shift is added on top of the front's own delays, so the ceiling the sweep must
+    // respect belongs to the front as a whole — omitting the midrange's or the tweeter's delay would let the solver
+    // propose a front shift that pushes one of those channels past the device's delay ceiling (Req. 14.1, 14.6).
+    private static double LargestInternalDelayMs(ProjectSnapshot project, string roundId, string subwooferChannelId)
     {
         double largest = 0.0;
         string? versionId = project.ConfigVersionOfRound(roundId)?.Id;
-        foreach (ChannelSetup channel in others)
+        foreach (ChannelSetup channel in project.Car.Channels)
         {
+            if (string.Equals(channel.ChannelId, subwooferChannelId, StringComparison.Ordinal) ||
+                channel.Role == ChannelRole.Subwoofer)
+            {
+                continue;
+            }
+
             ChannelConfig? config = project.ChannelConfigFor(versionId, channel.ChannelId);
             if (config is not null && config.DelayMs > largest)
             {

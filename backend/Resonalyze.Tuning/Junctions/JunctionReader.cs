@@ -135,9 +135,11 @@ public static class JunctionReader
 
     /// <summary>
     /// Reads <paramref name="ir"/> on the class's grid and then DIVIDES it by <paramref name="divisor"/> — the residual chain
-    /// the capture still carries — before the 1/6-octave averaging, so the plant the simulator multiplies is the driver and
-    /// the cabin without the DSP the capture already played (Req. 11.6, 11.12). A bin where the divisor carries almost
-    /// nothing (below <paramref name="floorDb"/> of its own peak) becomes null, so a ratio of noise never reaches a metric.
+    /// the capture still carries — bin by bin, BEFORE the 1/6-octave vector averaging, so the plant the simulator multiplies
+    /// is the driver and the cabin without the DSP the capture already played (Req. 11.6, 11.12). The order is the
+    /// contract: averaging first and dividing the average would compute mean(H·D)/D, which for a chain that varies in
+    /// frequency is not mean(H). A bin where the divisor carries almost nothing (below <paramref name="floorDb"/> of its
+    /// own peak) is masked to null before the average, so a ratio of noise never enters a metric.
     /// </summary>
     /// <param name="ir">The impulse response, t = 0 at the loopback reference.</param>
     /// <param name="sampleRateHz">Its rate.</param>
@@ -153,13 +155,13 @@ public static class JunctionReader
         IReadOnlyList<Complex>? divisor,
         double floorDb = Resonalyze.Tuning.Quality.ChainDeembedder.FloorDb)
     {
-        PointSpectrum raw = ReadRaw(ir, sampleRateHz, junctionClass);
+        Complex?[] bins = RawBins(ir, sampleRateHz, junctionClass);
         if (divisor is not { Count: > 0 })
         {
-            return raw;
+            return Finish(bins, junctionClass, sampleRateHz);
         }
 
-        if (divisor.Count != raw.Count)
+        if (divisor.Count != bins.Length)
         {
             throw new ArgumentException("O divisor precisa estar na mesma grade da leitura.", nameof(divisor));
         }
@@ -175,10 +177,13 @@ public static class JunctionReader
         }
 
         double floor = peak * Math.Pow(10.0, floorDb / 20.0);
-        var divided = new Complex?[raw.Count];
-        for (int i = 0; i < raw.Count; i++)
+
+        // The division happens on the RAW bins, one per grid point, and only then the 1/6-octave vector average: dividing
+        // the averaged reading would compute mean(H·D)/D, which is not mean(H) whenever the chain varies in frequency.
+        var divided = new Complex?[bins.Length];
+        for (int i = 0; i < bins.Length; i++)
         {
-            Complex? value = raw.Values[i];
+            Complex? value = bins[i];
             Complex chain = divisor[i];
             double magnitude = chain.Magnitude;
             if (value is not { } sample || !(magnitude >= floor) || !(peak > 0.0) || magnitude <= 0.0)
@@ -191,13 +196,17 @@ public static class JunctionReader
             divided[i] = double.IsFinite(ratio.Real) && double.IsFinite(ratio.Imaginary) ? ratio : null;
         }
 
-        return new PointSpectrum(raw.FrequenciesHz, Array.AsReadOnly(divided), sampleRateHz);
+        return Finish(divided, junctionClass, sampleRateHz);
     }
 
     /// <summary>The raw (undivided) read of <paramref name="ir"/> on the class's grid, before the vector averaging.</summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The rate is not positive.</exception>
-    public static PointSpectrum ReadRaw(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass)
+    public static PointSpectrum ReadRaw(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass) =>
+        Finish(RawBins(ir, sampleRateHz, junctionClass), junctionClass, sampleRateHz);
+
+    // The transform of the windowed segment at every point of the class's grid, before the 1/6-octave average.
+    private static Complex?[] RawBins(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass)
     {
         ArgumentNullException.ThrowIfNull(ir);
         ArgumentNullException.ThrowIfNull(junctionClass);
@@ -224,6 +233,13 @@ public static class JunctionReader
             }
         }
 
+        return raw;
+    }
+
+    // The published reading: the class's grid with the raw bins averaged over the 1/6-octave window.
+    private static PointSpectrum Finish(Complex?[] raw, JunctionClass junctionClass, int sampleRateHz)
+    {
+        double[] grid = GridOf(junctionClass);
         return new PointSpectrum(
             Array.AsReadOnly(grid), Array.AsReadOnly(AverageOverOctave(grid, raw)), sampleRateHz);
     }

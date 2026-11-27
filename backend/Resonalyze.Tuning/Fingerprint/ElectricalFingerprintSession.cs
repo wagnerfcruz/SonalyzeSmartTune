@@ -74,6 +74,7 @@ public static class ElectricalFingerprintSession
         }
 
         var besselRatios = new List<double>();
+        var verifiedFilterFits = new List<FilterFitResult>(2);
         FilterFitResult? besselWorst = null;
 
         foreach (FingerprintStep step in plan)
@@ -97,7 +98,7 @@ public static class ElectricalFingerprintSession
                     case FingerprintTestKind.Filter:
                         updated = FitFilterStep(
                             updated, step, capture, bypassResponse, processorRate, fits,
-                            besselRatios, out FilterFitResult? besselFit);
+                            besselRatios, verifiedFilterFits, out FilterFitResult? besselFit);
                         if (besselFit is not null &&
                             (besselWorst is null || Math.Abs(besselFit.FrequencyRatio - 1.0) > Math.Abs(besselWorst.FrequencyRatio - 1.0)))
                         {
@@ -116,6 +117,21 @@ public static class ElectricalFingerprintSession
             {
                 messages.Add($"A configuração '{step.Title}' não pôde ser ajustada: {exception.Message}");
             }
+        }
+
+        // The filter grid is a fact about the UNIT, not about one setting: one approved step is consistent with a device
+        // that happens to get that family and slope right and nothing else. Only when at least TWO approved fits agree on
+        // the same family and slope does the fact become verified (Req. 12.2, 12.6). The error carried is the worst of the
+        // agreeing fits, so the fact never claims a tighter bound than the evidence supports.
+        if (ConsistentFilterGrid(verifiedFilterFits) is { } gridError)
+        {
+            updated = updated.WithFingerprint(DeviceFactKeys.FilterGrid, updated.FilterGrid.Value, gridError);
+        }
+        else if (verifiedFilterFits.Count == 1)
+        {
+            messages.Add(
+                "Uma única configuração de filtro foi aprovada: o fato da grade de filtros ficou como estava, porque " +
+                "uma etapa só não distingue a grade real do aparelho de um acerto isolado. Meça ao menos duas.");
         }
 
         updated = FitRotations(updated, plan, byStep, bypassResponse, processorRate, fits, messages);
@@ -147,6 +163,7 @@ public static class ElectricalFingerprintSession
         int processorRate,
         List<FingerprintFit> fits,
         List<double> besselRatios,
+        List<FilterFitResult> verifiedFits,
         out FilterFitResult? besselFit)
     {
         besselFit = null;
@@ -207,8 +224,10 @@ public static class ElectricalFingerprintSession
 
         if (verified)
         {
-            // The grid itself is confirmed: the family and slope dialled are the ones the unit realizes.
-            profile = profile.WithFingerprint(DeviceFactKeys.FilterGrid, profile.FilterGrid.Value, fit.Error);
+            // ONE approved step is evidence about that step, not about the whole grid: the fact is promoted only after
+            // TWO approved fits agree (see Run), so a single lucky or misconfigured measurement cannot declare the device's
+            // whole filter grid verified (Req. 12.2, 12.6).
+            verifiedFits.Add(fit);
         }
 
         if (verified && nominal.Family == CrossoverFilterFamily.Bessel)
@@ -375,6 +394,18 @@ public static class ElectricalFingerprintSession
                 message));
         }
 
+        // With ONE reference frequency the fit is ambiguous between a law stated at the channel's crossover and one stated
+        // at a fixed frequency: they are the same filter there, so a verified error does not identify which the unit
+        // realizes. The fact stays unverified until a second crossing separates them (Req. 12.3).
+        if (fit.Verified && !twoReferences)
+        {
+            messages.Add(
+                "A rotação foi ajustada dentro do limite, mas com uma referência só a lei que acompanha o crossover e a " +
+                "de referência fixa são indistinguíveis: o fato da lei de rotação ficou como estava. Meça nos dois " +
+                "crossovers do plano.");
+            return profile;
+        }
+
         return fit.Verified
             ? profile.WithFingerprint(DeviceFactKeys.RotationLaw, fit.BestLaw.Fact, fit.Error)
             : profile;
@@ -393,6 +424,31 @@ public static class ElectricalFingerprintSession
         }
 
         return seen.Count;
+    }
+
+    // The error of the filter fact, from the approved fits: TWO approved steps are needed — each one already recovered
+    // its own dialled family and slope, so two of them are evidence that the unit realizes what is dialled, not that one
+    // setting happened to fit — and the worst error among them is carried, so the fact never claims a tighter bound than
+    // the evidence supports. Null when the evidence is a single step, which leaves the fact exactly as it was.
+    private static FitError? ConsistentFilterGrid(IReadOnlyList<FilterFitResult> verifiedFits)
+    {
+        if (verifiedFits.Count < 2)
+        {
+            return null;
+        }
+
+        FitError worst = verifiedFits[0].Error;
+        for (int i = 1; i < verifiedFits.Count; i++)
+        {
+            FitError error = verifiedFits[i].Error;
+            worst = new FitError(
+                Math.Max(worst.MagnitudeRmsDb, error.MagnitudeRmsDb),
+                Math.Max(worst.MagnitudeMaxDb, error.MagnitudeMaxDb),
+                Math.Max(worst.PhaseRmsDeg, error.PhaseRmsDeg),
+                Math.Max(worst.PhaseMaxDeg, error.PhaseMaxDeg));
+        }
+
+        return worst;
     }
 
     private static string DescribeLaw(RotationLawFact fact) => fact.Kind switch

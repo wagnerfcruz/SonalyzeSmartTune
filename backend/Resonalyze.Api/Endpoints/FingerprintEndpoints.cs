@@ -256,7 +256,7 @@ public static class FingerprintEndpoints
             ProtectiveHpfKind: "Off",
             Kind: CaptureKind.Electrical,
             ProfileRevision: $"preset:{profile.PresetId}",
-            RotationLawRevision: profile.RotationLaw.Status.ToString());
+            RotationLawRevision: PhaseRotationLaws.RevisionOf(profile));
 
         NativeCaptureResult captured;
         try

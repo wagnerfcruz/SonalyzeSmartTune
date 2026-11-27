@@ -421,6 +421,13 @@ public sealed class FingerprintAndJunctionContractTests
         Assert.True(WizardEndpoints.TryCanonicalPoint("pa2", out string passenger));
         Assert.Equal("pa2", passenger);
 
+        // With the channel known, the prefix must name it: "mb-l-p5" belongs to "mb-l", not to another channel, and an
+        // arbitrary prefix ending in "-p5" is not that point (Req. 3.3, 13.15).
+        Assert.True(WizardEndpoints.TryCanonicalPoint("mb-l-p5", "mb-l", out string own));
+        Assert.Equal("p5", own);
+        Assert.False(WizardEndpoints.TryCanonicalPoint("mb-l-p5", "mb-r", out _));
+        Assert.False(WizardEndpoints.TryCanonicalPoint("x-p5", "mb-l", out _));
+
         // A suffix that is not a protocol point is not a canonical point: two different captures cannot silently share one.
         Assert.False(WizardEndpoints.TryCanonicalPoint("mb-l-driver", out _));
         Assert.False(WizardEndpoints.TryCanonicalPoint("p10", out _));
