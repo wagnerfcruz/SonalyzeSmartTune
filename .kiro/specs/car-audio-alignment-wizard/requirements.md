@@ -276,6 +276,8 @@ Princípio de projeto: a ferramenta descreve e o ouvido decide. O motor sempre m
 8. IF um Canal não completou os Pontos_de_Microfone exigidos com Capturas aprovadas, THEN THE Assistente SHALL bloquear a etapa de solução e listar os pontos que faltam.
 9. THE Protocolo_de_Captura SHALL medir o subwoofer com varredura a partir de 10 Hz, para que a queda abaixo de 20 Hz possa ser avaliada.
 10. WHILE o Canal do subwoofer não tem passa-altas declarado, THE Assistente SHALL exigir que o usuário confirme que nenhum subsônico está ativo no DSP antes da primeira Captura do sub.
+11. THE Projeto SHALL preservar o banco PEQ por Canal em ordem de slot, com tipo, frequência em Hz, ganho em dB, Q/convenção, bypass e origem da declaração. Um campo ausente em v1 SHALL ser lido como desconhecido, distinto de vazio confirmado e de banco conhecido.
+12. THE Motor_de_Ajuste SHALL descontar cada estágio elétrico uma única vez a partir dos estágios já compensados, da taxa de realização e da revisão de perfil/lei registrados na Captura. Para rotação ativa, divisão e síntese SHALL usar a mesma lei verificada da Tarefa 9 ou indicar previsão indisponível.
 
 ### Requirement 12: Impressão elétrica do processador
 
@@ -313,6 +315,8 @@ Princípio de projeto: a ferramenta descreve e o ouvido decide. O motor sempre m
 12. THE Avaliador_de_Juncao SHALL ler as respostas com as janelas próprias do método, independentes da Suavizacao_de_Exibicao: abaixo de 1 kHz, de 5 ms antes a 500 ms depois do pico, com cauda cosseno de 10 %, média vetorial de 1/6 de oitava e 96 pontos por oitava; a partir de 1 kHz, de 1 ms antes a 4 ms depois do pico, com cauda meia-Hann nos últimos 2 ms.
 13. FOR ALL pares de respostas e delays, a Perda_de_Soma SHALL ficar abaixo ou igual a 0 dB, a Largura_30 SHALL ficar entre 0 e a largura da banda de análise e a soma de potência SHALL ficar abaixo ou igual a +3,02 dB.
 14. FOR ALL respostas a, a Juncao de a com ela mesma SHALL ter Largura_30 igual à largura total da banda de análise e Perda_de_Soma igual a 0 dB.
+15. THE Avaliador_de_Juncao SHALL aceitar para soma de vias e decisão de fase somente IRs de fase medida com referência temporal comum no mesmo ponto físico, após os portões de somabilidade. MMM e IR de fase mínima SHALL ser recusadas com motivo.
+16. THE Avaliador_de_Juncao SHALL informar mediana, dispersão e pior caso do atraso de grupo residual em ms na sobreposição útil, ou motivo de indisponibilidade quando a fase não sustenta a estimativa.
 
 ### Requirement 14: Solução da junção sub↔midbass
 
@@ -368,6 +372,7 @@ Princípio de projeto: a ferramenta descreve e o ouvido decide. O motor sempre m
 6. THE Servico_Wizard SHALL produzir resultados idênticos para entradas idênticas.
 7. THE Suite_Sintetica SHALL gerar o carro do usuário com portas traseiras e um sub realista no porta-malas, nos Pontos_de_Microfone p1 a p9 e pa1 a pa3 com variação de posição, mantendo inalterada a suíte padrão de 10 canais.
 8. FOR ALL soluções do Servico_Wizard sobre a Suite_Sintetica, todos os delays SHALL ficar entre 0 e 20 ms, o sub SHALL ter o menor delay, a Perda_de_Soma das Juncoes SHALL melhorar em relação à v0 e os traseiros SHALL chegar pelo menos 10 ms depois da frente.
+9. THE Servico_Wizard SHALL propagar a intenção de sessão e, ao referenciar um acerto existente, seu ID de versão explícito, independente da versão da rodada bruta. Folha e verificação SHALL conservar essas referências e a base da variante.
 
 ### Requirement 17: Preenchimento traseiro
 
@@ -419,6 +424,7 @@ Princípio de projeto: a ferramenta descreve e o ouvido decide. O motor sempre m
 11. THE Diagnostico_Grave_Traseiro SHALL associar a cada achado uma ação concreta com valores (por exemplo, "Atrase toda a frente em +14,29 ms").
 12. THE Diagnostico_Grave_Traseiro SHALL ordenar os achados nesta prioridade: subsônico não declarado, Salto_de_Ciclo, Largura_30 estreita, nível do sub, Vazamento_do_Sub, distorção, vibração, suporte do midbass e corte excessivo; dentro da mesma prioridade, pela gravidade.
 13. IF nenhuma verificação dispara, THEN THE Diagnostico_Grave_Traseiro SHALL informar que nenhuma causa foi encontrada e listar os valores verificados.
+14. THE Diagnostico_Grave_Traseiro SHALL reportar o atraso residual disponível e associar cada harmônica medida de ordem n à fundamental f e à frequência irradiada n·f em Hz. O estado “localização frontal confirmada por escuta” SHALL exigir evidência de escuta da configuração avaliada; a previsão só pode indicar “junção prevista robusta”.
 
 ### Requirement 20: Assistente — configuração e captura guiada
 
@@ -450,6 +456,7 @@ Princípio de projeto: a ferramenta descreve e o ouvido decide. O motor sempre m
 7. WHEN o usuário exporta a Folha_STEG, THE SmartTune SHALL gerar arquivos JSON e CSV e gravar a configuração como nova Versao_de_Configuracao do Projeto.
 8. FOR ALL Folhas_STEG, gerar o JSON e lê-lo de volta SHALL produzir a mesma folha (ida e volta).
 9. FOR ALL Folhas_STEG, gerar o CSV e lê-lo de volta SHALL produzir a mesma folha (ida e volta).
+10. THE SmartTune SHALL preservar no resultado estruturado comum à folha, ao ajuste fino, à verificação e à auditoria os IDs de base e candidato, a revisão do perfil, a condição de medição e cada métrica com unidade e valor ou motivo de indisponibilidade, antes da formatação.
 
 ### Requirement 22: Ajuste fino manual de junção
 
@@ -476,6 +483,7 @@ Princípio de projeto: a ferramenta descreve e o ouvido decide. O motor sempre m
 2. WHEN a diferença entre a soma prevista e a medida fica em até 1 dB em cada banda de Juncao, THE Verificador SHALL aprovar a verificação.
 3. IF a diferença passa de 1 dB em alguma banda de Juncao, THEN THE Verificador SHALL sugerir causas prováveis (valor digitado errado, polaridade, Rodada diferente e posição do microfone), ordenadas pela parte da diferença que cada causa explica.
 4. THE Verificador SHALL apresentar as 3 melhores Variantes para audição A/B com níveis igualados, informando o ajuste de nível de cada uma no passo de ganho do Perfil_DSP e a diferença residual na banda de 100 Hz a 10 kHz, que fica em no máximo metade do passo de ganho.
+5. THE Verificador SHALL aceitar IDs de canal ou grupo com composição identificável, inclusive L, R e ALL, além dos quatro SumKind existentes, vinculando cada comparação à configuração aplicada e ao ponto físico correspondente.
 
 ### Requirement 24: CLI de auditoria
 

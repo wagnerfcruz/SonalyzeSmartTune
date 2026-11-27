@@ -383,6 +383,11 @@ public static class ChainSimulator
 }
 ```
 
+- **Entrada da simulação.** A rodada identifica a configuração medida. `DeclaredChain.From` conserva o estado do banco PEQ e a ordem dos slots. O divisor complexo (`ChainResponse`) e a máscara de magnitude (`ChainMagnitude`, piso de −40 dB) incluem a resposta dos slots ativos na convenção de Q declarada. Bypass tem resposta unitária. `IsTransparent` só admite identidade quando toda a cadeia é conhecida e efetivamente transparente. Um banco ausente em v1 abre como desconhecido e as previsões que dependem dele ficam indeterminadas até a declaração.
+- **Estágios residuais.** A captura identifica os estágios já removidos (inclusive HPF no caminho de `NativeCaptureService`), a taxa de realização elétrica e a revisão do perfil/lei usados. O divisor contém apenas os estágios ainda presentes. Na síntese, aplicar toda a cadeia candidata. Usar a mesma `IPhaseRotationLaw` verificada pela T9 nas duas operações quando houver rotação. Se a procedência legada for ambígua, sinalizar a previsão afetada. Uma IR intacta e sua equivalente já compensada devem gerar a mesma previsão nos bins válidos.
+- **Par admissível.** Após a regra da T8, conferir o ponto físico e a referência temporal comum de cada par. Magnitude estatística e IR de fase mínima são inelegíveis para soma complexa e decisão de fase, qualquer que seja a origem da captura.
+- **Atraso de grupo residual.** Para cada ponto, na sobreposição útil das vias simuladas, estimar −1000/(2π) vezes a inclinação local da fase relativa desembrulhada (rad/Hz, via inferior sobre superior). Excluir nulos e trechos sem fase confiável antes de diferenciar. Resumir as amostras válidas por lado em ms com mediana, desvio absoluto mediano e maior módulo. Com suporte insuficiente, devolver valor indisponível e motivo. A leitura complementa o diagnóstico e conserva o ranking existente.
+
 - **Cruzamento_Acustico:** primeira descida de zero de (L_inf − L_sup) em dB dentro da janela de cruzamento, sobre a magnitude RMS dos pontos (só para localizar a coluna). As larguras usam essa coluna em todos os pontos.
 - **Largura_30:** Δφ = arg(b·conj(a)) em (−180°, 180°]; corre para os dois lados a partir da coluna enquanto |Δφ| ≤ 30°; largura = (pontos − 1)/96 oitava, ou 0 se a própria coluna falha.
 - **Perda_de_Soma:** média de 20·log10(|a+b| / (|a|+|b|)) sobre [fx/√2, fx·√2].
@@ -442,6 +447,8 @@ public static class CrossoverCandidateSpace
 - `RearFillPlanner.Plan(front, rears, profile)`: ganho = −12 dB padrão dentro de [−15, −10] em relação ao nível da frente, quantizado; passa-altas de proteção (padrão Butterworth 12 dB/oct em 120 Hz, ajustável); delay = ticks(chegada alinhada da frente + 15 ms − chegada do traseiro), limitado ao teto; informa o deslocamento efetivo e avisa abaixo de 10 ms. Recebe a frente congelada e não devolve nada que a altere.
 - `TuningWizardService.Solve(WizardSolveRequest) → WizardSolution` (API): protocolo e portões → `CrossoverPlanner` → `AutoAlignmentService` + `FrontJunctionRefiner` → `SubIntegrationSolver` (bloco frontal refinado) → normalização (sub = 0) → `RearFillPlanner` → `LevelPlanner` → reavaliação. Os canais traseiros são separados antes da primeira etapa da frente. O registro de decisões é texto em português. Coleções são ordenadas por chave ordinal e não há fontes de aleatoriedade sem semente, o que garante o determinismo.
 
+O pedido de solução distingue a intenção de novo ajuste da referência a um acerto existente. Neste último caso, exigir a versão explícita do preset atual. A versão da captura vem de `RoundDocument.ConfigVersionId`; a versão da qual deriva uma variante continua em `VariantDocument.BaseConfigVersionId`. Carregar um projeto antigo não atribui automaticamente o preset atual à v0.
+
 #### C5. Curva-alvo e níveis (tarefa 13)
 
 - `TargetCurve.FromRewText(string)` via `FrequencyResponseTextFile.TryParse` (motivo em português na falha), reamostrada na Grade_Log por interpolação linear em log f e normalizada para 0 dB em 1 kHz. `TargetCurve.Parametric(lfBoostDb, lfCornerHz = 100, tiltDbPerDecade)`: prateleira de graves de 2ª ordem (S = 1) somada a tilt·log10(f/1000) e normalizada em 1 kHz. `TargetCurve.ToRewText()` grava o formato `.txt` de resposta em frequência que o leitor aceita.
@@ -450,6 +457,8 @@ public static class CrossoverCandidateSpace
 #### C6. Diagnóstico do grave no porta-malas (tarefa 14)
 
 `TrunkBassDiagnosis.Run(DiagnosisInputs) → IReadOnlyList<DiagnosisFinding>` usa o Solucionador_Sub (melhor candidato e o candidato correspondente à configuração atual), o Planejador_de_Crossover (vazamento e 130–250 Hz), o Planejador_de_Nivel (nível do sub), os registros de distorção e o detector de subsônico. Limiares e ações estão na tabela de constantes. A ordenação usa (prioridade, −gravidade, código) e a mensagem de ação traz os números (ms, dB, Hz).
+
+O diagnóstico consome o atraso residual de C1 e anota, para cada componente harmônico medido, ordem, fundamental e frequência irradiada (n·f em Hz). THD agregada não identifica ordem. A saída distingue “junção prevista robusta” e “localização frontal confirmada por escuta”; a segunda exige um relato de escuta associado ao candidato.
 
 ### Marco D — experiência guiada e validação
 
@@ -463,12 +472,16 @@ public static class CrossoverCandidateSpace
 
 `Resonalyze.Tuning/Sheets`: `DspSheet` (linhas por Canal), `DspSheetJson.Write/Read` e `DspSheetCsv.Write/Read` (separador `;`, decimal com ponto, cabeçalho fixo `canal;nome;delay_ms;delay_cm;polaridade;rotacao_graus;allpass;hp_familia;hp_inclinacao;hp_hz;lp_familia;lp_inclinacao;lp_hz;ganho_db`, campos com `;` ou aspas entre aspas). `POST /api/wizard/export` devolve os dois arquivos e acrescenta a Versao_de_Configuracao.
 
+Antes de formatar, guardar em um contexto comum de T16–19 a intenção, ID do preset atual quando aplicável, IDs de base/candidato, revisão do perfil e condição da medição (rodada, ponto, canal/grupo e grandeza). Cada métrica leva unidade e valor ou motivo de indisponibilidade. Folha, ajuste fino, A/B e CLI consomem esse resultado; arredondamento e formatação pertencem à apresentação.
+
 #### D3. Ajuste fino de junção (tarefa 17)
 
 - Backend: `POST /api/wizard/junction/evaluate` → `FineTuneEvaluator.Evaluate(junction, config)`, que chama as mesmas funções `ChainSimulator` e `JunctionMetrics` do motor e devolve soma prevista, Largura_30, Margem, Perda, Vale e IR_Filtrada no cursor. `POST /api/wizard/junction/align-at-cursor` → `VirtualCrossoverAnalysis.FindBandLimitedCorrelationDelay(…, centerHz = cursor, passOctaves = 1, …)` e depois `DeviceGrid.ToDelayTicks`. `POST /api/variants` grava a Variante.
 - Frontend: `features/finetune/JunctionFineTune.tsx` com controle de delay em passos de 0,01 ms (marcas dos candidatos e de n·T), ganho no passo do perfil, polaridade, rotação (só com lei verificada), gráfico da soma ao vivo (debounce de 80 ms, cancelamento da requisição anterior), IR_Filtrada das duas vias e "Salvar variante". `deviceGridInput.ts` valida e encaixa a entrada (aceita só k × 0,01 em [0, 20]).
 
 #### D4. Verificação e A/B (tarefa 18)
+
+O alvo da comparação pode ser um canal ou um grupo identificado por ID e membros (inclusive L, R e ALL), além das quatro somas predefinidas. Resolver a composição na versão aplicada e conservar o contexto da solução e a base da variante. As quatro capturas guiadas continuam sendo o protocolo padrão.
 
 - `VerificationService.Verify(VerificationInputs) → VerificationReport`: para cada soma medida (sub+MB L, sub+MB R, frente L+R, sistema), a previsão é a soma dos canais simulados com a versão aplicada no mesmo ponto, a partir das capturas brutas da rodada de origem. Erro = RMS da diferença em dB (leitura de decisão) em cada banda de junção; aprova com ≤ 1 dB em todas.
 - **Causas:** hipóteses simuladas e pontuadas pela fração do erro que explicam (1 − e_depois/e_antes):
@@ -508,7 +521,12 @@ public sealed record FactState(JsonElement Value, FactStatus Status, FitError? E
 public sealed record ConfigVersion(string Id, int Sequence, ConfigKind Kind, DateTimeOffset CreatedUtc, string? Note,
     string? SourceSolutionId, IReadOnlyList<ChannelConfig> Channels);       // Id = "v{Sequence}"
 public sealed record ChannelConfig(string ChannelId, double DelayMs, bool Invert, double GainDb,
-    FilterSetting? HighPass, FilterSetting? LowPass, double? RotationDegrees, AllPassSetting? AllPass, bool FiltersDeclared);
+    FilterSetting? HighPass, FilterSetting? LowPass, double? RotationDegrees, AllPassSetting? AllPass, bool FiltersDeclared, DeclaredPeqBank? PeqBank = null);
+// null legado = desconhecido. Vazio confirmado é uma declaração explícita.
+public sealed record DeclaredPeqBank(PeqDeclarationState State, IReadOnlyList<DeclaredPeqSlot> Slots);
+public sealed record DeclaredPeqSlot(int Slot, PeqBandType Type, double FrequencyHz, double GainDb,
+    double Q, PeqQConvention Convention, bool Bypassed, string DeclarationSource);
+public enum PeqDeclarationState { Unknown, ConfirmedEmpty, Known }
 public sealed record FilterSetting(CrossoverFilterFamily Family, int SlopeDbPerOctave, double FrequencyHz);
 public sealed record AllPassSetting(int Order, double FrequencyHz, double Q);
 
@@ -519,7 +537,10 @@ public sealed record CaptureDocument(
     bool HasLoopbackReference, bool IsMinimumPhase, bool CalibrationApplied,
     double LowFrequencyHz, double HighFrequencyHz, CaptureSource Source,
     double? MicPeakDbfs, double? LoopbackPeakDbfs, bool? Clipping,
-    QualityVerdict? Quality, DistortionRecord? Distortion, DateTimeOffset CreatedUtc);
+    QualityVerdict? Quality, DistortionRecord? Distortion, DateTimeOffset CreatedUtc, CaptureProcessing? Processing = null,
+    string? Quantity = null, string? GroupId = null, IReadOnlyList<string>? MemberChannelIds = null);
+public sealed record CaptureProcessing(IReadOnlyList<string> CompensatedStageIds, int RealizationRateHz,
+    string ProfileRevision, string? RotationLawRevision);
 public sealed record VariantDocument(string Id, string Name, string BaseConfigVersionId, IReadOnlyList<ChannelConfig> Channels, string Origin);
 
 public enum ListeningPosition { Driver, Both }
@@ -606,7 +627,8 @@ public sealed record DiagnosisFinding(FindingKind Kind, int Priority, double Sev
 public enum FindingKind { UndeclaredSubsonic, CycleSkip, NarrowWidth, SubLevelHigh, SubLeak, SubDistortion, SubRattle, WeakMidbassSupport, MidbassOverCut }
 
 public sealed record VerificationReport(bool Passed, IReadOnlyList<SumComparison> Sums, IReadOnlyList<CauseHypothesis> Causes, IReadOnlyList<AbVariant> Ab);
-public sealed record SumComparison(SumKind Kind, string PointId, IReadOnlyList<(string Junction, double RmsErrorDb, double PredictedDipDb, double MeasuredDipDb)> Bands);
+public sealed record SumComparison(SumKind? Kind, string PointId, IReadOnlyList<(string Junction, double RmsErrorDb, double PredictedDipDb, double MeasuredDipDb)> Bands,
+    string? ChannelOrGroupId = null, IReadOnlyList<string>? MemberChannelIds = null);
 public sealed record CauseHypothesis(CauseKind Kind, string? ChannelId, string Description, double ExplainedFraction);
 public enum CauseKind { TypoDelay, TypoGain, TypoFrequency, Polarity, DifferentRound, MicPosition }
 public sealed record AbVariant(string VariantId, string Name, double TrimDb, double ResidualDb);
