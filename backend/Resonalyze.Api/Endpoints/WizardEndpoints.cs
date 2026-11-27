@@ -28,6 +28,8 @@ public sealed record SubCandidateDto(
     double FrontShiftCm,
     bool SubInvert,
     double SubLevelDb,
+    double SubGainDb,
+    double FrontGainDb,
     double MarginOct,
     double WorstWidthOct,
     double MedianWidthOct,
@@ -36,11 +38,32 @@ public sealed record SubCandidateDto(
     double MedianDipDb,
     bool MeetsDipLimit,
     bool RequiresConfirmation,
+    double? RobustNullDb,
+    double? CrossingHz,
+    double? ResidualGroupDelayMs,
+    double? ResidualGroupDelayDispersionMs,
+    string? ResidualGroupDelayReason,
+    double? PowerSumDb,
+    LeakDto? Leak,
     IReadOnlyList<CycleSkipDto> CycleSkips,
     double? TapeSigmas,
+    double? TapeDeltaCm,
     double? RotationDegrees,
     double RotationCostMs,
+    AllPassDto? AllPass,
+    double AllPassCostMs,
     List<double?[]> PredictedSum);
+
+/// <summary>The subwoofer's leak into the midbass's band as the API shows it (Req. 15).</summary>
+public sealed record LeakDto(
+    double? PointDb,
+    double? WorstBandDb,
+    double? AnchorHz,
+    bool Leaks,
+    string? Reason);
+
+/// <summary>An all-pass the candidate dials as the API shows it (Req. 14.10).</summary>
+public sealed record AllPassDto(int Order, double FrequencyHz, double Q);
 
 /// <summary>The subwoofer junction's solution as the API shows it (Req. 14.11).</summary>
 public sealed record SubCandidatesDto(
@@ -174,9 +197,10 @@ public static class WizardEndpoints
             SubLowPass: subConfig?.LowPass,
             MidbassHighPass: project.ChannelConfigFor(project.ConfigVersionOfRound(roundId)?.Id, left.ChannelId)?.HighPass,
             MidbassLowPass: project.ChannelConfigFor(project.ConfigVersionOfRound(roundId)?.Id, left.ChannelId)?.LowPass,
-            SubLevelHighDb: Math.Min(0.0, profile.Grid.Gain.MaxDb));
+            SubLevelHighDb: profile.Grid.Gain.MaxDb);
 
         ArrivalReading arrival = ReadSubArrival(documents, roundId, sub.ChannelId);
+        string? subsonicWarning = SubsonicWarningOf(documents, roundId, sub.ChannelId);
 
         var solveRequest = new SubSolveRequest(
             Left: leftSide,
@@ -189,7 +213,8 @@ public static class WizardEndpoints
                 ? new TapePrior(distance, request.TapeSigmaMs is { } sigma && sigma > 0 ? sigma : JunctionConstants.TapeSigmaMs)
                 : null,
             TopN: request.TopN is { } top && top > 0 ? top : 3,
-            SubArrival: arrival);
+            SubArrival: arrival,
+            SubsonicWarning: subsonicWarning);
 
         SubSolveResult result = SubIntegrationSolver.Solve(solveRequest);
 
@@ -202,6 +227,8 @@ public static class WizardEndpoints
                 candidate.FrontShiftCm,
                 candidate.SubInvert,
                 candidate.SubLevelDb,
+                candidate.SubGainDb,
+                candidate.FrontGainDb,
                 candidate.MarginOct,
                 candidate.WorstWidthOct,
                 candidate.MedianWidthOct,
@@ -210,12 +237,27 @@ public static class WizardEndpoints
                 candidate.MedianDipDb,
                 candidate.MeetsDipLimit,
                 candidate.RequiresConfirmation,
+                Fn(candidate.RobustNullDb),
+                Fn(candidate.CrossingHz),
+                Fn(candidate.ResidualGroupDelayMs),
+                Fn(candidate.ResidualGroupDelayDispersionMs),
+                candidate.ResidualGroupDelayReason,
+                Fn(candidate.PowerSumDb),
+                candidate.Leak is { } leak
+                    ? new LeakDto(
+                        Fn(leak.PointDb), Fn(leak.WorstBandDb), Fn(leak.AnchorHz), leak.Leaks, leak.Reason)
+                    : null,
                 Array.AsReadOnly(candidate.CycleSkips
                     .Select(skip => new CycleSkipDto(skip.IsCycleSkip, skip.Cycles, skip.SubLate, skip.Message))
                     .ToArray()),
-                double.IsFinite(candidate.TapeSigmas) ? candidate.TapeSigmas : null,
+                Fn(candidate.TapeSigmas),
+                Fn(candidate.TapeDeltaCm),
                 candidate.RotationDegrees,
                 candidate.RotationCostMs,
+                candidate.AllPass is { } allPass
+                    ? new AllPassDto(allPass.Order, allPass.FrequencyHz, allPass.Q)
+                    : null,
+                candidate.AllPassCostMs,
                 CurveValue.ToPairs(candidate.PredictedSumDb)));
         }
 
@@ -396,6 +438,40 @@ public static class WizardEndpoints
         {
             return ArrivalReading.Unavailable("A captura do sub não pôde ser lida para a leitura de chegada.");
         }
+    }
+
+    /// <summary>
+    /// The forgotten-subsonic finding for the subwoofer's captures of the round, in Portuguese; null when the detector did
+    /// not fire. It travels with the junction's solution so the user sees it where the candidate is applied (Req. 14.12).
+    /// </summary>
+    public static string? SubsonicWarningOf(
+        IReadOnlyList<CaptureDocument> documents, string roundId, string subChannelId)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+        foreach (CaptureDocument capture in documents)
+        {
+            if (!string.Equals(capture.RoundId, roundId, StringComparison.Ordinal) ||
+                !string.Equals(capture.ChannelId, subChannelId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (capture.Quality is not { } quality)
+            {
+                continue;
+            }
+
+            foreach (QualityCheck check in quality.Checks)
+            {
+                if (check.Status == CheckStatus.Warning &&
+                    string.Equals(check.Code, ForgottenSubsonicDetector.Code, StringComparison.Ordinal))
+                {
+                    return check.Message;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static Dictionary<string, CaptureDocument> CapturesByPoint(

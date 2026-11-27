@@ -18,17 +18,18 @@ public enum ArrivalVerdict
 }
 
 /// <summary>
-/// The subwoofer's arrival as four independent estimators read it (Req. 14.4): the peak, the −20 dB edge, the −30 dB edge
-/// and the peak of the envelope, all in the 30–100 Hz band with a 30 ms gate. The spread between them decides the verdict;
-/// a "mal-posto" reading keeps the estimators empty, because a disagreement that large means none of them is the sub's
-/// arrival.
+/// The subwoofer's arrival as four independent estimators read it (Req. 14.4): the peak of the band-limited waveform, the
+/// leading edge at −20 dB, the leading edge at −30 dB and the peak of the analytic envelope, all in the 30–100 Hz band
+/// through a 30 ms gate. The spread between them — the largest minus the smallest of these very four numbers — decides the
+/// verdict; a "mal-posto" reading keeps the estimators empty, because a disagreement that large means none of them is the
+/// sub's arrival.
 /// </summary>
 /// <param name="Verdict">Whether the estimators are trustworthy.</param>
-/// <param name="PeakMs">The peak's time, in ms; NaN when unavailable.</param>
-/// <param name="Edge20Ms">The −20 dB edge's time, in ms; NaN when unavailable.</param>
-/// <param name="Edge30Ms">The −30 dB edge's time, in ms; NaN when unavailable.</param>
-/// <param name="EnvelopeMs">The envelope peak's time, in ms; NaN when unavailable.</param>
-/// <param name="SpreadMs">The largest difference between the estimators, in ms; NaN when fewer than two exist.</param>
+/// <param name="PeakMs">The band-limited waveform peak's time, in ms; NaN when unavailable.</param>
+/// <param name="Edge20Ms">The −20 dB leading edge's time, in ms; NaN when unavailable.</param>
+/// <param name="Edge30Ms">The −30 dB leading edge's time, in ms; NaN when unavailable.</param>
+/// <param name="EnvelopeMs">The analytic envelope's peak's time, in ms; NaN when unavailable.</param>
+/// <param name="SpreadMs">The largest difference between these four estimators, in ms; NaN when fewer than two exist.</param>
 /// <param name="Reason">Why the reading is unavailable or poorly placed, in Portuguese; null when reliable.</param>
 public sealed record ArrivalReading(
     ArrivalVerdict Verdict,
@@ -56,17 +57,26 @@ public sealed record ArrivalReading(
 }
 
 /// <summary>
-/// The subwoofer's arrival read (Req. 14.4): 30–100 Hz, a 30 ms gate, four independent estimators — the peak, the edge
-/// where the impulse first reaches −20 dB and −30 dB of it, and the peak of its envelope. The spread of the four decides
-/// whether the arrival is trustworthy ("confiável" within 0.15 ms) or the sub is badly placed ("mal-posto"), in which case
-/// the estimators carry no value. This is information only: the solver never uses it to place a delay (Req. 14.3).
+/// The subwoofer's arrival read (Req. 14.4): 30–100 Hz, a 30 ms gate, and four INDEPENDENT estimators of where the impulse
+/// starts — the peak of the band-limited waveform, the leading edge where it first reaches −20 dB of that peak, the leading
+/// edge at −30 dB, and the peak of its analytic envelope. The spread is the difference between the largest and the smallest
+/// of those four published numbers, so the verdict can always be reproduced from the reading itself. "Confiável" within
+/// 0.15 ms, "mal-posto" above it, in which case the estimators carry no value. This is information only: the solver never
+/// uses it to place a delay (Req. 14.3).
 /// </summary>
+/// <remarks>
+/// Inside a 30–100 Hz band a band-limited impulse is a slow lobe, so its leading edges sit milliseconds before its crest:
+/// the four estimators of a clean sub typically spread several milliseconds and the reading is "mal-posto". That is the
+/// honest answer the method wants — for a subwoofer the question "where does this impulse start" is ill-posed, and the
+/// delay is decided by summation, not by an onset. A broad-band capture read with the same code does agree to a fraction
+/// of a millisecond, which is what makes the four estimators a measurement rather than a constant.
+/// </remarks>
 public static class ArrivalTriangulation
 {
     /// <summary>The band the arrival is read in, in Hz (Req. 14.4).</summary>
     public static (double Lo, double Hi) Band { get; } = (30.0, 100.0);
 
-    /// <summary>The gate the arrival is read through, in ms (Req. 14.4).</summary>
+    /// <summary>The gate the arrival is read through, in ms — the TOTAL window, centred on the peak (Req. 14.4).</summary>
     public const double GateMs = 30.0;
 
     /// <summary>
@@ -76,7 +86,7 @@ public static class ArrivalTriangulation
     /// <param name="ir">The impulse response, t = 0 at the loopback reference.</param>
     /// <param name="sampleRateHz">Its rate.</param>
     /// <param name="band">The band to read, in Hz; the design's 30–100 Hz by default.</param>
-    /// <param name="gateMs">The gate length, in ms; 30 by default.</param>
+    /// <param name="gateMs">The gate length, in ms — the total window; 30 by default.</param>
     /// <exception cref="ArgumentNullException"><paramref name="ir"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The rate or the band is invalid.</exception>
     public static ArrivalReading Read(
@@ -105,8 +115,8 @@ public static class ArrivalTriangulation
         }
 
         // The band-limited impulse: a zero-phase mask over the band, the same one the filtered-IR view applies, so the
-        // arrival does not move (Req. 5.11). The four estimators are read on it, inside a gate `gateMs` either side of the
-        // band's peak — clipped to the record, so a capture whose peak sits near its start simply has no pre-roll.
+        // arrival does not move (Req. 5.11). The four estimators are read on it, inside one 30 ms gate centred on the
+        // band-limited peak and clipped to the record.
         IReadOnlyList<double> bandLimited = BandLimit(ir, sampleRateHz, lo, hi);
         int peak = Peak(bandLimited);
         if (peak < 0)
@@ -120,50 +130,19 @@ public static class ArrivalTriangulation
             return ArrivalReading.Unavailable("A captura do sub não tem energia na banda de 30 a 100 Hz.");
         }
 
-        int gateSamples = Math.Max(1, (int)Math.Round(sampleRateHz * gateMs / 1000.0));
-        int gateStart = Math.Max(0, peak - gateSamples);
-        int gateEnd = Math.Min(bandLimited.Count - 1, peak + gateSamples);
+        int gateSamples = Math.Max(4, (int)Math.Round(sampleRateHz * gateMs / 1000.0));
+        int gateStart = Math.Max(0, peak - gateSamples / 2);
+        int gateEnd = Math.Min(bandLimited.Count - 1, gateStart + gateSamples - 1);
 
-        // The four estimators of the design (Req. 14.4) are four ways to locate the SAME event — the centre of the sub's
-        // arrival lobe — and their spread says how confidently that centre is known. They are read on the analytic envelope,
-        // never on the waveform: inside a 30–100 Hz band a waveform reaches its peak a quarter of a cycle after its onset
-        // (8 ms at 30 Hz), and a comparison of onset against peak could never agree to 0.15 ms. Each of the four below
-        // estimates that one centre: the envelope's peak, its parabolic refinement, and the midpoints of its −6 dB and −12 dB
-        // cuts. A symmetric lobe's cut midpoint is its centre, so the four agree exactly on a clean arrival and drift apart
-        // when the lobe is ragged — which is precisely what the verdict reports.
-        double[] envelopeValues = Envelope(bandLimited, gateStart, gateEnd);
-        int envelopePeakIndex = 0;
-        double envelopePeakValue = 0.0;
-        for (int i = 0; i < envelopeValues.Length; i++)
-        {
-            if (envelopeValues[i] > envelopePeakValue)
-            {
-                envelopePeakValue = envelopeValues[i];
-                envelopePeakIndex = i;
-            }
-        }
+        // The four estimators of Req. 14.4, each an independent reading of where the impulse starts: the crest of the
+        // band-limited waveform, the first sample that reaches −20 dB of that crest, the first that reaches −30 dB, and
+        // the crest of the analytic envelope. Their spread is taken over exactly these four published numbers.
+        double peakMs = peak * 1000.0 / sampleRateHz;
+        double edge20Ms = LeadingEdgeMs(bandLimited, gateStart, gateEnd, peakValue, -20.0, sampleRateHz);
+        double edge30Ms = LeadingEdgeMs(bandLimited, gateStart, gateEnd, peakValue, -30.0, sampleRateHz);
+        double envelopeMs = EnvelopePeakMs(bandLimited, gateStart, gateEnd, sampleRateHz);
 
-        if (!(envelopePeakValue > 0.0))
-        {
-            return ArrivalReading.Unavailable("A captura do sub não tem energia na banda de 30 a 100 Hz.");
-        }
-
-        // The four estimators all locate the lobe's centre by an independent reading of the same symmetric lobe: the
-        // envelope's peak, its parabolic refinement, and the midpoints of its −3 dB and −6 dB cuts. Cuts deeper than −6 dB
-        // are avoided on purpose — a 30–100 Hz lobe is only about 9 ms wide, so its skirts are steep and a deeper cut's
-        // midpoint is at the mercy of a single sample, which would make every clean sub look ragged.
-        double envelopePeakMs = (gateStart + envelopePeakIndex) * 1000.0 / sampleRateHz;
-        double refinedPeakMs = ParabolicPeakMs(envelopeValues, envelopePeakIndex, gateStart, sampleRateHz);
-        double midpoint3 = CutMidpointMs(envelopeValues, envelopePeakIndex, envelopePeakValue, -3.0, gateStart, sampleRateHz);
-        double midpoint6 = CutMidpointMs(envelopeValues, envelopePeakIndex, envelopePeakValue, -6.0, gateStart, sampleRateHz);
-
-        // The peak the user reads is where the band-limited waveform crests — the arrival itself. The spread is taken over
-        // the four centre estimators of the envelope lobe, which is what a ragged arrival makes disagree; the waveform's
-        // crest trails the lobe's centre by the band's group delay, a constant of the band, and never enters the spread.
-        int waveformPeak = Peak(bandLimited);
-        double waveformPeakMs = waveformPeak >= 0 ? waveformPeak * 1000.0 / sampleRateHz : envelopePeakMs;
-
-        double[] estimates = { envelopePeakMs, refinedPeakMs, midpoint3, midpoint6 };
+        double[] estimates = { peakMs, edge20Ms, edge30Ms, envelopeMs };
         double spread = Spread(estimates);
         if (!double.IsFinite(spread))
         {
@@ -179,7 +158,7 @@ public static class ArrivalTriangulation
                 "O tempo de chegada não é confiável e não entra na solução.");
         }
 
-        return ArrivalReading.Reliable(waveformPeakMs, midpoint6, midpoint3, refinedPeakMs, spread);
+        return ArrivalReading.Reliable(peakMs, edge20Ms, edge30Ms, envelopeMs, spread);
     }
 
     private static IReadOnlyList<double> BandLimit(
@@ -216,6 +195,47 @@ public static class ArrivalTriangulation
 
         // A record that is all but silent carries no arrival.
         return magnitude > 1e-12 ? peak : -1;
+    }
+
+    // The first sample inside the gate whose magnitude reaches `levelDb` of the peak — the leading edge of the direct
+    // sound, which is what "where does the impulse start" means in this band. NaN when the gate holds none.
+    private static double LeadingEdgeMs(
+        IReadOnlyList<double> samples, int first, int last, double peakValue, double levelDb, int sampleRateHz)
+    {
+        double threshold = peakValue * Math.Pow(10.0, levelDb / 20.0);
+        for (int i = first; i <= last; i++)
+        {
+            if (Math.Abs(samples[i]) >= threshold)
+            {
+                return i * 1000.0 / sampleRateHz;
+            }
+        }
+
+        return double.NaN;
+    }
+
+    // The peak of the analytic envelope of the gated samples: FFT, zero the negative half, double the positive one,
+    // inverse FFT, take the magnitude. The envelope's crest is the lobe's centre, independent of the carrier's phase.
+    private static double EnvelopePeakMs(IReadOnlyList<double> samples, int first, int last, int sampleRateHz)
+    {
+        double[] envelope = Envelope(samples, first, last);
+        if (envelope.Length == 0)
+        {
+            return double.NaN;
+        }
+
+        int peakIndex = 0;
+        double peakValue = 0.0;
+        for (int i = 0; i < envelope.Length; i++)
+        {
+            if (envelope[i] > peakValue)
+            {
+                peakValue = envelope[i];
+                peakIndex = i;
+            }
+        }
+
+        return peakValue > 0.0 ? (first + peakIndex) * 1000.0 / sampleRateHz : double.NaN;
     }
 
     // The envelope of the windowed band-limited impulse, by the analytic signal: FFT, zero the negative half, double the
@@ -266,49 +286,8 @@ public static class ArrivalTriangulation
         return envelope;
     }
 
-    // The envelope's peak refined by a parabola through the three samples around it: the sub-sample centre of a lobe whose
-    // true peak falls between two samples.
-    private static double ParabolicPeakMs(double[] envelope, int peakIndex, int offset, int sampleRateHz)
-    {
-        if (peakIndex <= 0 || peakIndex >= envelope.Length - 1)
-        {
-            return (offset + peakIndex) * 1000.0 / sampleRateHz;
-        }
-
-        double left = envelope[peakIndex - 1];
-        double centre = envelope[peakIndex];
-        double right = envelope[peakIndex + 1];
-        double denominator = left - 2.0 * centre + right;
-        double shift = Math.Abs(denominator) > 1e-12 ? 0.5 * (left - right) / denominator : 0.0;
-        shift = Math.Clamp(shift, -0.5, 0.5);
-        return (offset + peakIndex + shift) * 1000.0 / sampleRateHz;
-    }
-
-    // The midpoint of a lobe's cut at one level: half way between where the envelope last rises past the level before its
-    // peak and where it first falls below it after. A symmetric lobe's midpoint is its centre, so this estimator and the peak
-    // agree exactly when the arrival is clean, and drift apart when it is not.
-    private static double CutMidpointMs(
-        double[] envelope, int peakIndex, double peakValue, double levelDb, int offset, int sampleRateHz)
-    {
-        double threshold = peakValue * Math.Pow(10.0, levelDb / 20.0);
-
-        int left = peakIndex;
-        while (left > 0 && envelope[left - 1] >= threshold)
-        {
-            left--;
-        }
-
-        int right = peakIndex;
-        while (right < envelope.Length - 1 && envelope[right + 1] >= threshold)
-        {
-            right++;
-        }
-
-        double centre = 0.5 * (left + right);
-        return (offset + centre) * 1000.0 / sampleRateHz;
-    }
-
-    // The largest absolute difference between any two finite estimators, or NaN when fewer than two are finite.
+    // The largest absolute difference between any two finite estimators — the spread of exactly the values published — or
+    // NaN when fewer than two are finite.
     private static double Spread(double[] values)
     {
         double lowest = double.PositiveInfinity;

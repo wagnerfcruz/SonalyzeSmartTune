@@ -33,11 +33,7 @@ public sealed class JunctionPropertyTests
             sample.Frequencies[sample.Frequencies.Length - 1] / sample.Frequencies[0]);
         Assert.InRange(width, 0.0, bandOctaves + 1.0 / JunctionConstants.PointsPerOctave);
 
-        var group = new List<(Complex Lower, Complex Upper)>(sample.Lower.Length);
-        for (int i = 0; i < sample.Lower.Length; i++)
-        {
-            group.Add((sample.Lower[i], sample.Upper[i]));
-        }
+        var group = SinglePointGroup(sample.Lower, sample.Upper);
 
         double powerSum = JunctionMetrics.PowerSumDb(group, sample.Frequencies, 0.0, fx);
         Assert.True(powerSum <= 3.02 + Epsilon, $"power sum {powerSum} dB is above +3.02");
@@ -82,8 +78,22 @@ public sealed class JunctionPropertyTests
         Assert.Equal(0.0, loss, 9);
 
         double powerSum = JunctionMetrics.PowerSumDb(
-            new[] { (a[middle], b[middle]) }, frequencies, 0.0, frequencies[middle]);
+            SinglePointGroup(a, b), frequencies, 0.0, frequencies[middle]);
         Assert.InRange(powerSum, -Epsilon, 3.02 + Epsilon);
+    }
+
+    // A power-sum group with one point whose response is `a`/`b` at every frequency of the grid.
+    private static PowerSumGroup SinglePointGroup(Complex[] lower, Complex[] upper)
+    {
+        var lowerValues = new Complex?[lower.Length];
+        var upperValues = new Complex?[upper.Length];
+        for (int i = 0; i < lower.Length; i++)
+        {
+            lowerValues[i] = lower[i];
+            upperValues[i] = upper[i];
+        }
+
+        return new PowerSumGroup("ponto", new[] { lowerValues }, new[] { upperValues });
     }
 
     // Feature: car-audio-alignment-wizard, Property 24: Definição da Margem
@@ -267,46 +277,31 @@ public sealed class JunctionPropertyTests
     [Property(MaxTest = 100)]
     public void ACycleSkipLabelIsAWholeNumberOfCyclesAtTheCrossing(int cycles, bool subLate)
     {
-        // A delay difference of n whole cycles at the crossing is a Salto_de_Ciclo of n cycles, in the direction the sign says;
-        // anything short of a whole cycle (to within a quarter) is not.
+        // A delay difference of n whole cycles at the MEASURED crossing is a Salto_de_Ciclo of n cycles, in the direction
+        // the sign says; anything short of a whole cycle (to within a quarter) is not.
         int count = Math.Abs(cycles % 5) + 1;
-        var junction = JunctionClass.Bass;
-        double fx = (junction.CrossingWindow.Lo + junction.CrossingWindow.Hi) / 2.0;
-        double periodMs = 1000.0 / fx;
 
-        // A positive delta means the candidate's front is later than the better one, so the sub is EARLIER: the label
-        // therefore says "sub adiantado" (not late) for a positive delta.
-        double deltaMs = (subLate ? 1.0 : -1.0) * count * periodMs;
-        SubCandidate candidate = new(
-            FrontShiftTicks: 0,
-            FrontShiftMs: 0.0,
-            FrontShiftCm: 0.0,
-            SubInvert: false,
-            SubLevelDb: 0.0,
-            MarginOct: 0.0,
-            WorstWidthOct: 0.0,
-            MedianWidthOct: 0.0,
-            WorstLossDb: 0.0,
-            MedianLossDb: 0.0,
-            MedianDipDb: 0.0,
-            MeetsDipLimit: true,
-            CycleSkips: Array.Empty<CycleSkip>(),
-            TapeSigmas: double.NaN,
-            RotationDegrees: null,
-            RotationCostMs: 0.0,
-            PredictedSumDb: Array.Empty<Resonalyze.Tuning.Curves.CurveValue>());
+        // The acoustic crossing the junction really has: 70 Hz, not the 117.5 Hz centre of the class's window. A whole
+        // cycle at 70 Hz lasts 14.29 ms, so the period must come from the crossing the ways measured.
+        const double crossingHz = 70.0;
+        double periodMs = 1000.0 / crossingHz;
 
-        CycleSkip label = CycleSkipFor(deltaMs, junction);
+        // Δτ = τ_candidato − τ_melhor. A candidate whose τ is SMALLER than the better one's has the sub LATE.
+        double deltaMs = (subLate ? -1.0 : 1.0) * count * periodMs;
+        CycleSkip label = SubIntegrationSolver.LabelCycleSkipAt(deltaMs, crossingHz);
         Assert.True(label.IsCycleSkip, $"{count} whole cycles ({deltaMs} ms) was not labelled");
         Assert.Equal(count, label.Cycles);
         Assert.Equal(subLate, label.SubLate);
         Assert.False(string.IsNullOrWhiteSpace(label.Message));
 
         // A quarter of a cycle past a whole one is not a cycle skip.
-        double nearMiss = (subLate ? 1.0 : -1.0) * (count + 0.3) * periodMs;
-        Assert.False(CycleSkipFor(nearMiss, junction).IsCycleSkip,
+        double nearMiss = (subLate ? -1.0 : 1.0) * (count + 0.3) * periodMs;
+        Assert.False(SubIntegrationSolver.LabelCycleSkipAt(nearMiss, crossingHz).IsCycleSkip,
             $"{count + 0.3} cycles was labelled as a skip");
-        _ = candidate;
+
+        // The class overload still labels at its window's centre, for the callers that have no measured crossing.
+        double centrePeriodMs = 1000.0 / ((JunctionClass.Bass.CrossingWindow.Lo + JunctionClass.Bass.CrossingWindow.Hi) / 2.0);
+        Assert.True(CycleSkipFor(count * centrePeriodMs, JunctionClass.Bass).IsCycleSkip);
     }
 
     private static double NullOf(MetricPairCase sample)

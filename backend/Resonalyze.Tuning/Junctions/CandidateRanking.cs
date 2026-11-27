@@ -34,10 +34,12 @@ public sealed record RankedEntry(RankedCandidate Candidate, bool BelowDipLimit);
 
 /// <summary>
 /// The candidate ordering (Req. 13.4–13.9): candidates that pass the dip limit come first — and when none does, the
-/// nearest to it leads — then by Margin descending, worst-case Largura_30 descending, then median Largura_30 descending.
-/// Two candidates are a near tie (Req. 13.5) when their Margins differ by less than 0.02 octave and their median losses by
-/// less than 0.1 dB; a near tie is resolved by the smaller |τ|, then by the normal polarity (Req. 13.6), and an exact tie by
-/// the ordinal key. The result is the same for any permutation of the input.
+/// nearest to the −3.5 dB limit leads — then by Margin descending, worst-case Largura_30 descending, then median Largura_30
+/// descending. The near-tie group (Req. 13.5) is formed AGAINST THE LEADER before the final order is laid down: every
+/// candidate whose Margin is within 0.02 octave of the leader's and whose median loss is within 0.1 dB of it is a near tie,
+/// and the whole group is ordered among itself by the smaller |τ|, then by the normal polarity (Req. 13.6), then by the
+/// ordinal key — so a candidate 0.01 octave worse than the leader is not separated from it by the exact comparison. The
+/// result is the same for any permutation of the input.
 /// </summary>
 public static class CandidateRanking
 {
@@ -69,8 +71,8 @@ public static class CandidateRanking
             }
         }
 
-        // The leader is the best candidate by the base order, which never moves: near-tie resolution only decides where
-        // the candidates tied with it go, and never promotes one past it.
+        // The leader is the best candidate by the exact order; the near-tie group is then built around IT, not around
+        // whatever the exact comparison happened to put second.
         RankedCandidate leader = all[0];
         for (int i = 1; i < all.Count; i++)
         {
@@ -80,38 +82,41 @@ public static class CandidateRanking
             }
         }
 
-        all.Sort((left, right) => Compare(left, right, leader, anyPasses));
-
-        var ranked = new List<RankedEntry>(all.Count);
+        // The near-tie group: the leader plus every candidate within the tolerances OF THE LEADER. Inside the group the
+        // tie rules decide; outside it, the exact order does, and the group as a whole stays ahead of every non-member.
+        var nearTies = new List<RankedCandidate>();
+        var others = new List<RankedCandidate>(all.Count);
         for (int i = 0; i < all.Count; i++)
         {
-            ranked.Add(new RankedEntry(all[i], !all[i].MeetsDipLimit));
+            if (ReferenceEquals(all[i], leader) || NearTie(all[i], leader))
+            {
+                nearTies.Add(all[i]);
+            }
+            else
+            {
+                others.Add(all[i]);
+            }
+        }
+
+        nearTies.Sort(ByTieBreak);
+        others.Sort((left, right) => CompareBase(left, right, anyPasses));
+
+        var ranked = new List<RankedEntry>(all.Count);
+        for (int i = 0; i < nearTies.Count; i++)
+        {
+            ranked.Add(new RankedEntry(nearTies[i], !nearTies[i].MeetsDipLimit));
+        }
+
+        for (int i = 0; i < others.Count; i++)
+        {
+            ranked.Add(new RankedEntry(others[i], !others[i].MeetsDipLimit));
         }
 
         return Array.AsReadOnly(ranked.ToArray());
     }
 
-    private static int Compare(RankedCandidate left, RankedCandidate right, RankedCandidate leader, bool anyPasses)
-    {
-        int byBase = CompareBase(left, right, anyPasses);
-        if (byBase != 0)
-        {
-            return byBase;
-        }
-
-        // The base order found these two equal in Margin and both widths, so they are a near tie or a plain tie.
-        bool leftTied = NearTie(left, leader);
-        bool rightTied = NearTie(right, leader);
-        if (leftTied && rightTied)
-        {
-            return ByTieBreak(left, right);
-        }
-
-        return leftTied ? -1 : rightTied ? 1 : 0;
-    }
-
     // Everything the deterministic order asks of a candidate, minus the tie rules: dip passers first (or, with none, the
-    // nearest to the limit), then Margin, worst width and median width, all descending.
+    // candidate nearest the −3.5 dB limit), then Margin, worst width and median width, all descending.
     private static int CompareBase(RankedCandidate left, RankedCandidate right, bool anyPasses)
     {
         if (left.MeetsDipLimit != right.MeetsDipLimit && anyPasses)
@@ -139,15 +144,26 @@ public static class CandidateRanking
 
         if (!anyPasses)
         {
-            return right.MedianDipDb.CompareTo(left.MedianDipDb);
+            // With no candidate inside the dip limit, the one CLOSEST to it (−3.5 dB) leads among equals: the dip is a
+            // floor, so a candidate at −3.4 dB is nearer than one at −6 dB, and the comparison is on the distance.
+            int byDistance = Math.Abs(left.MedianDipDb - JunctionConstants.DipLimitDb)
+                .CompareTo(Math.Abs(right.MedianDipDb - JunctionConstants.DipLimitDb));
+            if (byDistance != 0)
+            {
+                return byDistance;
+            }
         }
 
         return 0;
     }
 
-    private static bool NearTie(RankedCandidate left, RankedCandidate right) =>
-        Math.Abs(left.MarginOct - right.MarginOct) < JunctionConstants.NearTieMarginOct &&
-        Math.Abs(left.MedianLossDb - right.MedianLossDb) < JunctionConstants.NearTieLossDb;
+    // A near tie of Req. 13.5, measured against the leader: the Margins within 0.02 octave and the median losses within
+    // 0.1 dB. A candidate that fails the dip limit while the leader passes it (or the reverse) is not a near tie: the dip
+    // verdict outranks the tolerances.
+    private static bool NearTie(RankedCandidate candidate, RankedCandidate leader) =>
+        candidate.MeetsDipLimit == leader.MeetsDipLimit &&
+        Math.Abs(candidate.MarginOct - leader.MarginOct) < JunctionConstants.NearTieMarginOct &&
+        Math.Abs(candidate.MedianLossDb - leader.MedianLossDb) < JunctionConstants.NearTieLossDb;
 
     // Within a near tie: the smaller |τ| first, then the normal polarity (Req. 13.5, 13.6), then the ordinal key.
     private static int ByTieBreak(RankedCandidate left, RankedCandidate right)

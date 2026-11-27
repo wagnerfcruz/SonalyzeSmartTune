@@ -3,6 +3,7 @@ using Resonalyze.Dsp;
 using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Projects;
 
 namespace Resonalyze.Tuning.Junctions;
 
@@ -19,9 +20,11 @@ public sealed record WayPlant(string PointId, double TimeOfFlightMs, PointSpectr
 /// <param name="Midbass">The midbass's plant.</param>
 public sealed record JunctionPoint(string PointId, WayPlant Sub, WayPlant Midbass);
 
-/// <summary>One side of the junction: its points.</summary>
+/// <summary>One side of the junction: its points, and the delay the front's block already dials on this side.</summary>
 /// <param name="Points">The points of this side.</param>
-public sealed record JunctionSide(IReadOnlyList<JunctionPoint> Points)
+/// <param name="SideDelayMs">The delay the side's own front channel already carries, in ms, which every candidate adds to
+/// its common shift (Req. 14.6). Zero when the side has none.</param>
+public sealed record JunctionSide(IReadOnlyList<JunctionPoint> Points, double SideDelayMs = 0.0)
 {
     /// <summary>A side with no points.</summary>
     public static JunctionSide Empty { get; } = new(Array.Empty<JunctionPoint>());
@@ -32,8 +35,9 @@ public sealed record JunctionSide(IReadOnlyList<JunctionPoint> Points)
 /// <param name="SubLowPass">The subwoofer's low-pass; null for none.</param>
 /// <param name="MidbassHighPass">The midbass's high-pass; null for none.</param>
 /// <param name="MidbassLowPass">The midbass's low-pass; null for none.</param>
-/// <param name="SubLevelHighDb">The loudest the sub's level can be dialled relative to the front; 0 for a cut-only control,
-/// which keeps the design's grid inside what the device reaches.</param>
+/// <param name="SubLevelHighDb">The loudest the sub's level can be dialled relative to the front. On a cut-only device the
+/// solver still SEARCHES the whole −6…+12 dB grid, realizing a positive relative level by cutting the front instead of
+/// boosting the sub (Req. 14.1).</param>
 public sealed record SubFilters(
     FilterSetting? SubHighPass,
     FilterSetting? SubLowPass,
@@ -63,12 +67,29 @@ public sealed record CycleSkip(bool IsCycleSkip, int Cycles, bool SubLate, strin
     public static CycleSkip None { get; } = new(false, 0, false, string.Empty);
 }
 
+/// <summary>The subwoofer's leak into the midbass's own band (Req. 15): how far the sub sits below the midbass one octave
+/// above the crossing, and how far its worst bin sits below over [125·k, 200·k] Hz, read per side.</summary>
+/// <param name="PointDb">The sub over the midbass at 100·k Hz, in dB, as the spatial median of the side.</param>
+/// <param name="WorstBandDb">The WORST bin of [125·k, 200·k] Hz, in dB, as the spatial median of the side.</param>
+/// <param name="AnchorHz">k, the anchor the two readings are scaled by, in Hz.</param>
+/// <param name="Leaks">True when either reading passes its limit — the sub reaches into the midbass's band.</param>
+/// <param name="Reason">Why the leak could not be read, in Portuguese; null when it could.</param>
+public sealed record LeakReading(double PointDb, double WorstBandDb, double AnchorHz, bool Leaks, string? Reason)
+{
+    /// <summary>A reading that could not be taken, with the reason.</summary>
+    public static LeakReading Unavailable(string reason) =>
+        new(double.NaN, double.NaN, double.NaN, false, reason);
+}
+
 /// <summary>One junction candidate the solver delivers (Req. 14.11).</summary>
 /// <param name="FrontShiftTicks">The front's delay relative to the sub, in device ticks; the sub is at 0.</param>
 /// <param name="FrontShiftMs">The same, in ms.</param>
 /// <param name="FrontShiftCm">The same, as a path difference, in cm.</param>
 /// <param name="SubInvert">The subwoofer's polarity is inverted.</param>
-/// <param name="SubLevelDb">The subwoofer's level relative to the front, in dB.</param>
+/// <param name="SubLevelDb">The subwoofer's level relative to the front, in dB. On a cut-only device a positive value is
+/// realized by cutting the front by the same amount.</param>
+/// <param name="SubGainDb">The gain the subwoofer's channel physically dials, in dB (the device's own sign).</param>
+/// <param name="FrontGainDb">The gain the front's channels physically dial, in dB (the device's own sign).</param>
 /// <param name="MarginOct">The Margin of the worst side, in octaves.</param>
 /// <param name="WorstWidthOct">The worst-case Largura_30, in octaves.</param>
 /// <param name="MedianWidthOct">The median Largura_30, in octaves.</param>
@@ -76,10 +97,23 @@ public sealed record CycleSkip(bool IsCycleSkip, int Cycles, bool SubLate, strin
 /// <param name="MedianLossDb">The median Perda_de_Soma, in dB.</param>
 /// <param name="MedianDipDb">The median Vale, in dB.</param>
 /// <param name="MeetsDipLimit">The dip passed its limit (Req. 13.8).</param>
+/// <param name="RobustNullDb">The Nulo_Robusto, in dB; NaN when unavailable (Req. 13.10, 14.11).</param>
+/// <param name="CrossingHz">The measured acoustic crossing, in Hz; NaN when the ways do not cross (Req. 13.1, 14.11).</param>
+/// <param name="ResidualGroupDelayMs">The residual group delay of the worst side, in ms; NaN when unavailable
+/// (Req. 13.16).</param>
+/// <param name="ResidualGroupDelayDispersionMs">Its median absolute deviation, in ms; NaN when unavailable.</param>
+/// <param name="ResidualGroupDelayReason">Why the residual group delay is unavailable, in Portuguese; null when it is.</param>
+/// <param name="PowerSumDb">The worst group's coherent power sum, in dB; NaN below 1 kHz, where the junction is scored by
+/// width instead (Req. 13.11).</param>
+/// <param name="Leak">The sub's leak into the midbass's band, read per side; null when it was not read.</param>
 /// <param name="CycleSkips">The Salto_de_Ciclo labels against better candidates of the same polarity (Req. 14.5).</param>
 /// <param name="TapeSigmas">How many σ the delay is from the tape prior; NaN without one (Req. 14.8).</param>
+/// <param name="TapeDeltaCm">The signed distance between the candidate's delay and the tape's, in cm, along the path; NaN
+/// without a prior (Req. 14.8).</param>
 /// <param name="RotationDegrees">The rotation dialled, when one is proposed (Req. 14.10); null for none.</param>
 /// <param name="RotationCostMs">The rotation's group delay below 200 Hz, in ms (Req. 14.10).</param>
+/// <param name="AllPass">The all-pass dialled, when one is proposed (Req. 14.10); null for none.</param>
+/// <param name="AllPassCostMs">The all-pass's group delay below 200 Hz, in ms (Req. 14.10).</param>
 /// <param name="PredictedSumDb">The predicted summed response, in dB, on the class's grid.</param>
 public sealed record SubCandidate(
     int FrontShiftTicks,
@@ -87,6 +121,8 @@ public sealed record SubCandidate(
     double FrontShiftCm,
     bool SubInvert,
     double SubLevelDb,
+    double SubGainDb,
+    double FrontGainDb,
     double MarginOct,
     double WorstWidthOct,
     double MedianWidthOct,
@@ -94,10 +130,20 @@ public sealed record SubCandidate(
     double MedianLossDb,
     double MedianDipDb,
     bool MeetsDipLimit,
+    double RobustNullDb,
+    double CrossingHz,
+    double ResidualGroupDelayMs,
+    double ResidualGroupDelayDispersionMs,
+    string? ResidualGroupDelayReason,
+    double PowerSumDb,
+    LeakReading? Leak,
     IReadOnlyList<CycleSkip> CycleSkips,
     double TapeSigmas,
+    double TapeDeltaCm,
     double? RotationDegrees,
     double RotationCostMs,
+    AllPassSetting? AllPass,
+    double AllPassCostMs,
     IReadOnlyList<CurveValue> PredictedSumDb)
 {
     /// <summary>A Salto_de_Ciclo label requires the user's confirmation before the candidate is applied (Req. 14.5,
@@ -127,6 +173,8 @@ public sealed record SubCandidate(
 /// <param name="WorstLossDb">The worst-case Perda_de_Soma, in dB.</param>
 /// <param name="MedianLossDb">The median Perda_de_Soma, in dB.</param>
 /// <param name="MedianDipDb">The median Vale, in dB.</param>
+/// <param name="RobustNullDb">The Nulo_Robusto, in dB.</param>
+/// <param name="CrossingHz">The measured acoustic crossing, in Hz.</param>
 /// <param name="PredictedSumDb">The predicted sum, in dB, on the class's grid.</param>
 public sealed record JunctionScore(
     double MarginOct,
@@ -135,6 +183,8 @@ public sealed record JunctionScore(
     double WorstLossDb,
     double MedianLossDb,
     double MedianDipDb,
+    double RobustNullDb,
+    double CrossingHz,
     IReadOnlyList<CurveValue> PredictedSumDb);
 
 /// <summary>What the solver is asked (Req. 14.1–14.10).</summary>
@@ -149,6 +199,8 @@ public sealed record JunctionScore(
 /// <param name="TopN">How many distinct candidates to deliver; 3 by default (Req. 14.11).</param>
 /// <param name="SubArrival">The subwoofer's arrival triangulation (Req. 14.4), read by the caller from the raw captures;
 /// information only.</param>
+/// <param name="SubsonicWarning">The forgotten-subsonic detector's finding for the subwoofer, in Portuguese; null when it
+/// did not fire. The solver passes it through to the result (Req. 14.12).</param>
 public sealed record SubSolveRequest(
     JunctionSide Left,
     JunctionSide Right,
@@ -159,7 +211,8 @@ public sealed record SubSolveRequest(
     TapePrior? Tape = null,
     IReadOnlyList<double?>? TargetDb = null,
     int TopN = 3,
-    ArrivalReading? SubArrival = null);
+    ArrivalReading? SubArrival = null,
+    string? SubsonicWarning = null);
 
 /// <summary>The subwoofer junction's solution (Req. 14.11).</summary>
 /// <param name="Top">The distinct candidates, best first, at most the request's <paramref name="TopN"/>.</param>
@@ -186,10 +239,13 @@ public static class SubIntegrationSolver
     /// <summary>The fine search step, in ms (Req. 14.1).</summary>
     public const double FineStepMs = 0.01;
 
+    /// <summary>The fine pass's half-width around each seed, in ticks — ±100 ticks of the reference grid (Req. 14.1).</summary>
+    public const int FineReachTicks = 100;
+
     /// <summary>How many best local maxima the fine pass refines, per level and polarity.</summary>
     private const int FineSeeds = 3;
 
-    /// <summary>How many leading candidates get a rotation tried (Req. 14.10).</summary>
+    /// <summary>How many leading candidates get a rotation or an all-pass tried (Req. 14.10).</summary>
     private const int RotationCandidates = 8;
 
     /// <summary>Solves the junction, delivering up to <paramref name="SubSolveRequest.TopN"/> distinct candidates.</summary>
@@ -222,8 +278,8 @@ public static class SubIntegrationSolver
 
         IReadOnlyList<double> levels = Levels(request.Filters, grid);
 
-        // The frontiers: each level with each polarity and the flat rotation. A rotation is tried later, only around the
-        // leaders, because it multiplies the search by the number of verified angles.
+        // The frontiers: each level with each polarity and the flat rotation. A rotation or an all-pass is tried later,
+        // only around the leaders, because it multiplies the search by the number of verified settings.
         var evaluations = new List<Evaluation>();
         var evaluated = new HashSet<string>(StringComparer.Ordinal);
         foreach (double level in levels)
@@ -232,10 +288,10 @@ public static class SubIntegrationSolver
             {
                 for (int shift = 0; shift <= maxShiftTicks; shift += coarseTicks)
                 {
-                    Add(shift, level, invert, rotation: null);
+                    Add(shift, level, invert, rotation: null, allPass: null);
                 }
 
-                // The fine pass: 0.01 ms around the three best coarse local maxima of this frontier.
+                // The fine pass: 0.01 ms in ±100 ticks around the three best coarse local maxima of this frontier.
                 var frontier = new List<Evaluation>();
                 string frontierKey = FrontierKey(level, invert);
                 foreach (Evaluation candidate in evaluations)
@@ -281,32 +337,33 @@ public static class SubIntegrationSolver
 
                 foreach (int seed in seeds)
                 {
-                    for (int shift = Math.Max(0, seed - coarseTicks);
-                         shift <= Math.Min(maxShiftTicks, seed + coarseTicks);
+                    for (int shift = Math.Max(0, seed - FineReachTicks);
+                         shift <= Math.Min(maxShiftTicks, seed + FineReachTicks);
                          shift += fineTicks)
                     {
-                        Add(shift, level, invert, rotation: null);
+                        Add(shift, level, invert, rotation: null, allPass: null);
                     }
                 }
             }
         }
 
-        void Add(int shift, double level, bool invert, RotationChoice? rotation)
+        void Add(int shift, double level, bool invert, RotationChoice? rotation, AllPassChoice? allPass)
         {
-            string key = CandidateKey(shift, level, invert, rotation?.Degrees ?? 0.0);
+            string key = CandidateKey(shift, level, invert, rotation?.Degrees ?? 0.0, allPass?.Setting.FrequencyHz ?? 0.0);
             if (!evaluated.Add(key))
             {
                 return;
             }
 
-            evaluations.Add(EvaluateCore(request, junction, shift, level, invert, rotation));
+            evaluations.Add(EvaluateCore(request, junction, shift, level, invert, rotation, allPass));
         }
 
         // A rotation or an all-pass enters only when the profile's lane is verified (Req. 12.7, 14.10).
         string log = string.Empty;
-        IReadOnlyList<RotationChoice> rotations = PhaseControlPolicy.RotationChoices(
-            request.Profile, RotationReferenceOf(request, junction));
-        if (rotations.Count > 0)
+        double rotationReference = RotationReferenceOf(request, junction);
+        IReadOnlyList<RotationChoice> rotations = PhaseControlPolicy.RotationChoices(request.Profile, rotationReference);
+        IReadOnlyList<AllPassChoice> allPasses = PhaseControlPolicy.AllPassChoices(request.Profile, rotationReference);
+        if (rotations.Count > 0 || allPasses.Count > 0)
         {
             evaluations.Sort((left, right) => right.WorstWidthOct.CompareTo(left.WorstWidthOct));
             int leaderCount = Math.Min(RotationCandidates, evaluations.Count);
@@ -320,7 +377,12 @@ public static class SubIntegrationSolver
             {
                 foreach (RotationChoice choice in rotations)
                 {
-                    Add(seed.ShiftTicks, seed.Level, seed.Invert, choice);
+                    Add(seed.ShiftTicks, seed.Level, seed.Invert, choice, allPass: null);
+                }
+
+                foreach (AllPassChoice choice in allPasses)
+                {
+                    Add(seed.ShiftTicks, seed.Level, seed.Invert, rotation: null, choice);
                 }
             }
         }
@@ -330,7 +392,7 @@ public static class SubIntegrationSolver
         }
 
         // The Margin of each candidate: the smallest worst width among the candidates of its own frontier (level,
-        // polarity, rotation) within the reach. Applied per frontier, as the design has it.
+        // polarity, rotation, all-pass) within the reach. Applied per frontier, as the design has it.
         ApplyMargins(evaluations, reachTicks);
 
         // Rank by the junction's own rules.
@@ -356,17 +418,27 @@ public static class SubIntegrationSolver
             byKey[evaluation.Key] = evaluation;
         }
 
+        // The ordered list as the solver ranks it, used for the cycle-skip labels: a candidate is labelled against the
+        // better ones of ITS OWN polarity, wherever they sit in the full order — not only against the top already cut.
+        var ordered = new List<Evaluation>(order.Count);
+        foreach (RankedEntry entry in order)
+        {
+            if (byKey.TryGetValue(entry.Candidate.Key, out Evaluation? evaluation))
+            {
+                ordered.Add(evaluation);
+            }
+        }
+
         int wanted = Math.Max(1, request.TopN);
         var chosen = new List<Evaluation>(wanted);
-        foreach (RankedEntry entry in order)
+        foreach (Evaluation evaluation in ordered)
         {
             if (chosen.Count >= wanted)
             {
                 break;
             }
 
-            if (byKey.TryGetValue(entry.Candidate.Key, out Evaluation? evaluation) &&
-                IsDistinct(evaluation, chosen, reachTicks))
+            if (IsDistinct(evaluation, chosen, reachTicks))
             {
                 chosen.Add(evaluation);
             }
@@ -377,14 +449,18 @@ public static class SubIntegrationSolver
         {
             Evaluation evaluation = chosen[i];
             var labels = new List<CycleSkip>();
-            for (int j = 0; j < i; j++)
+            foreach (Evaluation better in ordered)
             {
-                // Each better candidate of the same polarity, against this one (Req. 14.5).
-                if (chosen[j].Invert == evaluation.Invert)
+                if (ReferenceEquals(better, evaluation))
                 {
-                    CycleSkip label = CycleSkipBetween(
-                        evaluation, chosen[j], junction,
-                        grid.DelayMs(evaluation.ShiftTicks) - grid.DelayMs(chosen[j].ShiftTicks));
+                    break;
+                }
+
+                // Each better candidate of the SAME polarity, against this one (Req. 14.5). The period is the measured
+                // acoustic crossing, not a fixed centre of the class's window.
+                if (better.Invert == evaluation.Invert)
+                {
+                    CycleSkip label = CycleSkipBetween(evaluation, better, evaluation.CrossingHz);
                     if (label.IsCycleSkip)
                     {
                         labels.Add(label);
@@ -392,9 +468,15 @@ public static class SubIntegrationSolver
                 }
             }
 
-            double tapeSigmas = request.Tape is { } tape
-                ? Math.Abs(evaluation.ShiftMs - tape.DistanceCm / DeviceGrid.SpeedOfSoundMetersPerSecond * 10.0) / tape.SigmaMs
-                : double.NaN;
+            double tapeSigmas = double.NaN;
+            double tapeDeltaCm = double.NaN;
+            if (request.Tape is { } tape)
+            {
+                double predictedMs = tape.DistanceCm / DeviceGrid.SpeedOfSoundMetersPerSecond * 10.0;
+                double deltaMs = evaluation.ShiftMs - predictedMs;
+                tapeSigmas = Math.Abs(deltaMs) / tape.SigmaMs;
+                tapeDeltaCm = deltaMs * DeviceGrid.SpeedOfSoundMetersPerSecond / 10.0;
+            }
 
             top.Add(new SubCandidate(
                 FrontShiftTicks: evaluation.ShiftTicks,
@@ -402,6 +484,8 @@ public static class SubIntegrationSolver
                 FrontShiftCm: grid.DelayCm(evaluation.ShiftTicks),
                 SubInvert: evaluation.Invert,
                 SubLevelDb: evaluation.Level,
+                SubGainDb: evaluation.SubGainDb,
+                FrontGainDb: evaluation.FrontGainDb,
                 MarginOct: evaluation.MarginOct,
                 WorstWidthOct: evaluation.WorstWidthOct,
                 MedianWidthOct: evaluation.MedianWidthOct,
@@ -409,14 +493,31 @@ public static class SubIntegrationSolver
                 MedianLossDb: evaluation.MedianLossDb,
                 MedianDipDb: evaluation.MedianDipDb,
                 MeetsDipLimit: evaluation.MeetsDipLimit,
+                RobustNullDb: evaluation.RobustNullDb,
+                CrossingHz: evaluation.CrossingHz,
+                ResidualGroupDelayMs: evaluation.ResidualGroupDelay.MedianMs,
+                ResidualGroupDelayDispersionMs: evaluation.ResidualGroupDelay.DispersionMs,
+                ResidualGroupDelayReason: evaluation.ResidualGroupDelay.Reason,
+                PowerSumDb: evaluation.PowerSumDb,
+                Leak: evaluation.Leak,
                 CycleSkips: Array.AsReadOnly(labels.ToArray()),
                 TapeSigmas: tapeSigmas,
+                TapeDeltaCm: tapeDeltaCm,
                 RotationDegrees: evaluation.Rotation?.Degrees,
                 RotationCostMs: evaluation.Rotation?.CostMs ?? 0.0,
+                AllPass: evaluation.AllPass?.Setting,
+                AllPassCostMs: evaluation.AllPass?.CostMs ?? 0.0,
                 PredictedSumDb: evaluation.PredictedSumDb));
         }
 
         var warnings = new List<string>();
+        if (!string.IsNullOrWhiteSpace(request.SubsonicWarning))
+        {
+            // The forgotten-subsonic finding travels with the solution, so the user sees it where the junction is applied
+            // (Req. 14.12).
+            warnings.Add(request.SubsonicWarning);
+        }
+
         bool anyPasses = false;
         foreach (SubCandidate candidate in top)
         {
@@ -434,18 +535,28 @@ public static class SubIntegrationSolver
                 "de vale\". Reveja os crossovers antes de aplicar.");
         }
 
-        if (request.Tape is { })
+        if (request.Tape is { } prior && top.Count > 0)
         {
-            foreach (SubCandidate candidate in top)
+            // Only the FIRST candidate carries the warning: the message names "o delay recomendado", which is the one the
+            // user would apply (Req. 14.9).
+            SubCandidate recommended = top[0];
+            if (recommended.TapeSigmas > JunctionConstants.TapeWarningSigmas)
             {
-                if (candidate.TapeSigmas > JunctionConstants.TapeWarningSigmas)
-                {
-                    warnings.Add(
-                        $"O delay recomendado difere da trena em {PtBr.Number(candidate.TapeSigmas, 1)} σ: " +
-                        "confira as distâncias e a posição do microfone.");
-                    break;
-                }
+                warnings.Add(
+                    $"O delay recomendado difere da trena em {PtBr.Number(recommended.TapeSigmas, 1)} σ " +
+                    $"(Δd de {PtBr.Number(recommended.TapeDeltaCm, 1)} cm): confira as distâncias e a posição do microfone.");
             }
+
+            _ = prior;
+        }
+
+        if (top.Count > 0 && top[0].Leak is { Leaks: true } leak)
+        {
+            warnings.Add(
+                $"O sub vaza para a banda do midbass: {PtBr.Number(leak.PointDb, 1)} dB em {PtBr.Number(leak.AnchorHz)} Hz " +
+                $"e {PtBr.Number(leak.WorstBandDb, 1)} dB no pior bin de {PtBr.Number(leak.AnchorHz * JunctionConstants.LeakBandLowMultiple / JunctionConstants.LeakAnchorHz)}–" +
+                $"{PtBr.Number(leak.AnchorHz * JunctionConstants.LeakBandHighMultiple / JunctionConstants.LeakAnchorHz)} Hz. " +
+                "Reveja o passa-baixas do sub.");
         }
 
         return new SubSolveResult(
@@ -458,7 +569,9 @@ public static class SubIntegrationSolver
 
     /// <summary>
     /// Evaluates one candidate exactly (Req. 14.2, 22.8): the sum at every point on both sides and its metrics, with the
-    /// worst side deciding. The fine-tune tool calls this, so the two views cannot disagree.
+    /// worst side deciding. The Margin is read from the evaluated neighbourhood around <paramref name="frontShiftTicks"/>,
+    /// so the fine-tune view reports the same Margin the solver's ranking used (Req. 13.3). The fine-tune tool calls this,
+    /// so the two views cannot disagree.
     /// </summary>
     /// <exception cref="ArgumentNullException">The request or one of its parts is null.</exception>
     public static JunctionScore EvaluateAt(
@@ -466,15 +579,42 @@ public static class SubIntegrationSolver
     {
         ArgumentNullException.ThrowIfNull(request);
         JunctionClass junction = request.JunctionClass ?? JunctionClass.Bass;
-        Evaluation evaluation = EvaluateCore(request, junction, frontShiftTicks, subLevelDb, subInvert, rotation);
+        DeviceGrid grid = request.Profile.Grid;
+        int reachTicks = Math.Max(1, grid.ToDelayTicks(junction.ReachMs));
+
+        // The neighbourhood the Margin needs: every tick within the reach, evaluated, so the reported Margin is the
+        // smallest width among the candidates that actually compete with this one (Req. 13.3). Without it a coarse
+        // candidate with no neighbour evaluated would keep its own width as its Margin.
+        var neighbourhood = new List<Evaluation>();
+        int low = Math.Max(0, frontShiftTicks - reachTicks);
+        int high = Math.Min(grid.MaxDelayTicks, frontShiftTicks + reachTicks);
+        for (int shift = low; shift <= high; shift++)
+        {
+            neighbourhood.Add(EvaluateCore(
+                request, junction, shift, subLevelDb, subInvert, rotation, allPass: null));
+        }
+
+        Evaluation centre = EvaluateCore(
+            request, junction, frontShiftTicks, subLevelDb, subInvert, rotation, allPass: null);
+        double margin = centre.WorstWidthOct;
+        foreach (Evaluation other in neighbourhood)
+        {
+            if (other.WorstWidthOct < margin)
+            {
+                margin = other.WorstWidthOct;
+            }
+        }
+
         return new JunctionScore(
-            evaluation.MarginOct,
-            evaluation.WorstWidthOct,
-            evaluation.MedianWidthOct,
-            evaluation.WorstLossDb,
-            evaluation.MedianLossDb,
-            evaluation.MedianDipDb,
-            evaluation.PredictedSumDb);
+            margin,
+            centre.WorstWidthOct,
+            centre.MedianWidthOct,
+            centre.WorstLossDb,
+            centre.MedianLossDb,
+            centre.MedianDipDb,
+            centre.RobustNullDb,
+            centre.CrossingHz,
+            centre.PredictedSumDb);
     }
 
     private static Evaluation EvaluateCore(
@@ -483,7 +623,8 @@ public static class SubIntegrationSolver
         int shiftTicks,
         double level,
         bool invert,
-        RotationChoice? rotation)
+        RotationChoice? rotation,
+        AllPassChoice? allPass)
     {
         DeviceGrid grid = request.Profile.Grid;
         int processorRate = grid.ProcessorSampleRateHz;
@@ -491,31 +632,46 @@ public static class SubIntegrationSolver
         IPhaseRotationLaw law = ChainSimulator.LawFor(request.Profile);
         double besselScale = ChainSimulator.BesselCornerScaleOf(request.Profile);
 
+        // The relative level is the search's variable; the physical gains are what the device dials. On a cut-only front a
+        // positive relative level is realized by cutting the front, not by boosting the sub (Req. 14.1).
+        (double subGainDb, double frontGainDb) = RealizableGains(level, request.Filters.SubLevelHighDb, grid);
+
         var subChain = new ChannelChain(
             HighPass: request.Filters.SubHighPass,
             LowPass: request.Filters.SubLowPass,
             Invert: invert,
-            GainDb: level,
+            GainDb: subGainDb,
             DelayMs: 0.0,
             RotationDegrees: rotation?.Degrees,
-            RotationReferenceHz: RotationReferenceOf(request, junction));
-        var midbassChain = new ChannelChain(
-            HighPass: request.Filters.MidbassHighPass,
-            LowPass: request.Filters.MidbassLowPass,
-            DelayMs: shiftMs);
+            RotationReferenceHz: RotationReferenceOf(request, junction),
+            AllPass: allPass?.Setting);
 
         var widths = new List<double>(request.Left.Points.Count + request.Right.Points.Count);
         var losses = new List<double>(widths.Capacity);
         var dips = new List<double>(widths.Capacity);
+        var nulls = new List<double>(widths.Capacity);
+        var crossingHzValues = new List<double>(widths.Capacity);
         IReadOnlyList<CurveValue> predicted = Array.Empty<CurveValue>();
         double predictedWorst = double.PositiveInfinity;
 
-        foreach (JunctionSide side in new[] { request.Left, request.Right })
+        // Each side keeps its simulated spectra by canonical point id: the residual group delay, the power sum and the leak
+        // all read them, and none re-simulates a chain that was already built.
+        var sides = new SimulatedSide[2];
+        for (int s = 0; s < 2; s++)
         {
+            JunctionSide side = s == 0 ? request.Left : request.Right;
+            var midbassChain = new ChannelChain(
+                HighPass: request.Filters.MidbassHighPass,
+                LowPass: request.Filters.MidbassLowPass,
+                GainDb: frontGainDb,
+                DelayMs: shiftMs + side.SideDelayMs);
+
+            var simulated = new List<SimulatedPoint>(side.Points.Count);
             foreach (JunctionPoint point in side.Points)
             {
                 PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, processorRate, law, besselScale);
                 PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midbassChain, processorRate, law, besselScale);
+                simulated.Add(new SimulatedPoint(point.PointId, sub, mid));
 
                 double[] lower = sub.MagnitudeDb();
                 double[] upper = mid.MagnitudeDb();
@@ -528,6 +684,8 @@ public static class SubIntegrationSolver
                     widths.Add(0.0);
                     losses.Add(double.NegativeInfinity);
                     dips.Add(double.NegativeInfinity);
+                    nulls.Add(double.NaN);
+                    crossingHzValues.Add(double.NaN);
                     continue;
                 }
 
@@ -541,53 +699,293 @@ public static class SubIntegrationSolver
                 double dip = JunctionMetrics.DipDb(
                     ToNullableValues(sum), sum.FrequenciesHz, TargetOn(sum, request.TargetDb), junction);
 
+                // The robust null is measured for every point, on the same pair the width and the loss read (Req. 13.10).
+                double robust = JunctionMetrics.RobustWorstNullDb(
+                    a, b, sub.FrequenciesHz, (junction.CrossingWindow.Lo, junction.CrossingWindow.Hi));
+
                 widths.Add(width);
                 losses.Add(loss);
                 dips.Add(dip);
+                nulls.Add(robust);
+                crossingHzValues.Add(fx);
                 if (width < predictedWorst)
                 {
                     predictedWorst = width;
                     predicted = PredictedSumOf(sum);
                 }
             }
+
+            sides[s] = new SimulatedSide(side, simulated);
         }
 
         if (predicted.Count == 0)
         {
             // Even a crossingless candidate gets a sum so the fine-tune view can plot something.
-            JunctionPoint? point = FirstPoint(request);
+            SimulatedPoint? point = sides[0].Points.Count > 0 ? sides[0].Points[0]
+                : sides[1].Points.Count > 0 ? sides[1].Points[0]
+                : null;
             if (point is not null)
             {
-                PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, processorRate, law, besselScale);
-                PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midbassChain, processorRate, law, besselScale);
-                predicted = PredictedSumOf(JunctionReader.Sum(sub, mid));
+                predicted = PredictedSumOf(JunctionReader.Sum(point.Sub, point.Mid));
             }
         }
+
+        // The crossing the cycle labels and the power sum read: the measured acoustic one, never the class's centre. When
+        // the pairs cross at different frequencies the median decides.
+        double crossingHz = Median(crossingHzValues);
+        double[] frequencies = GridOf(junction);
+
+        // The worst side's residual group delay (Req. 13.16), read over every point of that side.
+        var sideGroupDelay = new ResidualGroupDelay[2];
+        for (int s = 0; s < 2; s++)
+        {
+            var pairs = new List<(Complex[] Lower, Complex[] Upper)>(sides[s].Points.Count);
+            foreach (SimulatedPoint point in sides[s].Points)
+            {
+                pairs.Add((ToArray(point.Sub), ToArray(point.Mid)));
+            }
+
+            sideGroupDelay[s] = JunctionMetrics.ResidualGroupDelayMs(
+                pairs, frequencies, (junction.CrossingWindow.Lo, junction.CrossingWindow.Hi));
+        }
+
+        double powerSum = double.NaN;
+        if (junction.PowerSum && double.IsFinite(crossingHz))
+        {
+            // Scored by the coherent power sum: the worst ear group decides (Req. 13.11).
+            powerSum = JunctionMetrics.WorstGroupPowerSumDb(
+                EarGroups(sides), frequencies, shiftMs, crossingHz);
+        }
+
+        LeakReading? leak = junction.PowerSum
+            ? null
+            : ReadLeak(sides, junction, crossingHz);
 
         double medianDip = Median(dips);
         return new Evaluation(
             ShiftTicks: shiftTicks,
             ShiftMs: shiftMs,
             Level: level,
+            SubGainDb: subGainDb,
+            FrontGainDb: frontGainDb,
             Invert: invert,
             Rotation: rotation,
-            WorstWidthOct: MaximumFinite(widths),
+            AllPass: allPass,
+            WorstWidthOct: MinimumFinite(widths),
             MedianWidthOct: Median(widths),
             WorstLossDb: MinimumFinite(losses),
             MedianLossDb: Median(losses),
             MedianDipDb: medianDip,
+            WorstDipDb: MinimumFiniteOrNaN(dips),
             MeetsDipLimit: medianDip >= JunctionConstants.DipLimitDb,
+            RobustNullDb: MinimumFiniteOrNaN(nulls),
+            CrossingHz: crossingHz,
+            ResidualGroupDelay: WorstSide(sideGroupDelay),
+            PowerSumDb: powerSum,
+            Leak: leak,
             PredictedSumDb: predicted);
     }
 
-    // The Margin per frontier: the smallest worst width among the candidates of the same (level, polarity, rotation) within
-    // the reach, so a candidate that has a strong neighbour inherits its weakness (Req. 13.3).
+    // The worst side's residual group delay: the reading with the largest magnitude, so a side that lags behind decides.
+    private static ResidualGroupDelay WorstSide(ResidualGroupDelay[] readings)
+    {
+        ResidualGroupDelay worst = ResidualGroupDelay.Unavailable(
+            "A fase não sustenta a estimativa do atraso de grupo residual.");
+        double worstMagnitude = double.NegativeInfinity;
+        foreach (ResidualGroupDelay reading in readings)
+        {
+            if (!reading.IsAvailable || !(reading.WorstMs > worstMagnitude))
+            {
+                continue;
+            }
+
+            worstMagnitude = reading.WorstMs;
+            worst = reading;
+        }
+
+        return worst;
+    }
+
+    // The three ear groups of Req. 13.11 — left (p2–p4), right (p6–p8) and central (p1, p5, p9) — built from the canonical
+    // point ids the captures carry. A group with no point is empty, and the worst group is taken over the groups that have
+    // one.
+    private static IReadOnlyList<PowerSumGroup> EarGroups(SimulatedSide[] sides)
+    {
+        var points = new Dictionary<string, SimulatedPoint>(StringComparer.Ordinal);
+        foreach (SimulatedSide side in sides)
+        {
+            foreach (SimulatedPoint point in side.Points)
+            {
+                if (WizardPoints.TryCanonical(point.PointId, out string canonical))
+                {
+                    points[canonical] = point;
+                }
+            }
+        }
+
+        return Array.AsReadOnly(new[]
+        {
+            GroupOf("esquerdo", new[] { "p2", "p3", "p4" }, points),
+            GroupOf("direito", new[] { "p6", "p7", "p8" }, points),
+            GroupOf("central", new[] { "p1", "p5", "p9" }, points)
+        });
+    }
+
+    private static PowerSumGroup GroupOf(
+        string name, string[] members, Dictionary<string, SimulatedPoint> points)
+    {
+        var lower = new List<Complex?[]>(members.Length);
+        var upper = new List<Complex?[]>(members.Length);
+        foreach (string member in members)
+        {
+            if (points.TryGetValue(member, out SimulatedPoint? point))
+            {
+                lower.Add(ToNullable(point.Sub.Values));
+                upper.Add(ToNullable(point.Mid.Values));
+            }
+        }
+
+        return new PowerSumGroup(name, Array.AsReadOnly(lower.ToArray()), Array.AsReadOnly(upper.ToArray()));
+    }
+
+    // The sub's leak into the midbass's band (Req. 15): 100·k Hz and the worst bin of [125·k, 200·k] Hz, with
+    // k = max(1, fx/65). Each side's reading is the spatial median over its points; the WORST side decides. The two
+    // limits are −24 dB at 100·k and −30 dB anywhere in [125·k, 200·k].
+    private static LeakReading ReadLeak(SimulatedSide[] sides, JunctionClass junction, double measuredCrossingHz)
+    {
+        // The anchor k is read at the MEASURED acoustic crossing, and only falls back to the window's centre when the two
+        // ways do not cross at all (Req. 15).
+        double fx = double.IsFinite(measuredCrossingHz)
+            ? measuredCrossingHz
+            : (junction.CrossingWindow.Lo + junction.CrossingWindow.Hi) / 2.0;
+        double k = Math.Max(1.0, fx / JunctionConstants.LeakAnchorHz);
+        double pointHz = JunctionConstants.LeakPointMultiple * k;
+        double bandLow = JunctionConstants.LeakBandLowMultiple * k;
+        double bandHigh = JunctionConstants.LeakBandHighMultiple * k;
+
+        double worstPoint = double.PositiveInfinity;
+        double worstBand = double.PositiveInfinity;
+        bool any = false;
+        foreach (SimulatedSide side in sides)
+        {
+            if (side.Points.Count == 0)
+            {
+                continue;
+            }
+
+            var pointValues = new List<double>(side.Points.Count);
+            var bandValues = new List<double>(side.Points.Count);
+            foreach (SimulatedPoint point in side.Points)
+            {
+                pointValues.Add(SubMinusMidDb(point.Sub, point.Mid, pointHz));
+
+                // The worst bin of the band at this point: the leak is judged by the frequency the sub reaches furthest.
+                double bandWorst = double.PositiveInfinity;
+                for (int i = 0; i < point.Sub.Count; i++)
+                {
+                    double hz = point.Sub.FrequenciesHz[i];
+                    if (hz < bandLow || hz > bandHigh)
+                    {
+                        continue;
+                    }
+
+                    double value = SubMinusMidDb(point.Sub, point.Mid, hz);
+                    if (double.IsFinite(value) && value < bandWorst)
+                    {
+                        bandWorst = value;
+                    }
+                }
+
+                bandValues.Add(bandWorst);
+            }
+
+            double sidePoint = Median(pointValues);
+            if (double.IsFinite(sidePoint))
+            {
+                worstPoint = any ? Math.Min(worstPoint, sidePoint) : sidePoint;
+                any = true;
+            }
+
+            double sideBand = Median(bandValues);
+            if (double.IsFinite(sideBand))
+            {
+                worstBand = double.IsFinite(worstBand) ? Math.Min(worstBand, sideBand) : sideBand;
+            }
+        }
+
+        if (!any || !double.IsFinite(worstPoint))
+        {
+            return LeakReading.Unavailable("Não há resposta suficiente para medir o vazamento do sub.");
+        }
+
+        bool leaks = worstPoint > JunctionConstants.LeakDb || worstBand > JunctionConstants.UpperLeakDb;
+        return new LeakReading(worstPoint, worstBand, k, leaks, null);
+    }
+
+    private static double SubMinusMidDb(PointSpectrum sub, PointSpectrum mid, double hz)
+    {
+        double subDb = ValueAt(sub, hz);
+        double midDb = ValueAt(mid, hz);
+        return double.IsFinite(subDb) && double.IsFinite(midDb) ? subDb - midDb : double.NaN;
+    }
+
+    // The grid value at `hz`, interpolated linearly in log frequency; NaN where a neighbour has none.
+    private static double ValueAt(PointSpectrum spectrum, double hz)
+    {
+        if (spectrum.Count == 0)
+        {
+            return double.NaN;
+        }
+
+        int above = -1;
+        for (int i = 0; i < spectrum.Count; i++)
+        {
+            if (spectrum.FrequenciesHz[i] >= hz)
+            {
+                above = i;
+                break;
+            }
+        }
+
+        if (above < 0)
+        {
+            above = spectrum.Count - 1;
+        }
+
+        if (above == 0 || spectrum.FrequenciesHz[above] == hz)
+        {
+            return spectrum[above].MagnitudeDb;
+        }
+
+        double high = spectrum.FrequenciesHz[above];
+        double low = spectrum.FrequenciesHz[above - 1];
+        double lowDb = spectrum[above - 1].MagnitudeDb;
+        double highDb = spectrum[above].MagnitudeDb;
+        if (!(low > 0.0) || !(high > low) || !double.IsFinite(lowDb) || !double.IsFinite(highDb))
+        {
+            return double.NaN;
+        }
+
+        double fraction = (Math.Log(hz) - Math.Log(low)) / (Math.Log(high) - Math.Log(low));
+        return lowDb + fraction * (highDb - lowDb);
+    }
+
+    // One simulated point: its canonical id and the two ways' responses after the candidate's chain.
+    private sealed record SimulatedPoint(string PointId, PointSpectrum Sub, PointSpectrum Mid);
+
+    // One side's simulated points, with the side itself (its own front delay).
+    private sealed record SimulatedSide(JunctionSide Side, IReadOnlyList<SimulatedPoint> Points);
+
+    // The Margin per frontier: the smallest worst width among the candidates of the same (level, polarity, rotation,
+    // all-pass) within the reach, so a candidate that has a strong neighbour inherits its weakness (Req. 13.3).
     private static void ApplyMargins(List<Evaluation> evaluations, int reachTicks)
     {
         var frontiers = new Dictionary<string, List<int>>(evaluations.Count, StringComparer.Ordinal);
         for (int i = 0; i < evaluations.Count; i++)
         {
-            string key = FrontierKey(evaluations[i].Level, evaluations[i].Invert, evaluations[i].Rotation?.Degrees);
+            string key = FrontierKey(
+                evaluations[i].Level, evaluations[i].Invert,
+                evaluations[i].Rotation?.Degrees, evaluations[i].AllPass?.Setting.FrequencyHz);
             if (!frontiers.TryGetValue(key, out List<int>? indices))
             {
                 indices = [];
@@ -622,15 +1020,34 @@ public static class SubIntegrationSolver
         }
     }
 
+    // The relative level the search dials and the gains the device physically takes. A positive relative level (the sub
+    // louder than the front) is realized by cutting the front when the sub cannot be boosted past its own ceiling: the
+    // pair (sub, front) keeps the same difference, so the junction's sum is unchanged (Req. 14.1, 14.6).
+    public static (double SubGainDb, double FrontGainDb) RealizableGains(
+        double relativeLevelDb, double subLevelHighDb, DeviceGrid grid)
+    {
+        double subCeiling = Math.Min(subLevelHighDb, grid.Gain.MaxDb);
+        if (relativeLevelDb <= subCeiling)
+        {
+            return (grid.QuantizeGainDb(relativeLevelDb), 0.0);
+        }
+
+        // Above the sub's ceiling the front is cut by the excess: the sub stays at its ceiling and the front comes down.
+        double excess = relativeLevelDb - subCeiling;
+        return (grid.QuantizeGainDb(subCeiling), grid.QuantizeGainDb(-excess));
+    }
+
     private static IReadOnlyList<double> Levels(SubFilters filters, DeviceGrid grid)
     {
+        // The design's whole grid, −6…+12 dB by 2 (Req. 14.1). The device's ceiling does not shorten the list: a positive
+        // relative level above the sub's own ceiling is realized by cutting the front, not by dropping the candidate.
         var levels = new List<double>();
         for (double level = JunctionConstants.SubLevelLowDb;
              level <= JunctionConstants.SubLevelHighDb + 1e-9;
              level += JunctionConstants.SubLevelStepDb)
         {
             double quantized = grid.QuantizeGainDb(level);
-            if (quantized <= filters.SubLevelHighDb + 1e-9 && !levels.Contains(quantized))
+            if (!levels.Contains(quantized))
             {
                 levels.Add(quantized);
             }
@@ -641,11 +1058,12 @@ public static class SubIntegrationSolver
             levels.Add(0.0);
         }
 
+        _ = filters;
         return levels;
     }
 
     private static double RotationReferenceOf(SubSolveRequest request, JunctionClass junction) =>
-        request.Filters.SubHighPass?.FrequencyHz ?? junction.CrossingWindow.Lo;
+        request.Filters.SubLowPass?.FrequencyHz ?? junction.CrossingWindow.Lo;
 
     private static bool IsDistinct(Evaluation candidate, List<Evaluation> chosen, int reachTicks)
     {
@@ -654,8 +1072,10 @@ public static class SubIntegrationSolver
             bool samePolarity = other.Invert == candidate.Invert;
             bool sameLevel = Math.Abs(other.Level - candidate.Level) < 1e-9;
             bool sameRotation = Math.Abs((other.Rotation?.Degrees ?? 0.0) - (candidate.Rotation?.Degrees ?? 0.0)) < 1e-9;
+            bool sameAllPass = Math.Abs(
+                (other.AllPass?.Setting.FrequencyHz ?? 0.0) - (candidate.AllPass?.Setting.FrequencyHz ?? 0.0)) < 1e-9;
             bool nearDelay = Math.Abs(other.ShiftTicks - candidate.ShiftTicks) <= reachTicks;
-            if (samePolarity && sameLevel && sameRotation && nearDelay)
+            if (samePolarity && sameLevel && sameRotation && sameAllPass && nearDelay)
             {
                 return false;
             }
@@ -666,23 +1086,31 @@ public static class SubIntegrationSolver
 
     /// <summary>
     /// The Salto_de_Ciclo rule (Req. 14.5): the label of a candidate whose front's delay differs from a better one of the same
-    /// polarity by <paramref name="deltaMs"/> (+ means the candidate's front is later, so the sub is earlier), at the
-    /// junction's crossing. A whole number of cycles to within a quarter is a skip of that many cycles. Exposed so the
+    /// polarity by <paramref name="deltaMs"/> (positive means the candidate's front is LATER, so its sub is EARLIER), at
+    /// the junction's crossing. A whole number of cycles to within a quarter is a skip of that many cycles. Exposed so the
     /// property test exercises the solver's own rule rather than a copy of it.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="junction"/> is null.</exception>
     public static CycleSkip LabelCycleSkip(double deltaMs, JunctionClass junction)
     {
         ArgumentNullException.ThrowIfNull(junction);
+        return LabelCycleSkipAt(deltaMs, (junction.CrossingWindow.Lo + junction.CrossingWindow.Hi) / 2.0);
+    }
 
-        // A whole cycle at the crossing is a Salto_de_Ciclo: T = 1/fx, and |Δτ/T − n| ≤ 0.25 (Req. 14.5).
-        double fx = (junction.CrossingWindow.Lo + junction.CrossingWindow.Hi) / 2.0;
-        if (!(fx > 0.0) || Math.Abs(deltaMs) < 1e-12)
+    /// <summary>
+    /// The Salto_de_Ciclo rule at the MEASURED acoustic crossing <paramref name="crossingHz"/> (Req. 14.5): the label of a
+    /// candidate whose front's delay differs from a better one of the same polarity by <paramref name="deltaMs"/>, in
+    /// cycles of 1/crossingHz. A fixed period of the class's window is never used — a real cycle at 70 Hz lasts 14.29 ms,
+    /// not the 8.5 ms the window's centre would give.
+    /// </summary>
+    public static CycleSkip LabelCycleSkipAt(double deltaMs, double crossingHz)
+    {
+        if (!(crossingHz > 0.0) || !double.IsFinite(crossingHz) || Math.Abs(deltaMs) < 1e-12)
         {
             return CycleSkip.None;
         }
 
-        double periodMs = 1000.0 / fx;
+        double periodMs = 1000.0 / crossingHz;
         double cycles = deltaMs / periodMs;
         double rounded = Math.Round(cycles, MidpointRounding.AwayFromZero);
         if (Math.Abs(rounded) < 1.0 || Math.Abs(cycles - rounded) > 0.25)
@@ -690,10 +1118,10 @@ public static class SubIntegrationSolver
             return CycleSkip.None;
         }
 
-        // A candidate with a LATER front's delay than the better one has the sub EARLIER by that much: the label names the
-        // sub's direction, as the design's "sub atrasado" wording does.
+        // A candidate whose front's delay is LATER than the better one's has its sub EARLIER by that much: the sub is
+        // "adiantado". The sub is LATE when the candidate's τ is SMALLER than the better candidate's τ.
         int count = (int)Math.Abs(rounded);
-        bool subLate = deltaMs > 0.0;
+        bool subLate = deltaMs < 0.0;
         string direction = subLate ? "sub atrasado" : "sub adiantado";
         return new CycleSkip(
             IsCycleSkip: true,
@@ -703,14 +1131,19 @@ public static class SubIntegrationSolver
                      "Confirme antes de aplicar.");
     }
 
-    private static CycleSkip CycleSkipBetween(
-        Evaluation candidate, Evaluation better, JunctionClass junction, double deltaMs) =>
-        LabelCycleSkip(deltaMs, junction);
+    private static CycleSkip CycleSkipBetween(Evaluation candidate, Evaluation better, double crossingHz)
+    {
+        // Δτ = τ_candidato − τ_melhor, as the design states it.
+        double deltaMs = candidate.ShiftMs - better.ShiftMs;
+        return LabelCycleSkipAt(deltaMs, crossingHz);
+    }
 
     private static JunctionPoint? FirstPoint(SubSolveRequest request) =>
         request.Left.Points.Count > 0 ? request.Left.Points[0]
         : request.Right.Points.Count > 0 ? request.Right.Points[0]
         : null;
+
+    private static double[] GridOf(JunctionClass junction) => JunctionReader.GridOf(junction);
 
     private static IReadOnlyList<CurveValue> PredictedSumOf(PointSpectrum sum)
     {
@@ -747,6 +1180,17 @@ public static class SubIntegrationSolver
         return values;
     }
 
+    private static Complex?[] ToNullable(IReadOnlyList<Complex?> values)
+    {
+        var result = new Complex?[values.Count];
+        for (int i = 0; i < values.Count; i++)
+        {
+            result[i] = values[i];
+        }
+
+        return result;
+    }
+
     private static Complex[] ToArray(PointSpectrum spectrum)
     {
         var values = new Complex[spectrum.Count];
@@ -779,20 +1223,6 @@ public static class SubIntegrationSolver
         return sorted.Count % 2 == 1 ? sorted[middle] : 0.5 * (sorted[middle - 1] + sorted[middle]);
     }
 
-    private static double MaximumFinite(List<double> values)
-    {
-        double worst = double.NegativeInfinity;
-        foreach (double value in values)
-        {
-            if (double.IsFinite(value) && value > worst)
-            {
-                worst = value;
-            }
-        }
-
-        return double.IsFinite(worst) ? worst : 0.0;
-    }
-
     private static double MinimumFinite(List<double> values)
     {
         double worst = double.PositiveInfinity;
@@ -804,35 +1234,65 @@ public static class SubIntegrationSolver
             }
         }
 
-        return double.IsFinite(worst) ? worst : double.NegativeInfinity;
+        return double.IsFinite(worst) ? worst : 0.0;
     }
 
-    private static string CandidateKey(int shift, double level, bool invert, double rotationDegrees) =>
-        $"{shift}|{(invert ? 1 : 0)}|{level.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}|" +
-        rotationDegrees.ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+    // The smallest finite value, or NaN when none is finite — for a metric that must say "unavailable" rather than 0.
+    private static double MinimumFiniteOrNaN(List<double> values)
+    {
+        double worst = double.PositiveInfinity;
+        foreach (double value in values)
+        {
+            if (double.IsFinite(value) && value < worst)
+            {
+                worst = value;
+            }
+        }
 
-    private static string FrontierKey(double level, bool invert, double? rotationDegrees = null) =>
+        return double.IsFinite(worst) ? worst : double.NaN;
+    }
+
+    private static string CandidateKey(
+        int shift, double level, bool invert, double rotationDegrees, double allPassHz) =>
+        $"{shift}|{(invert ? 1 : 0)}|{level.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}|" +
+        rotationDegrees.ToString("F3", System.Globalization.CultureInfo.InvariantCulture) + "|" +
+        allPassHz.ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FrontierKey(
+        double level, bool invert, double? rotationDegrees = null, double? allPassHz = null) =>
         $"{level.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}|{(invert ? 1 : 0)}|" +
-        (rotationDegrees ?? 0.0).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+        (rotationDegrees ?? 0.0).ToString("F3", System.Globalization.CultureInfo.InvariantCulture) + "|" +
+        (allPassHz ?? 0.0).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
 
     private sealed record Evaluation(
         int ShiftTicks,
         double ShiftMs,
         double Level,
+        double SubGainDb,
+        double FrontGainDb,
         bool Invert,
         RotationChoice? Rotation,
+        AllPassChoice? AllPass,
         double WorstWidthOct,
         double MedianWidthOct,
         double WorstLossDb,
         double MedianLossDb,
         double MedianDipDb,
+        double WorstDipDb,
         bool MeetsDipLimit,
+        double RobustNullDb,
+        double CrossingHz,
+        ResidualGroupDelay ResidualGroupDelay,
+        double PowerSumDb,
+        LeakReading? Leak,
         IReadOnlyList<CurveValue> PredictedSumDb)
     {
         public double MarginOct { get; init; } = WorstWidthOct;
 
-        public string Key => CandidateKey(ShiftTicks, Level, Invert, Rotation?.Degrees ?? 0.0);
+        public string Key => CandidateKey(
+            ShiftTicks, Level, Invert, Rotation?.Degrees ?? 0.0, AllPass?.Setting.FrequencyHz ?? 0.0);
 
-        public string Frontier => FrontierKey(Level, Invert, Rotation?.Degrees);
+        public string Frontier => FrontierKey(
+            Level, Invert, Rotation?.Degrees, AllPass?.Setting.FrequencyHz);
     }
 }

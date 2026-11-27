@@ -2,17 +2,34 @@ using System.Numerics;
 
 namespace Resonalyze.Tuning.Junctions;
 
+/// <summary>One ear group's response for the coherent power sum (Req. 13.11): every point of the group carries its own
+/// complex response PER FREQUENCY — one array per point, one entry per frequency — because reusing a single pair of
+/// complex values across the band would describe a flat way, not the junction's actual spectral variation.</summary>
+/// <param name="Name">The group as the user reads it, e.g. "esquerdo".</param>
+/// <param name="Lower">The lower way's response at each point, one array per point; null entries are unavailable bins.</param>
+/// <param name="Upper">The upper way's response at each point, one array per point; null entries are unavailable bins.</param>
+public sealed record PowerSumGroup(
+    string Name,
+    IReadOnlyList<Complex?[]> Lower,
+    IReadOnlyList<Complex?[]> Upper)
+{
+    /// <summary>The number of points in the group.</summary>
+    public int Count => Math.Min(Lower.Count, Upper.Count);
+}
+
 /// <summary>
-/// The junction metrics (Req. 13.1–13.14): where two ways cross, how wide the band in which they stay in phase is, how
+/// The junction metrics (Req. 13.1–13.16): where two ways cross, how wide the band in which they stay in phase is, how
 /// much the sum loses, how deep and how robust its dip is, and how well a group of points sums coherently. Every metric
 /// works on a <see cref="PointSpectrum"/>, so the phase it reads is the junction's own and not the display smoothing's.
 /// </summary>
 public static class JunctionMetrics
 {
     /// <summary>
-    /// The crossing column (Req. 13.1): the first place the upper way's magnitude, in dB, drops below the lower way's
-    /// inside [<paramref name="first"/>, <paramref name="last"/>]. A null or non-finite bin of either side is skipped. Null
-    /// when the two never cross in the window.
+    /// The crossing column (Req. 13.1): the first place the difference (lower − upper), in dB, DESCENDS through zero
+    /// inside [<paramref name="first"/>, <paramref name="last"/>]. A descent needs a non-negative reading before it, so a
+    /// subwoofer that is quieter than the midbass across the whole window — whose difference is negative from the first
+    /// bin — produces no crossing instead of a false one at the window's edge. A null or non-finite bin of either side is
+    /// skipped and does not by itself count as a descent.
     /// </summary>
     /// <exception cref="ArgumentNullException">A span is null.</exception>
     public static int? CrossingIndex(
@@ -21,6 +38,7 @@ public static class JunctionMetrics
         int count = Math.Min(lowerDb.Length, upperDb.Length);
         int start = Math.Max(0, first);
         int end = Math.Min(count - 1, last);
+        bool seenNonNegative = false;
         for (int i = start; i <= end; i++)
         {
             double lower = lowerDb[i];
@@ -30,8 +48,15 @@ public static class JunctionMetrics
                 continue;
             }
 
-            // The upper way is below the lower one from here on: that is where the two are equal, on this grid.
-            if (upper < lower)
+            double difference = lower - upper;
+            if (difference >= 0.0)
+            {
+                seenNonNegative = true;
+                continue;
+            }
+
+            // The upper way has just overtaken the lower one: the two are equal between this bin and the one before it.
+            if (seenNonNegative)
             {
                 return i;
             }
@@ -42,7 +67,9 @@ public static class JunctionMetrics
 
     /// <summary>
     /// The Largura_30 (Req. 13.1, 13.12): how many octaves around <paramref name="crossing"/> the two ways stay within
-    /// ±30° of each other — Δφ = arg(b·conj(a)) in (−180°, 180°] — walking out from the crossing while |Δφ| holds.
+    /// ±30° of each other — Δφ = arg(b·conj(a)) in (−180°, 180°] — walking out from the crossing while |Δφ| holds. The walk
+    /// STOPS at a bin where either way has no value (a zero or non-finite response has no phase), so a bin the capture has
+    /// nothing at is never read as "in phase".
     /// </summary>
     /// <exception cref="ArgumentNullException">A span is null.</exception>
     public static double Width30Oct(
@@ -55,19 +82,19 @@ public static class JunctionMetrics
         }
 
         double limit = windowDeg * Math.PI / 180.0;
-        if (Math.Abs(RelativePhase(a[crossing], b[crossing])) > limit)
+        if (!InPhase(a[crossing], b[crossing], limit))
         {
             return 0.0;
         }
 
         int left = crossing;
-        while (left > 0 && Math.Abs(RelativePhase(a[left - 1], b[left - 1])) <= limit)
+        while (left > 0 && InPhase(a[left - 1], b[left - 1], limit))
         {
             left--;
         }
 
         int right = crossing;
-        while (right < count - 1 && Math.Abs(RelativePhase(a[right + 1], b[right + 1])) <= limit)
+        while (right < count - 1 && InPhase(a[right + 1], b[right + 1], limit))
         {
             right++;
         }
@@ -77,8 +104,10 @@ public static class JunctionMetrics
     }
 
     /// <summary>
-    /// The Perda_de_Soma (Req. 13.7): the mean of 20·log10(|a+b| / (|a|+|b|)) over [fx/√2, fx·√2]. Never above 0 dB,
-    /// and 0 dB where the two ways are identical.
+    /// The Perda_de_Soma (Req. 13.7): the mean of 20·log10(|a+b| / (|a|+|b|)) over [fx/√2, fx·√2]. Never above 0 dB, and
+    /// 0 dB where the two ways are identical. An exact cancellation (b = −a) is a loss, not a missing reading: it counts at
+    /// <see cref="JunctionConstants.SumLossFloorDb"/>, so two ways that cancel read a catastrophic loss instead of the 0 dB
+    /// the best candidate would get. A bin where either way carries nothing at all is skipped.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="f"/> is null.</exception>
     public static double SumLossDb(
@@ -104,14 +133,18 @@ public static class JunctionMetrics
                 continue;
             }
 
-            double numerator = (a[i] + b[i]).Magnitude;
             double denominator = a[i].Magnitude + b[i].Magnitude;
-            if (!(denominator > 0.0) || !(numerator > 0.0))
+            if (!(denominator > 0.0))
             {
+                // Neither way carries anything here: no reading, so the bin does not enter the average.
                 continue;
             }
 
-            sum += 20.0 * Math.Log10(numerator / denominator);
+            double numerator = (a[i] + b[i]).Magnitude;
+            double value = numerator > 0.0
+                ? 20.0 * Math.Log10(numerator / denominator)
+                : JunctionConstants.SumLossFloorDb;
+            sum += Math.Max(JunctionConstants.SumLossFloorDb, value);
             count++;
         }
 
@@ -120,9 +153,10 @@ public static class JunctionMetrics
 
     /// <summary>
     /// The Vale (Req. 13.8): the worst deviation, in dB, of the summed response from the target over the class's dip band,
-    /// after the offset fitted over its fitting band is removed. The fit band is the dip's fitting band CLIPPED to where
-    /// both ways still carry the response — the fitting band of the design sits above the subwoofer's own low-pass, and a
-    /// level fitted on the midbass's skirt alone would read a slope as a dip. NaN when no usable bin falls in either band.
+    /// after the offset fitted over its fitting band is removed. Both bands are CLIPPED to where the sum still carries the
+    /// response — the fitting band of the design sits above the subwoofer's own low-pass, and a level fitted on the
+    /// midbass's skirt alone would read a slope as a dip. No artificial floor is applied on top: the fit uses every bin the
+    /// sum has, so a deep dip lowers the fit as much as it lowers the deviation. NaN when no usable bin falls in either band.
     /// </summary>
     /// <param name="sum">The summed complex response.</param>
     /// <param name="f">Its frequencies.</param>
@@ -143,40 +177,24 @@ public static class JunctionMetrics
 
         int length = Math.Min(Math.Min(sum.Count, f.Count), targetDb.Count);
 
-        // The fitting band, clipped to where the sum is within 10 dB of its own peak: above the crossing the sum is the
-        // midbass alone, rolling off at its high-pass skirt, and levelling on that skirt turns the skirt into a fake dip.
-        double peak = 0.0;
-        for (int i = 0; i < length; i++)
-        {
-            if (sum[i] is { } value && value.Magnitude > peak)
-            {
-                peak = value.Magnitude;
-            }
-        }
-
-        double usableFloor = peak * Math.Pow(10.0, -10.0 / 20.0);
-        double fitLow = junctionClass.DipFitBand.Lo;
-        double fitHigh = junctionClass.DipFitBand.Hi;
         var deviations = new List<double>(length);
         double fitSum = 0.0;
         int fitCount = 0;
         for (int i = 0; i < length; i++)
         {
             double hz = f[i];
-            if (hz < fitLow || hz > fitHigh)
+            if (hz < junctionClass.DipFitBand.Lo || hz > junctionClass.DipFitBand.Hi)
             {
                 continue;
             }
 
-            if (sum[i] is { } value && targetDb[i] is { } target &&
-                double.IsFinite(target) && value.Magnitude >= usableFloor && value.Magnitude > 0.0)
+            if (sum[i] is { } value && targetDb[i] is { } target && double.IsFinite(target) && value.Magnitude > 0.0)
             {
                 double db = 20.0 * Math.Log10(value.Magnitude);
                 fitSum += db - target;
                 fitCount++;
             }
         }
-
 
         double offset = fitCount > 0 ? fitSum / fitCount : 0.0;
         for (int i = 0; i < length; i++)
@@ -187,8 +205,7 @@ public static class JunctionMetrics
                 continue;
             }
 
-            if (sum[i] is { } value && targetDb[i] is { } target &&
-                double.IsFinite(target) && value.Magnitude > 0.0)
+            if (sum[i] is { } value && targetDb[i] is { } target && double.IsFinite(target) && value.Magnitude > 0.0)
             {
                 double db = 20.0 * Math.Log10(value.Magnitude);
                 deviations.Add(db - offset - target);
@@ -214,8 +231,11 @@ public static class JunctionMetrics
 
     /// <summary>
     /// The Nulo_Robusto (Req. 13.10): the worst null, over the seven perturbations the method applies to the upper way
-    /// (none, ±20 µs, ±0,5 dB, +15 µs/+0,35 dB and −15 µs/−0,35 dB), measured as 20·log10(|a+b′| / (|a|+|b′|)) on the bins
-    /// within 20 dB of the band's maximum. Never above the unperturbed null.
+    /// (none, ±20 µs, ±0,5 dB, +15 µs/+0,35 dB and −15 µs/−0,35 dB), measured as 20·log10(|a+b′| / (|a|+g·|b′|)) on the
+    /// bins within 20 dB of the band's maximum. The denominator carries the perturbation's own gain g applied to the
+    /// perturbed way only — |a| + g·|b|, the incoherent sum of the perturbed pair — because the metric compares the coherent
+    /// sum with the sum the two magnitudes would give at that same gain. An exact cancellation (b = −a) counts at
+    /// <see cref="JunctionConstants.SumLossFloorDb"/> rather than being skipped. Never above the unperturbed null.
     /// </summary>
     /// <param name="a">The lower way.</param>
     /// <param name="b">The upper way.</param>
@@ -253,6 +273,7 @@ public static class JunctionMetrics
         double worst = 0.0;
         foreach ((double delaySeconds, double gainDb) in Perturbations)
         {
+            double gain = Math.Pow(10.0, gainDb / 20.0);
             for (int i = 0; i < length; i++)
             {
                 double hz = f[i];
@@ -261,21 +282,26 @@ public static class JunctionMetrics
                     continue;
                 }
 
+                // The mask is read on the UNPERTURBED pair, as the design states: it decides which bins are loud enough to
+                // matter, not which bins the perturbation happens to move.
                 double level = a[i].Magnitude + b[i].Magnitude;
                 if (!(level >= floor) || !(level > 0.0))
                 {
                     continue;
                 }
 
-                Complex shifted = b[i] * Math.Pow(10.0, gainDb / 20.0) *
-                    Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * delaySeconds);
+                Complex shifted = b[i] * gain * Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * delaySeconds);
                 double numerator = (a[i] + shifted).Magnitude;
-                if (!(numerator > 0.0))
+                double denominator = a[i].Magnitude + gain * b[i].Magnitude;
+                if (!(denominator > 0.0))
                 {
                     continue;
                 }
 
-                double value = 20.0 * Math.Log10(numerator / (level * Math.Pow(10.0, gainDb / 20.0)));
+                double value = numerator > 0.0
+                    ? 20.0 * Math.Log10(numerator / denominator)
+                    : JunctionConstants.SumLossFloorDb;
+                value = Math.Max(JunctionConstants.SumLossFloorDb, value);
                 if (value < worst)
                 {
                     worst = value;
@@ -287,17 +313,18 @@ public static class JunctionMetrics
     }
 
     /// <summary>
-    /// The coherent power sum over incoherent, in dB (Req. 13.11): for each group of points, 10·log10(Σ|m+w·e^(−jωs)|² /
-    /// Σ(|m|²+|w|²)) averaged over [fx/√2, fx·√2], with <paramref name="shiftMs"/> the delay between the two ways. Never
-    /// above 3.02 dB, and 0 dB where both ways carry the same magnitude.
+    /// The coherent power sum over incoherent, in dB, for ONE group (Req. 13.11): 10·log10(Σ|m+w·e^(−jωs)|² /
+    /// Σ(|m|²+|w|²)) averaged over [fx/√2, fx·√2], with <paramref name="shiftMs"/> the delay between the two ways. Each
+    /// frequency uses that frequency's own complex response of each point; a frequency where a point has none is skipped.
+    /// A coherent sum that lands exactly on zero counts at <see cref="JunctionConstants.SumLossFloorDb"/>. Never above
+    /// 3.02 dB, and 0 dB where both ways carry the same magnitude.
     /// </summary>
-    /// <param name="group">The points of one ear group: the left and the right way at each point.</param>
-    /// <param name="f">The frequencies of the points.</param>
+    /// <param name="group">The group: every point's lower and upper response, per frequency.</param>
+    /// <param name="f">The frequencies of the readings.</param>
     /// <param name="shiftMs">The delay of the upper way relative to the lower one, in ms.</param>
     /// <param name="fx">The crossing frequency, in Hz.</param>
     /// <exception cref="ArgumentNullException"><paramref name="group"/> or <paramref name="f"/> is null.</exception>
-    public static double PowerSumDb(
-        IReadOnlyList<(Complex Lower, Complex Upper)> group, IReadOnlyList<double> f, double shiftMs, double fx)
+    public static double PowerSumDb(PowerSumGroup group, IReadOnlyList<double> f, double shiftMs, double fx)
     {
         ArgumentNullException.ThrowIfNull(group);
         ArgumentNullException.ThrowIfNull(f);
@@ -319,32 +346,90 @@ public static class JunctionMetrics
                 continue;
             }
 
+            // Every point contributes ITS OWN complex value at this frequency; a point with no reading here is skipped,
+            // never substituted by another bin's pair.
+            Complex shift = Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * shiftMs / 1000.0);
             double coherent = 0.0;
             double incoherent = 0.0;
             for (int p = 0; p < group.Count; p++)
             {
-                Complex upper = group[p].Upper *
-                    Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * shiftMs / 1000.0);
-                Complex sum = group[p].Lower + upper;
+                Complex? lower = Indexed(group.Lower[p], i);
+                Complex? upper = Indexed(group.Upper[p], i);
+                if (lower is not { } m || upper is not { } w)
+                {
+                    continue;
+                }
+
+                Complex shifted = w * shift;
+                Complex sum = m + shifted;
                 coherent += sum.Magnitude * sum.Magnitude;
-                incoherent += group[p].Lower.Magnitude * group[p].Lower.Magnitude +
-                              upper.Magnitude * upper.Magnitude;
+                incoherent += m.Magnitude * m.Magnitude + shifted.Magnitude * shifted.Magnitude;
             }
 
-            if (coherent > 0.0 && incoherent > 0.0)
+            if (!(incoherent > 0.0))
             {
-                ratioSum += 10.0 * Math.Log10(coherent / incoherent);
-                bins++;
+                continue;
             }
+
+            double value = coherent > 0.0
+                ? 10.0 * Math.Log10(coherent / incoherent)
+                : JunctionConstants.SumLossFloorDb;
+            ratioSum += Math.Max(JunctionConstants.SumLossFloorDb, value);
+            bins++;
         }
 
         return bins > 0 ? ratioSum / bins : 0.0;
     }
 
+    private static Complex? Indexed(Complex?[] values, int index) =>
+        index >= 0 && index < values.Length ? values[index] : null;
+
+    /// <summary>
+    /// The robust power sum of a junction (Req. 13.11): the WORST group among the left (p2–p4), right (p6–p8) and central
+    /// (p1, p5, p9) groups, so one ear that sums badly decides the junction. NaN when no group carries a reading.
+    /// </summary>
+    /// <param name="groups">The groups, one per ear; empty groups are ignored.</param>
+    /// <param name="f">The frequencies of the readings.</param>
+    /// <param name="shiftMs">The delay of the upper way relative to the lower one, in ms.</param>
+    /// <param name="fx">The crossing frequency, in Hz.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="groups"/> or <paramref name="f"/> is null.</exception>
+    public static double WorstGroupPowerSumDb(
+        IReadOnlyList<PowerSumGroup> groups, IReadOnlyList<double> f, double shiftMs, double fx)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+        ArgumentNullException.ThrowIfNull(f);
+
+        double worst = double.PositiveInfinity;
+        bool any = false;
+        for (int i = 0; i < groups.Count; i++)
+        {
+            PowerSumGroup group = groups[i];
+            if (group.Count == 0)
+            {
+                continue;
+            }
+
+            double value = PowerSumDb(group, f, shiftMs, fx);
+            if (!double.IsFinite(value))
+            {
+                continue;
+            }
+
+            any = true;
+            if (value < worst)
+            {
+                worst = value;
+            }
+        }
+
+        return any ? worst : double.NaN;
+    }
+
     /// <summary>
     /// The Margin of each delay (Req. 13.3, 13.11): the smallest worst-case width within the reach — max(0.10 ms, the
     /// profile's step) below 1 kHz and 0.02 ms above — never above the delay's own width, and equal to it for a flat
-    /// sequence. On a plateau of equal Margins the plateau's centre is reported, which is stable under jitter.
+    /// sequence. The caller must have EVALUATED the neighbourhood it wants counted; <see cref="PlateauCentreTicks"/> names
+    /// the centre of the winning plateau.
     /// </summary>
     /// <param name="delayTicks">Each candidate's delay, in ticks.</param>
     /// <param name="worstWidth">Each candidate's worst-case width, in octaves.</param>
@@ -377,43 +462,63 @@ public static class JunctionMetrics
             minima[i] = minimum;
         }
 
-        // On a plateau of the maximum, report the centre: the middle of the run of candidates that share the plateau's
-        // value, so a one-tick jitter cannot move the recommendation to an edge.
-        double best = double.NegativeInfinity;
-        for (int i = 0; i < count; i++)
-        {
-            best = Math.Max(best, minima[i]);
-        }
-
-        if (!double.IsFinite(best))
-        {
-            return minima;
-        }
-
-        for (int i = 0; i < count; i++)
-        {
-            if (Math.Abs(minima[i] - best) <= 1e-12)
-            {
-                int runStart = i;
-                int runEnd = i;
-                while (runEnd + 1 < count && Math.Abs(minima[runEnd + 1] - best) <= 1e-12)
-                {
-                    runEnd++;
-                }
-
-                int centre = (runStart + runEnd) / 2;
-                minima[centre] = best;
-                break;
-            }
-        }
-
         return minima;
     }
 
     /// <summary>
+    /// The delay at the CENTRE of the contiguous winning plateau of Margins (Req. 13.3): among the candidates that share the
+    /// largest Margin, the one whose delay sits in the middle of the longest run of neighbouring delays — stable under
+    /// jitter, where an edge of the plateau would move with one tick. Null when there is no finite Margin.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException">The lists differ in length.</exception>
+    public static int? PlateauCentreTicks(IReadOnlyList<int> delayTicks, IReadOnlyList<double> margins)
+    {
+        ArgumentNullException.ThrowIfNull(delayTicks);
+        ArgumentNullException.ThrowIfNull(margins);
+        if (delayTicks.Count != margins.Count)
+        {
+            throw new ArgumentException("Each delay needs one margin.", nameof(margins));
+        }
+
+        double best = double.NegativeInfinity;
+        for (int i = 0; i < margins.Count; i++)
+        {
+            if (double.IsFinite(margins[i]) && margins[i] > best)
+            {
+                best = margins[i];
+            }
+        }
+
+        if (!double.IsFinite(best))
+        {
+            return null;
+        }
+
+        var plateau = new List<int>();
+        for (int i = 0; i < margins.Count; i++)
+        {
+            if (double.IsFinite(margins[i]) && Math.Abs(margins[i] - best) <= 1e-12)
+            {
+                plateau.Add(delayTicks[i]);
+            }
+        }
+
+        if (plateau.Count == 0)
+        {
+            return null;
+        }
+
+        plateau.Sort();
+        return plateau[(plateau.Count - 1) / 2];
+    }
+
+    /// <summary>
     /// The residual group delay between the two ways over the useful overlap (Req. 13.16): −1000/(2π) times the local
-    /// slope of the unwrapped relative phase (rad/Hz), in ms. Bins with no value or no trustworthy phase are excluded
-    /// before differentiation; with too little support the reading is unavailable, with the reason.
+    /// slope of the unwrapped relative phase of the LOWER way over the UPPER one — arg(H_lower/H_upper) — in ms. A bin enters
+    /// only when BOTH ways carry a trustworthy level of their own (each above the phase floor relative to its own peak), so
+    /// a null of one way is never masked by the other's strength, and the slope is taken only between neighbouring bins of
+    /// the same contiguous segment, never across a gap. With too little support the reading is unavailable, with the reason.
     /// </summary>
     /// <param name="a">The lower way.</param>
     /// <param name="b">The upper way.</param>
@@ -425,10 +530,23 @@ public static class JunctionMetrics
     {
         ArgumentNullException.ThrowIfNull(f);
 
+        var samples = new List<double>();
+        AppendSlopes(a, b, f, band, samples);
+        return samples.Count == 0
+            ? ResidualGroupDelay.Unavailable(
+                "A fase não sustenta a estimativa do atraso de grupo residual.")
+            : Summarize(samples);
+    }
+
+    // The local slope samples of one pair of ways over the useful overlap, appended to `samples`. A bin enters only when
+    // both ways carry their own trustworthy level; the slope is taken inside each contiguous segment, never across a gap.
+    private static void AppendSlopes(
+        ReadOnlySpan<Complex> a, ReadOnlySpan<Complex> b, IReadOnlyList<double> f, (double Lo, double Hi) band,
+        List<double> samples)
+    {
         int length = Math.Min(Math.Min(a.Length, b.Length), f.Count);
-        var hz = new List<double>(length);
-        var phase = new List<double>(length);
-        double peak = 0.0;
+        double peakLower = 0.0;
+        double peakUpper = 0.0;
         for (int i = 0; i < length; i++)
         {
             if (f[i] < band.Lo || f[i] > band.Hi)
@@ -436,86 +554,79 @@ public static class JunctionMetrics
                 continue;
             }
 
-            double level = a[i].Magnitude + b[i].Magnitude;
-            if (double.IsFinite(level) && level > peak)
+            double lower = a[i].Magnitude;
+            double upper = b[i].Magnitude;
+            if (double.IsFinite(lower) && lower > peakLower)
             {
-                peak = level;
+                peakLower = lower;
+            }
+
+            if (double.IsFinite(upper) && upper > peakUpper)
+            {
+                peakUpper = upper;
             }
         }
 
-        if (!(peak > 0.0))
+        if (!(peakLower > 0.0) || !(peakUpper > 0.0))
         {
-            return ResidualGroupDelay.Unavailable("Nenhuma das vias tem resposta na sobreposição útil.");
+            return;
         }
 
-        double floor = peak * Math.Pow(10.0, JunctionConstants.PhaseFloorDb / 20.0);
-        double previous = double.NaN;
-        double accumulator = 0.0;
-        for (int i = 0; i < length; i++)
+        double floorLower = peakLower * Math.Pow(10.0, JunctionConstants.PhaseFloorDb / 20.0);
+        double floorUpper = peakUpper * Math.Pow(10.0, JunctionConstants.PhaseFloorDb / 20.0);
+
+        // One segment's accumulated samples: the slope is taken inside it, never between two segments.
+        var segmentHz = new List<double>(length);
+        var segmentPhase = new List<double>(length);
+        for (int i = 0; i <= length; i++)
         {
-            if (f[i] < band.Lo || f[i] > band.Hi)
+            bool usable = i < length && f[i] >= band.Lo && f[i] <= band.Hi &&
+                          a[i].Magnitude >= floorLower && b[i].Magnitude >= floorUpper &&
+                          a[i].Magnitude > 0.0 && b[i].Magnitude > 0.0;
+            if (usable)
             {
+                // The relative phase of the LOWER way over the UPPER one, as the design states it: a positive reading
+                // therefore means the lower way is the early one.
+                double phase = RelativePhase(b[i], a[i]);
+                double unwrapped = segmentPhase.Count == 0
+                    ? phase
+                    : segmentPhase[^1] + WrapToPi(phase - WrapToPi(segmentPhase[^1]));
+                segmentHz.Add(f[i]);
+                segmentPhase.Add(unwrapped);
                 continue;
             }
 
-            double level = a[i].Magnitude + b[i].Magnitude;
-            if (!(level >= floor) || !(a[i].Magnitude > 0.0) || !(b[i].Magnitude > 0.0))
-            {
-                previous = double.NaN;
-                continue;
-            }
-
-            double raw = RelativePhase(a[i], b[i]);
-            double unwrapped = double.IsNaN(previous) ? raw : accumulator + WrapToPi(raw - previous);
-            accumulator = unwrapped;
-            previous = raw;
-            hz.Add(f[i]);
-            phase.Add(unwrapped);
+            AccumulateSlopes(segmentHz, segmentPhase, samples);
+            segmentHz.Clear();
+            segmentPhase.Clear();
         }
+    }
 
-        if (hz.Count < 8)
+    /// <summary>
+    /// The residual group delay of ONE SIDE (Req. 13.16), aggregated over every point of that side: each point's slope
+    /// samples are pooled and summarised once, by median, median absolute deviation and largest magnitude. Unavailable,
+    /// with the reason, when no point of the side supports an estimate.
+    /// </summary>
+    /// <param name="points">Each point's lower and upper way, on the same grid.</param>
+    /// <param name="f">The frequencies, ascending.</param>
+    /// <param name="band">The useful overlap, in Hz.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="points"/> or <paramref name="f"/> is null.</exception>
+    public static ResidualGroupDelay ResidualGroupDelayMs(
+        IReadOnlyList<(Complex[] Lower, Complex[] Upper)> points, IReadOnlyList<double> f, (double Lo, double Hi) band)
+    {
+        ArgumentNullException.ThrowIfNull(points);
+        ArgumentNullException.ThrowIfNull(f);
+
+        var samples = new List<double>();
+        for (int p = 0; p < points.Count; p++)
         {
-            return ResidualGroupDelay.Unavailable(
-                "A fase não é confiável em pontos suficientes da sobreposição útil.");
+            AppendSlopes(points[p].Lower, points[p].Upper, f, band, samples);
         }
 
-        // The local slope between neighbouring samples, −1000/(2π)·Δφ/Δf, per point.
-        var samples = new List<double>(hz.Count - 1);
-        for (int i = 1; i < hz.Count; i++)
-        {
-            double deltaF = hz[i] - hz[i - 1];
-            if (!(deltaF > 0.0))
-            {
-                continue;
-            }
-
-            double slope = (phase[i] - phase[i - 1]) / deltaF;
-            samples.Add(-1000.0 / Math.Tau * slope);
-        }
-
-        if (samples.Count < 4)
-        {
-            return ResidualGroupDelay.Unavailable(
-                "A fase não sustenta a estimativa do atraso de grupo residual.");
-        }
-
-        samples.Sort();
-        double median = samples[samples.Count / 2];
-        var deviations = new List<double>(samples.Count);
-        for (int i = 0; i < samples.Count; i++)
-        {
-            deviations.Add(Math.Abs(samples[i] - median));
-        }
-
-        deviations.Sort();
-        double dispersion = deviations[deviations.Count / 2];
-        double worst = 0.0;
-        for (int i = 0; i < samples.Count; i++)
-        {
-            worst = Math.Max(worst, Math.Abs(samples[i]));
-        }
-
-        return ResidualGroupDelay.Of(median, dispersion, worst);
+        return samples.Count == 0
+            ? ResidualGroupDelay.Unavailable(
+                "A fase não sustenta a estimativa do atraso de grupo residual em nenhum ponto do lado.")
+            : Summarize(samples);
     }
 
     /// <summary>The seven perturbations the robust null is measured under (Req. 13.10): delay in seconds, gain in dB.</summary>
@@ -554,6 +665,68 @@ public static class JunctionMetrics
         }
 
         return radians;
+    }
+
+    // True when both ways carry a response and their relative phase is inside the window: a bin where either way has
+    // nothing has no phase, so it is not "in phase".
+    private static bool InPhase(Complex a, Complex b, double limit)
+    {
+        if (!(a.Magnitude > 0.0) || !(b.Magnitude > 0.0))
+        {
+            return false;
+        }
+
+        if (!double.IsFinite(a.Real) || !double.IsFinite(a.Imaginary) ||
+            !double.IsFinite(b.Real) || !double.IsFinite(b.Imaginary))
+        {
+            return false;
+        }
+
+        return Math.Abs(RelativePhase(a, b)) <= limit;
+    }
+
+    // The local slope between neighbouring samples of ONE contiguous segment, −1000/(2π)·Δφ/Δf, appended per point.
+    private static void AccumulateSlopes(List<double> hz, List<double> phase, List<double> samples)
+    {
+        for (int i = 1; i < hz.Count; i++)
+        {
+            double deltaF = hz[i] - hz[i - 1];
+            if (!(deltaF > 0.0))
+            {
+                continue;
+            }
+
+            double slope = (phase[i] - phase[i - 1]) / deltaF;
+            samples.Add(-1000.0 / Math.Tau * slope);
+        }
+    }
+
+    private static ResidualGroupDelay Summarize(List<double> samples)
+    {
+        if (samples.Count < 4)
+        {
+            return ResidualGroupDelay.Unavailable(
+                "A fase não sustenta a estimativa do atraso de grupo residual.");
+        }
+
+        var sorted = new List<double>(samples);
+        sorted.Sort();
+        double median = sorted[sorted.Count / 2];
+        var deviations = new List<double>(sorted.Count);
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            deviations.Add(Math.Abs(sorted[i] - median));
+        }
+
+        deviations.Sort();
+        double dispersion = deviations[deviations.Count / 2];
+        double worst = 0.0;
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            worst = Math.Max(worst, Math.Abs(sorted[i]));
+        }
+
+        return ResidualGroupDelay.Of(median, dispersion, worst);
     }
 }
 

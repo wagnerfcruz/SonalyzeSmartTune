@@ -83,6 +83,18 @@ public sealed record PointSpectrum(
 
         return first < 0 ? (0, -1) : (first, last);
     }
+
+    /// <summary>Which bins carry a finite response, as a mask the width metric uses to stop at an unavailable bin.</summary>
+    public bool[] ValidMask()
+    {
+        var valid = new bool[Count];
+        for (int i = 0; i < Count; i++)
+        {
+            valid[i] = this[i].HasValue;
+        }
+
+        return valid;
+    }
 }
 
 /// <summary>
@@ -90,6 +102,12 @@ public sealed record PointSpectrum(
 /// to a way's impulse response, or to a response that was simulated on a fine grid. The read never touches the display
 /// smoothing; it is the only magnitude and phase a junction decision is allowed to see (Req. 5.10).
 /// </summary>
+/// <remarks>
+/// The transform keeps the LOOPBACK's time origin: the DTFT of the windowed segment is rotated by the segment's absolute
+/// start sample, so two identical impulses five milliseconds apart come back with a 5 ms phase difference rather than two
+/// equal spectra. That is the whole point of a junction read — the relative arrival of the ways is the decision (Req. 13.1,
+/// 13.15).
+/// </remarks>
 public static class JunctionReader
 {
     /// <summary>The frequency above which the short window is taken (Req. 13.12).</summary>
@@ -100,49 +118,20 @@ public static class JunctionReader
         (int)Math.Round(JunctionConstants.AverageOctaves * JunctionConstants.PointsPerOctave / 2.0);
 
     /// <summary>
-    /// Reads <paramref name="ir"/> on <paramref name="junctionClass"/>'s grid. Below 1 kHz the window runs from 5 ms before
-    /// the peak to 500 ms after it with a 10 % cosine taper; from 1 kHz up, from 1 ms before the peak to 4 ms after it with
-    /// a half-Hann on the last 2 ms. Each reported point is the vector average of the window's response over the 1/6
-    /// octave around it.
+    /// Reads <paramref name="ir"/> on <paramref name="junctionClass"/>'s grid. The regime — the long window below 1 kHz or
+    /// the short one from 1 kHz up — is chosen once for the whole junction by the class's crossing window, so the vector
+    /// average never straddles the 1 kHz transition inside a read (Req. 13.12). Below 1 kHz the window runs from 5 ms
+    /// before the peak to 500 ms after it with a 10 % cosine tail; from 1 kHz up, from 1 ms before the peak to 4 ms after
+    /// it with a half-Hann on the last 2 ms. Each reported point is the vector average of the window's response over the
+    /// 1/6 octave around it, and every response carries the loopback's absolute time.
     /// </summary>
     /// <param name="ir">The impulse response, t = 0 at the loopback reference.</param>
     /// <param name="sampleRateHz">Its rate.</param>
     /// <param name="junctionClass">The class whose grid and windows the read takes.</param>
     /// <exception cref="ArgumentNullException"><paramref name="ir"/> or <paramref name="junctionClass"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The rate is not positive.</exception>
-    public static PointSpectrum Read(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass)
-    {
-        ArgumentNullException.ThrowIfNull(ir);
-        ArgumentNullException.ThrowIfNull(junctionClass);
-        if (sampleRateHz <= 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(sampleRateHz), sampleRateHz, "The junction reading needs a positive sample rate.");
-        }
-
-        double[] grid = GridOf(junctionClass);
-        var raw = new Complex?[grid.Length];
-        if (ir.Count > 0)
-        {
-            int peak = PeakIndex(ir);
-
-            // The two windows are built once, not per bin: the long one for the low band and the short one for the high,
-            // each already tapered. Every grid point then costs one transform pass over its own window.
-            Complex[] longWindow = Window(ir, sampleRateHz, peak, above: false);
-            Complex[] shortWindow = Window(ir, sampleRateHz, peak, above: true);
-
-            for (int i = 0; i < grid.Length; i++)
-            {
-                bool above = grid[i] >= ShortWindowFromHz;
-                // The window's start is removed from the phase so both sides and both bands share one time reference: the
-                // peak of each way is where its window opens, and the difference of the two is the arrival difference.
-                raw[i] = Transform(above ? shortWindow : longWindow, sampleRateHz, grid[i]);
-            }
-        }
-
-        return new PointSpectrum(
-            Array.AsReadOnly(grid), Array.AsReadOnly(AverageOverOctave(grid, raw)), sampleRateHz);
-    }
+    public static PointSpectrum Read(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass) =>
+        ReadRaw(ir, sampleRateHz, junctionClass);
 
     /// <summary>
     /// Reads <paramref name="ir"/> on the class's grid and then DIVIDES it by <paramref name="divisor"/> — the residual chain
@@ -223,18 +212,38 @@ public static class JunctionReader
         if (ir.Count > 0)
         {
             int peak = PeakIndex(ir);
-            Complex[] longWindow = Window(ir, sampleRateHz, peak, above: false);
-            Complex[] shortWindow = Window(ir, sampleRateHz, peak, above: true);
+
+            // The regime is the junction's, not the bin's: a junction whose crossing sits below 1 kHz is read through the
+            // long window on every bin, and one whose crossing sits at or above it through the short window on every bin.
+            // Choosing per bin would let the 1/6-octave average straddle the transition, where the two windows disagree.
+            bool shortWindow = UsesShortWindow(junctionClass);
+            (Complex[] window, int start) = Window(ir, sampleRateHz, peak, shortWindow);
             for (int i = 0; i < grid.Length; i++)
             {
-                bool above = grid[i] >= ShortWindowFromHz;
-                raw[i] = Transform(above ? shortWindow : longWindow, sampleRateHz, grid[i]);
+                raw[i] = Transform(window, sampleRateHz, grid[i], start);
             }
         }
 
         return new PointSpectrum(
             Array.AsReadOnly(grid), Array.AsReadOnly(AverageOverOctave(grid, raw)), sampleRateHz);
     }
+
+    /// <summary>
+    /// True when a junction's crossing sits at or above <see cref="ShortWindowFromHz"/>, so its whole read takes the short
+    /// window (Req. 13.12). The bass and midbass↔mid junctions are read through the long window; the mid↔tweeter one
+    /// through the short window.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="junctionClass"/> is null.</exception>
+    public static bool UsesShortWindow(JunctionClass junctionClass)
+    {
+        ArgumentNullException.ThrowIfNull(junctionClass);
+        return junctionClass.CrossingWindow.Lo >= ShortWindowFromHz;
+    }
+
+    /// <summary>
+    /// The reading of a response already sampled on <paramref name="frequenciesHz"/>, averaged over the same 1/6-octave
+    /// window the impulse path uses. The absolute time is the caller's: the values carry whatever phase the source had.
+    /// </summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException">The lists differ in length.</exception>
     public static PointSpectrum Average(
@@ -425,30 +434,38 @@ public static class JunctionReader
         return averaged;
     }
 
-    private static Complex[] Window(IReadOnlyList<Complex> ir, int sampleRateHz, int peak, bool above)
+    // The windowed segment of the impulse around its own peak, with the segment's ABSOLUTE start sample: the transform
+    // rotates by that start, so the way's phase keeps the loopback's time origin.
+    private static (Complex[] Window, int Start) Window(
+        IReadOnlyList<Complex> ir, int sampleRateHz, int peak, bool shortWindow)
     {
-        double preMs = above ? JunctionConstants.ReadAbovePreMs : JunctionConstants.ReadBelowPreMs;
-        double postMs = above ? JunctionConstants.ReadAbovePostMs : JunctionConstants.ReadBelowPostMs;
+        double preMs = shortWindow ? JunctionConstants.ReadAbovePreMs : JunctionConstants.ReadBelowPreMs;
+        double postMs = shortWindow ? JunctionConstants.ReadAbovePostMs : JunctionConstants.ReadBelowPostMs;
         int pre = (int)Math.Round(sampleRateHz * preMs / 1000.0);
         int post = (int)Math.Round(sampleRateHz * postMs / 1000.0);
         int length = Math.Max(1, pre + post);
         var window = new Complex[length];
 
-        int taper = above
+        // The taper covers a fraction of the POST-peak side only, so its cosine reaches zero exactly at the window's end:
+        // a taper measured from the window's start plus a fraction of the whole window runs past the record and never
+        // reaches zero, which leaves a step at the cut that the transform reads as a broadband smear.
+        int taper = shortWindow
             ? (int)Math.Round(sampleRateHz * JunctionConstants.ReadAboveTaperMs / 1000.0)
-            : (int)Math.Round(pre + post * JunctionConstants.ReadBelowTaperFraction);
-        int taperStart = above ? length - taper : pre + (int)Math.Round(post * (1.0 - JunctionConstants.ReadBelowTaperFraction));
+            : (int)Math.Round(post * JunctionConstants.ReadBelowTaperFraction);
+        taper = Math.Clamp(taper, 0, length);
+        int taperStart = length - taper;
 
+        int start = peak - pre;
         for (int i = 0; i < length; i++)
         {
-            int index = peak - pre + i;
+            int index = start + i;
             if (index < 0 || index >= ir.Count)
             {
                 continue;
             }
 
             double weight = 1.0;
-            if (taper > 0 && i >= taperStart && i < taperStart + taper)
+            if (taper > 0 && i >= taperStart)
             {
                 // A half cosine from 1 to 0 over the taper, which is the cosine tail below 1 kHz and the half-Hann above.
                 double t = (i - taperStart + 1) / (double)(taper + 1);
@@ -458,16 +475,18 @@ public static class JunctionReader
             window[i] = ir[index] * weight;
         }
 
-        return window;
+        return (window, start);
     }
 
-    private static Complex? Transform(Complex[] window, int sampleRateHz, double hz)
+    private static Complex? Transform(Complex[] window, int sampleRateHz, double hz, int startSample)
     {
         // The DTFT of the windowed impulse at one frequency, by an advancing complex multiply: one multiply-add per sample,
-        // and the rotation is reset from the exact angle so its magnitude cannot drift over the long window.
+        // and the rotation is reset from the exact angle so its magnitude cannot drift over the long window. The rotation
+        // starts at the window's ABSOLUTE start sample, so the result is referenced to the loopback (t = 0) and not to the
+        // way's own peak: two ways that arrive at different times keep that difference in their phase.
         double angle = -Math.Tau * hz / sampleRateHz;
         Complex step = Complex.FromPolarCoordinates(1.0, angle);
-        Complex rotation = Complex.One;
+        Complex rotation = Complex.FromPolarCoordinates(1.0, angle * startSample);
         Complex sum = Complex.Zero;
         for (int i = 0; i < window.Length; i++)
         {
@@ -479,7 +498,7 @@ public static class JunctionReader
             rotation *= step;
             if ((i & 0xFF) == 0xFF)
             {
-                rotation = Complex.FromPolarCoordinates(1.0, angle * (i + 1));
+                rotation = Complex.FromPolarCoordinates(1.0, angle * (startSample + i + 1));
             }
         }
 

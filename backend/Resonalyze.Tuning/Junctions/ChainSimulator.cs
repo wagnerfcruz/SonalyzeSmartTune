@@ -91,6 +91,51 @@ public static class ChainSimulator
     }
 
     /// <summary>
+    /// True when <paramref name="chain"/> can be predicted with <paramref name="law"/>: a chain with no rotation always can,
+    /// and one with a rotation only when the law realizes it. A law that returns no filter for the angle — a first-order
+    /// all-pass asked for 180°, or a constant-angle law, which rotates by a phasor — must not be simulated as 0°: the
+    /// prediction is then indeterminate (Req. 12.7).
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="chain"/> or <paramref name="law"/> is null.</exception>
+    public static bool CanSimulate(ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw law)
+    {
+        ArgumentNullException.ThrowIfNull(chain);
+        ArgumentNullException.ThrowIfNull(law);
+        if (chain.RotationDegrees is not { } degrees || !(degrees > 0.0) || !(chain.RotationReferenceHz > 0.0))
+        {
+            return true;
+        }
+
+        return RotationResponse(degrees, chain.RotationReferenceHz, processorSampleRateHz, law) is not null;
+    }
+
+    /// <summary>
+    /// The complex factor a rotation applies at one frequency: the law's own response, which is the all-pass it realizes or,
+    /// for a law without a filter, the constant phasor. Null when the law cannot deliver the angle at all.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="law"/> is null.</exception>
+    public static Complex? RotationResponse(
+        double degrees, double referenceHz, int processorSampleRateHz, IPhaseRotationLaw law)
+    {
+        ArgumentNullException.ThrowIfNull(law);
+        if (!(degrees > 0.0) || !(referenceHz > 0.0))
+        {
+            return Complex.One;
+        }
+
+        // A constant-angle law has no filter but does deliver its angle as a phasor: the simulator must apply that phasor,
+        // not 0° (Req. 12.7).
+        if (law is ConstantLaw)
+        {
+            return law.Response(degrees, referenceHz, referenceHz, processorSampleRateHz);
+        }
+
+        return law.Realize(degrees, referenceHz, processorSampleRateHz) is null
+            ? null
+            : law.Response(degrees, referenceHz, referenceHz, processorSampleRateHz);
+    }
+
+    /// <summary>
     /// The complex response of <paramref name="chain"/> at one frequency — the product the simulation multiplies the plant
     /// by. A rotation is realized by <paramref name="law"/>, never by an assumed one (Req. 12.7), and a Bessel filter's
     /// corner is its dialled corner times the verified <paramref name="besselCornerScale"/>, so the synthesis runs the same
@@ -136,9 +181,19 @@ public static class ChainSimulator
                     : null);
 
         AllPassSpec? rotation = declared.RotationDegrees is { } degrees &&
-                                degrees > 0.0 && declared.RotationReferenceHz > 0.0
+                                degrees > 0.0 && declared.RotationReferenceHz > 0.0 &&
+                                law is not ConstantLaw
             ? law.Realize(degrees, declared.RotationReferenceHz, processorSampleRateHz)
             : null;
+
+        // A law without a filter (a constant angle) still rotates: it applies its own phasor at every frequency, which the
+        // simulator must reproduce instead of silently falling back to 0° (Req. 12.7).
+        double? rotationDegrees = law is ConstantLaw && declared.RotationDegrees is { } constant &&
+                                  constant > 0.0 && declared.RotationReferenceHz > 0.0
+            ? constant
+            : null;
+        double rotationReferenceHz = declared.RotationReferenceHz;
+
         AllPassSpec? allPass = declared.AllPass is { } setting
             ? new AllPassSpec(
                 setting.Order == 1 ? AllPassType.FirstOrder : AllPassType.SecondOrder,
@@ -166,6 +221,10 @@ public static class ChainSimulator
             if (rotation is { } rotationSpec)
             {
                 value *= AllPassFilter.Response(rotationSpec, hz, processorSampleRateHz);
+            }
+            else if (rotationDegrees is { } constant)
+            {
+                value *= law.Response(constant, rotationReferenceHz, hz, processorSampleRateHz);
             }
 
             if (allPass is { } allPassSpec)

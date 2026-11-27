@@ -77,4 +77,23 @@ public static class JunctionConstants
 
     /// <summary>How far below the band's maximum a bin may sit and still enter the null's robust search, in dB.</summary>
     public const double NullBandFloorDb = 20.0;
+
+    /// <summary>
+    /// The numeric floor a catastrophic loss is reported at, in dB. An exact cancellation (b = −a) is a REAL result — the
+    /// worst possible loss — not a missing reading: it is reported at this floor rather than skipped, so it can never
+    /// pass for 0 dB of loss, while −∞ never enters an average. It is deep enough that no honest junction reaches it.
+    /// </summary>
+    public const double SumLossFloorDb = -120.0;
+
+    /// <summary>The anchor of the leak band: 100·k Hz is where the sub must be this far below the midbass, in dB (Req. 15).</summary>
+    public const double LeakAnchorHz = 65.0;
+
+    /// <summary>The lower edge of the upper leak band, as a multiple of the anchor: 125·k Hz.</summary>
+    public const double LeakBandLowMultiple = 125.0;
+
+    /// <summary>The upper edge of the upper leak band, as a multiple of the anchor: 200·k Hz.</summary>
+    public const double LeakBandHighMultiple = 200.0;
+
+    /// <summary>The multiple of the anchor where the leak is read: 100·k Hz.</summary>
+    public const double LeakPointMultiple = 100.0;
 }

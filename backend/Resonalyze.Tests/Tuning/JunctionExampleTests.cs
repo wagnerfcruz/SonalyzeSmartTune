@@ -98,52 +98,124 @@ public sealed class JunctionExampleTests
     }
 
     [Fact]
-    public void ArrivalTriangulation_IsReliableForAShortCleanSubImpulse()
+    public void ArrivalTriangulation_PublishesTheFourEstimators_AndTheirOwnSpread()
     {
-        // A sub burst at 15 ms: a Gaussian-windowed 60 Hz carrier starting exactly there, on a record that begins with
-        // silence, as a capture with a buffer delay does. The three centre estimators of its envelope agree well inside the
-        // design's 0.15 ms.
-        const double arrivalMs = 15.0;
+        // A clean impulse read in a band that really resolves its onset (200 Hz–16 kHz): the four estimators are the
+        // waveform's crest, the two leading edges and the envelope's crest, and the spread is exactly the largest minus
+        // the smallest of those four published numbers — never a hidden midpoint of a −3/−6 dB cut.
         int rate = SyntheticJunction.ProcessorRate;
         var impulse = new double[65_536];
-        int onset = (int)(rate * arrivalMs / 1000.0);
-        for (int i = 0; i < 4_000; i++)
-        {
-            double t = i / (double)rate;
-            double envelope = Math.Exp(-Math.Pow((t - 0.008) / 0.008, 2.0));
-            impulse[onset + i] = envelope * Math.Sin(Math.Tau * 60.0 * t);
-        }
+        int onset = (int)(rate * 15.0 / 1000.0);
+        impulse[onset] = 1.0;
 
-        ArrivalReading arrival = ArrivalTriangulation.Read(impulse, rate);
+        ArrivalReading arrival = ArrivalTriangulation.Read(impulse, rate, band: (200.0, 16_000.0));
 
-        Assert.True(arrival.Verdict == ArrivalVerdict.Reliable,
-            $"verdict={arrival.Verdict} spread={arrival.SpreadMs} reason={arrival.Reason}");
-        Assert.True(arrival.SpreadMs <= JunctionConstants.TriangulationSpreadMs);
+        Assert.Equal(ArrivalVerdict.Reliable, arrival.Verdict);
+        Assert.True(double.IsFinite(arrival.PeakMs), "a clean lobe has a crest");
+        Assert.True(arrival.Edge30Ms <= arrival.Edge20Ms, "the −30 dB edge cannot sit after the −20 dB one");
+        Assert.True(arrival.Edge20Ms <= arrival.PeakMs, "the leading edge cannot sit after the crest");
+        Assert.InRange(arrival.EnvelopeMs, arrival.PeakMs - 1.0, arrival.PeakMs + 1.0);
+
+        double[] published = { arrival.PeakMs, arrival.Edge20Ms, arrival.Edge30Ms, arrival.EnvelopeMs };
+        double expected = published.Max() - published.Min();
+        Assert.Equal(expected, arrival.SpreadMs, 9);
+        Assert.InRange(arrival.SpreadMs, 0.0, JunctionConstants.TriangulationSpreadMs);
+        Assert.InRange(arrival.PeakMs, 15.0 - 0.5, 15.0 + 0.5);
     }
 
     [Fact]
-    public void ArrivalTriangulation_MarksADispersedSubAsPoorlyPlaced_AndDropsTheEstimators()
+    public void ArrivalTriangulation_InTheSubsOwnBand_ReportsTheOnsetIsIllPosed()
     {
-        // A sub whose energy is split across two lobes the same height, 15 ms apart: any symmetric cut's midpoint lands
-        // between the lobes while the peak lands on one of them, so the estimators disagree by far more than 0.15 ms.
+        // In the 30–100 Hz band a clean sub's lobe is so wide that its leading edges sit milliseconds before its crest.
+        // That is the honest answer the method wants: the arrival of a sub is ill-posed, the reading says so, and the
+        // delay is decided by summation instead (Req. 14.3, 14.4).
         int rate = SyntheticJunction.ProcessorRate;
         var impulse = new double[65_536];
-        foreach (double offsetMs in new[] { 10.0, 25.0 })
+        int onset = (int)(rate * 15.0 / 1000.0);
+        impulse[onset] = 1.0;
+
+        ArrivalReading arrival = ArrivalTriangulation.Read(impulse, rate);
+
+        Assert.Equal(ArrivalVerdict.PoorlyPlaced, arrival.Verdict);
+        Assert.True(double.IsNaN(arrival.PeakMs), "a poorly placed sub carries no arrival value");
+        Assert.True(arrival.SpreadMs > JunctionConstants.TriangulationSpreadMs);
+        Assert.False(string.IsNullOrWhiteSpace(arrival.Reason));
+    }
+
+    [Fact]
+    public void ArrivalTriangulation_OfAWideSymmetricLobe_IsNotFooledByItsSymmetry()
+    {
+        // A wide, symmetric 40 ms lobe: a symmetric cut's midpoint would land on its centre and a "spread" built from
+        // midpoints would read near zero however wide the lobe is. With the four real estimators the spread grows with the
+        // lobe — a wide lobe is exactly as ill-posed as it is wide.
+        int rate = SyntheticJunction.ProcessorRate;
+        var narrow = new double[65_536];
+        var wide = new double[65_536];
+        int onset = (int)(rate * 20.0 / 1000.0);
+        for (int i = 0; i < 30_000; i++)
         {
-            int onset = (int)(rate * offsetMs / 1000.0);
-            for (int i = 0; i < 3_000; i++)
-            {
-                double t = i / (double)rate;
-                double envelope = Math.Exp(-Math.Pow((t - 0.006) / 0.006, 2.0));
-                impulse[onset + i] += envelope * Math.Sin(Math.Tau * 60.0 * t);
-            }
+            double t = i / (double)rate;
+            narrow[onset + i] = Math.Exp(-Math.Pow((t - 0.004) / 0.004, 2.0)) * Math.Sin(Math.Tau * 60.0 * t);
+            wide[onset + i] = Math.Exp(-Math.Pow((t - 0.020) / 0.020, 2.0)) * Math.Sin(Math.Tau * 60.0 * t);
         }
+
+        ArrivalReading narrowReading = ArrivalTriangulation.Read(narrow, rate);
+        ArrivalReading wideReading = ArrivalTriangulation.Read(wide, rate);
+
+        // Both lobes are ill-posed, and the wide one's spread is several milliseconds — it saturates at the gate's own
+        // half-width, which is exactly the honest reading: a lobe as wide as the gate cannot locate an onset inside it.
+        Assert.Equal(ArrivalVerdict.PoorlyPlaced, narrowReading.Verdict);
+        Assert.Equal(ArrivalVerdict.PoorlyPlaced, wideReading.Verdict);
+        Assert.True(wideReading.SpreadMs > 5.0,
+            $"a symmetric 40 ms lobe read a spread of only {wideReading.SpreadMs} ms");
+        Assert.True(narrowReading.SpreadMs > JunctionConstants.TriangulationSpreadMs);
+    }
+
+    [Fact]
+    public void ArrivalTriangulation_MarksAWeakFirstArrivalFollowedByAStrongReflection()
+    {
+        // A first arrival at 0.2 and a reflection at 1.0, 20 ms later: the crest lands on the STRONG, late lobe, while the
+        // −20 dB edge is reached by the weak, early one (0.2 > 0.1). The estimators disagree by the separation, and the
+        // reading refuses to call either of them the arrival.
+        int rate = SyntheticJunction.ProcessorRate;
+        var impulse = new double[65_536];
+        AddBurst(impulse, rate, onsetMs: 10.0, amplitude: 0.2);
+        AddBurst(impulse, rate, onsetMs: 30.0, amplitude: 1.0);
 
         ArrivalReading arrival = ArrivalTriangulation.Read(impulse, rate);
 
         Assert.Equal(ArrivalVerdict.PoorlyPlaced, arrival.Verdict);
         Assert.True(double.IsNaN(arrival.PeakMs), "a poorly placed sub carries no arrival value");
         Assert.False(string.IsNullOrWhiteSpace(arrival.Reason));
+    }
+
+    [Fact]
+    public void ArrivalTriangulation_MarksTwoComparableArrivals()
+    {
+        // Two lobes of equal height 15 ms apart: the crest lands on one of them and the edges on the other, so no single
+        // onset is the arrival and the reading is "mal-posto" with the estimators dropped.
+        int rate = SyntheticJunction.ProcessorRate;
+        var impulse = new double[65_536];
+        AddBurst(impulse, rate, onsetMs: 10.0, amplitude: 1.0);
+        AddBurst(impulse, rate, onsetMs: 25.0, amplitude: 1.0);
+
+        ArrivalReading arrival = ArrivalTriangulation.Read(impulse, rate);
+
+        Assert.Equal(ArrivalVerdict.PoorlyPlaced, arrival.Verdict);
+        Assert.True(double.IsNaN(arrival.PeakMs));
+        Assert.False(string.IsNullOrWhiteSpace(arrival.Reason));
+    }
+
+    // A Gaussian-windowed 60 Hz burst, the shape of a subwoofer's own arrival.
+    private static void AddBurst(double[] impulse, int rate, double onsetMs, double amplitude)
+    {
+        int onset = (int)(rate * onsetMs / 1000.0);
+        for (int i = 0; i < 3_000 && onset + i < impulse.Length; i++)
+        {
+            double t = i / (double)rate;
+            double envelope = Math.Exp(-Math.Pow((t - 0.006) / 0.006, 2.0));
+            impulse[onset + i] += amplitude * envelope * Math.Sin(Math.Tau * 60.0 * t);
+        }
     }
 
     [Fact]
@@ -311,7 +383,8 @@ public sealed class JunctionExampleTests
     [Fact]
     public void AResidualGroupDelayIsRecoveredFromATwoMillisecondOffset()
     {
-        // The upper way is 2 ms later than the lower one: the group delay reading must find it.
+        // The upper way is 2 ms later than the lower one. The reading is −1000/(2π)·d arg(H_lower/H_upper)/df, so an EARLY
+        // lower way reads NEGATIVE: −2 ms, exactly the design's convention (via inferior sobre superior).
         var junction = JunctionClass.Bass;
         double[] grid = JunctionReader.GridOf(junction);
         var lower = new Complex[grid.Length];
@@ -325,8 +398,9 @@ public sealed class JunctionExampleTests
         ResidualGroupDelay reading = JunctionMetrics.ResidualGroupDelayMs(lower, upper, grid, (40.0, 120.0));
 
         Assert.True(reading.IsAvailable);
-        Assert.InRange(reading.MedianMs, 1.9, 2.1);
+        Assert.InRange(reading.MedianMs, -2.1, -1.9);
         Assert.True(reading.DispersionMs <= 0.05);
+        Assert.InRange(reading.WorstMs, 1.9, 2.1);
     }
 
     [Fact]
