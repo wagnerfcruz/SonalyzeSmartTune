@@ -1,0 +1,184 @@
+using System.Numerics;
+using Resonalyze.Dsp;
+using Resonalyze.Tuning.Fingerprint;
+using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
+
+namespace Resonalyze.Tuning.Junctions;
+
+/// <summary>
+/// One way's chain to simulate (Req. 11.6, 13.1): the settings the candidate would dial on the DSP's channel. A null
+/// high-pass or low-pass is "no filter"; a rotation and an all-pass are the ones a verified law realizes. This is the
+/// minimal description the simulator turns into a complex response on the decision grid.
+/// </summary>
+/// <param name="HighPass">The high-pass dialled; null for none.</param>
+/// <param name="LowPass">The low-pass dialled; null for none.</param>
+/// <param name="PeqBank">The declared PEQ bank; null reads as unknown and contributes nothing (Req. 11.11).</param>
+/// <param name="Invert">The polarity is at 180°.</param>
+/// <param name="GainDb">The output gain, in dB.</param>
+/// <param name="DelayMs">The output delay, in ms, added to the candidate's own.</param>
+/// <param name="RotationDegrees">The rotation dialled; null or zero for none.</param>
+/// <param name="RotationReferenceHz">The crossover the rotation is stated at.</param>
+/// <param name="AllPass">The dialled all-pass; null for none.</param>
+public sealed record ChannelChain(
+    FilterSetting? HighPass = null,
+    FilterSetting? LowPass = null,
+    DeclaredPeqBank? PeqBank = null,
+    bool Invert = false,
+    double GainDb = 0.0,
+    double DelayMs = 0.0,
+    double? RotationDegrees = null,
+    double RotationReferenceHz = 0.0,
+    AllPassSetting? AllPass = null)
+{
+    /// <summary>The chain's factors, as a <see cref="DeclaredChain"/>, so the simulation and the deembedding use one
+    /// arithmetic for the filters, the rotation and the all-pass.</summary>
+    public DeclaredChain AsDeclared() => new(
+        HighPass: HighPass,
+        LowPass: LowPass,
+        Invert: Invert,
+        GainDb: GainDb,
+        DelayMs: DelayMs,
+        RotationDegrees: RotationDegrees,
+        RotationReferenceHz: RotationReferenceHz,
+        AllPass: AllPass,
+        PeqBank: PeqBank);
+}
+
+/// <summary>
+/// The chain simulator (Req. 11.6, 13.1): turns a way's plant — its capture with the declared chain divided out — into
+/// the response the DSP would produce with a candidate's chain, on the decision grid. The plant × filters at the
+/// processor's rate × polarity × gain × the candidate's delay × the rotation the profile's verified law realizes. The same
+/// function serves the engine and the fine-tune tool, so their predictions cannot disagree.
+/// </summary>
+public static class ChainSimulator
+{
+    /// <summary>
+    /// Simulates <paramref name="plant"/> through <paramref name="chain"/> at <paramref name="processorSampleRateHz"/>.
+    /// The plant's null points stay null: a bin the capture cannot be divided at is not predicted.
+    /// </summary>
+    /// <param name="plant">The way's plant: its capture with the declared chain already removed.</param>
+    /// <param name="chain">The chain the candidate dials.</param>
+    /// <param name="processorSampleRateHz">The rate the DSP's filters run at.</param>
+    /// <param name="law">The rotation law to realize a rotation with; null uses the profile's Helix model (Req. 12.7).</param>
+    /// <exception cref="ArgumentNullException"><paramref name="plant"/> or <paramref name="chain"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
+    public static PointSpectrum Simulate(
+        PointSpectrum plant, ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw? law = null)
+    {
+        ArgumentNullException.ThrowIfNull(plant);
+        ArgumentNullException.ThrowIfNull(chain);
+        if (processorSampleRateHz <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(processorSampleRateHz), processorSampleRateHz, "The processor sample rate must be positive.");
+        }
+
+        Func<double, Complex> response = Response(
+            chain, processorSampleRateHz, law ?? HelixLaw.Instance);
+        var values = new Complex?[plant.Count];
+        for (int i = 0; i < plant.Count; i++)
+        {
+            values[i] = plant.Values[i] is { } value ? value * response(plant.FrequenciesHz[i]) : null;
+        }
+
+        return new PointSpectrum(plant.FrequenciesHz, Array.AsReadOnly(values), plant.SampleRateHz);
+    }
+
+    /// <summary>The chain's complex response at <paramref name="frequencyHz"/>; a rotation is realized by
+    /// <paramref name="law"/>, never by an assumed one (Req. 12.7).</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="chain"/> or <paramref name="law"/> is null.</exception>
+    public static Complex ResponseAt(double frequencyHz, ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw? law = null) =>
+        Response(chain, processorSampleRateHz, law ?? HelixLaw.Instance)(frequencyHz);
+
+    /// <summary>
+    /// The product a candidate's chain multiplies each bin by, as a function of frequency. It is built once and reused for
+    /// every bin, so the biquads and the crossover's sections are computed once, not once per point.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="chain"/> or <paramref name="law"/> is null.</exception>
+    public static Func<double, Complex> Response(
+        ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw law)
+    {
+        ArgumentNullException.ThrowIfNull(chain);
+        ArgumentNullException.ThrowIfNull(law);
+
+        DeclaredChain declared = chain.AsDeclared();
+
+        // The biquad sections of the crossover and of the PEQ bank are built once, then evaluated bin by bin. Rotation and
+        // all-pass are all-pass sections: unit magnitude, so only their angle matters.
+        CrossoverSpec crossover = declared.HighPass is null && declared.LowPass is null
+            ? CrossoverSpec.Off
+            : new CrossoverSpec(
+                declared.HighPass is not null && declared.LowPass is not null
+                    ? CrossoverKind.BandPass
+                    : declared.HighPass is not null ? CrossoverKind.HighPass : CrossoverKind.LowPass,
+                LowPassEdge: declared.LowPass is { } lowPass
+                    ? new CrossoverEdge(lowPass.Family, lowPass.FrequencyHz, lowPass.SlopeDbPerOctave)
+                    : null,
+                HighPassEdge: declared.HighPass is { } highPass
+                    ? new CrossoverEdge(highPass.Family, highPass.FrequencyHz, highPass.SlopeDbPerOctave)
+                    : null);
+
+        AllPassSpec? rotation = declared.RotationDegrees is { } degrees &&
+                                degrees > 0.0 && declared.RotationReferenceHz > 0.0
+            ? law.Realize(degrees, declared.RotationReferenceHz, processorSampleRateHz)
+            : null;
+        AllPassSpec? allPass = declared.AllPass is { } setting
+            ? new AllPassSpec(
+                setting.Order == 1 ? AllPassType.FirstOrder : AllPassType.SecondOrder,
+                setting.FrequencyHz,
+                setting.Order == 1 ? 1.0 : setting.Q)
+            : null;
+
+        double gain = Math.Pow(10.0, declared.GainDb / 20.0) * (declared.Invert ? -1.0 : 1.0);
+        double delayMs = declared.DelayMs;
+        PeqBand[] peqBands = declared.ResolvedPeqBank.ActiveBands();
+        var peqSections = new BiquadCoefficients[peqBands.Length];
+        for (int i = 0; i < peqBands.Length; i++)
+        {
+            peqSections[i] = PeqBiquad.Compute(peqBands[i], processorSampleRateHz);
+        }
+
+        return hz =>
+        {
+            Complex value = gain;
+            if (crossover.Kind != CrossoverKind.Off)
+            {
+                value *= CrossoverFilter.Response(crossover, hz, processorSampleRateHz);
+            }
+
+            if (rotation is { } rotationSpec)
+            {
+                value *= AllPassFilter.Response(rotationSpec, hz, processorSampleRateHz);
+            }
+
+            if (allPass is { } allPassSpec)
+            {
+                value *= AllPassFilter.Response(allPassSpec, hz, processorSampleRateHz);
+            }
+
+            for (int i = 0; i < peqSections.Length; i++)
+            {
+                value *= BiquadResponse.Evaluate(peqSections[i], hz, processorSampleRateHz);
+            }
+
+            if (delayMs != 0.0)
+            {
+                value *= Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * delayMs / 1000.0);
+            }
+
+            return value;
+        };
+    }
+
+    /// <summary>
+    /// The rotation law a profile's verified fact realizes, or the Helix model when nothing was verified: a rotation may be
+    /// simulated with the assumed law only for a channel with no rotation (Req. 12.7).
+    /// </summary>
+    public static IPhaseRotationLaw LawFor(DeviceProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return PhaseRotationLaws.FromFact(profile.RotationLaw.Value);
+    }
+}

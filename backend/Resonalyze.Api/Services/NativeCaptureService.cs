@@ -78,6 +78,8 @@ public static class ElectricalCaptureDefaults
 /// <param name="Distortion">The harmonic distortion, or null when the capture cannot carry one (no loopback-free sweep).</param>
 /// <param name="MicPeakSample">Largest absolute value of the microphone channel, for the level gates of Req. 10.</param>
 /// <param name="Kind">What the capture was of: an acoustic path or the DSP's own output (Req. 12.1).</param>
+/// <param name="Processing">The electrical stages already removed from the impulse — the protective high-pass, when one was
+/// compensated — so a later deembedding removes each stage once (Req. 11.12).</param>
 public sealed record NativeCaptureResult(
     double[] ImpulseResponse,
     int PeakIndex,
@@ -90,7 +92,8 @@ public sealed record NativeCaptureResult(
     IReadOnlyList<string> Warnings,
     DistortionRecord? Distortion,
     double MicPeakSample,
-    CaptureKind Kind = CaptureKind.Acoustic);
+    CaptureKind Kind = CaptureKind.Acoustic,
+    CaptureProcessing? Processing = null);
 
 /// <summary>
 /// The native capture (Req. 8.1, 26.1): it owns the sweep, the runs and the deconvolution, and leaves the device to an
@@ -232,6 +235,7 @@ public sealed class NativeCaptureService(IAudioBackend backend)
         double[]? coherence;
         int peakIndex;
         DistortionRecord? distortion;
+        var compensatedStages = new List<string>(1);
 
         if (hasLoopback)
         {
@@ -274,6 +278,10 @@ public sealed class NativeCaptureService(IAudioBackend backend)
                 }
 
                 peakIndex = VirtualCrossoverAnalysis.FindPeakIndex(compResult.ImpulseResponse);
+
+                // The protective high-pass was compensated off the impulse, so a later deembedding must not divide it out
+                // again: the stage is recorded with the rate it was realized at (Req. 11.12).
+                compensatedStages.Add(StageIds.ProtectiveHighPass);
             }
 
             distortion = TryAnalyzeDistortion(lastMic, sweep, sampleRate, preDeconvolved: null, warnings);
@@ -304,7 +312,12 @@ public sealed class NativeCaptureService(IAudioBackend backend)
             Warnings: warnings,
             Distortion: distortion,
             MicPeakSample: micPeakSample,
-            Kind: request.Kind);
+            Kind: request.Kind,
+            Processing: new CaptureProcessing(
+                Array.AsReadOnly(compensatedStages.ToArray()),
+                sampleRate,
+                ProfileRevision: string.Empty,
+                RotationLawRevision: null));
     }
 
     /// <summary>

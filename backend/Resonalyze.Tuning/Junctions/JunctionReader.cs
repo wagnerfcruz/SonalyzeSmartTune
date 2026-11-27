@@ -1,0 +1,402 @@
+using System.Numerics;
+using Resonalyze.Dsp;
+
+namespace Resonalyze.Tuning.Junctions;
+
+/// <summary>One point of the decision grid: its frequency and its complex response; a null where the reading is
+/// unavailable, such as a bin the capture has nothing at.</summary>
+/// <param name="FrequencyHz">The frequency of the reading, in Hz.</param>
+/// <param name="Value">The complex response; null where the reading is unavailable.</param>
+public readonly record struct DecisionPoint(double FrequencyHz, Complex? Value)
+{
+    /// <summary>True when the point carries a finite response.</summary>
+    public bool HasValue => Value is { } value && double.IsFinite(value.Real) && double.IsFinite(value.Imaginary);
+
+    /// <summary>The magnitude in dB; NaN for a null point or a zero response.</summary>
+    public double MagnitudeDb
+    {
+        get
+        {
+            if (Value is not { } value)
+            {
+                return double.NaN;
+            }
+
+            double magnitude = value.Magnitude;
+            return magnitude > 0.0 ? 20.0 * Math.Log10(magnitude) : double.NaN;
+        }
+    }
+}
+
+/// <summary>
+/// One way's decision reading (Req. 13.12): its complex response on the method's own grid — a 1/6-octave vector average at
+/// 96 points per octave, read through the class's own window — and never through the display smoothing, which must not
+/// feed a decision (Req. 5.10). A null point is one the capture has no trustworthy value for.
+/// </summary>
+/// <param name="FrequenciesHz">The grid, ascending.</param>
+/// <param name="Values">One complex value per frequency; null where the reading is unavailable.</param>
+/// <param name="SampleRateHz">The rate the response was read at.</param>
+public sealed record PointSpectrum(
+    IReadOnlyList<double> FrequenciesHz,
+    IReadOnlyList<Complex?> Values,
+    int SampleRateHz)
+{
+    /// <summary>The number of points on the grid.</summary>
+    public int Count => FrequenciesHz.Count;
+
+    /// <summary>The point at <paramref name="index"/>.</summary>
+    public DecisionPoint this[int index] => new(FrequenciesHz[index], Values[index]);
+
+    /// <summary>The magnitudes in dB, NaN where the point is null.</summary>
+    public double[] MagnitudeDb()
+    {
+        var result = new double[Count];
+        for (int i = 0; i < Count; i++)
+        {
+            result[i] = this[i].MagnitudeDb;
+        }
+
+        return result;
+    }
+
+    /// <summary>The indices whose frequency falls within [<paramref name="lowHz"/>, <paramref name="highHz"/>]; the last
+    /// index is one below the first when the band holds no point.</summary>
+    public (int First, int Last) Band(double lowHz, double highHz)
+    {
+        int first = -1;
+        int last = -1;
+        for (int i = 0; i < Count; i++)
+        {
+            double hz = FrequenciesHz[i];
+            if (hz < lowHz || hz > highHz)
+            {
+                continue;
+            }
+
+            if (first < 0)
+            {
+                first = i;
+            }
+
+            last = i;
+        }
+
+        return first < 0 ? (0, -1) : (first, last);
+    }
+}
+
+/// <summary>
+/// The junction's decision reading (Req. 13.12, 13.15): the method's own windows and 1/6-octave vector averaging applied
+/// to a way's impulse response, or to a response that was simulated on a fine grid. The read never touches the display
+/// smoothing; it is the only magnitude and phase a junction decision is allowed to see (Req. 5.10).
+/// </summary>
+public static class JunctionReader
+{
+    /// <summary>The frequency above which the short window is taken (Req. 13.12).</summary>
+    public const double ShortWindowFromHz = 1_000.0;
+
+    // The grid is 96 points per octave, so a 1/6-octave window is 8 points to each side.
+    private static readonly int HalfWindowPoints =
+        (int)Math.Round(JunctionConstants.AverageOctaves * JunctionConstants.PointsPerOctave / 2.0);
+
+    /// <summary>
+    /// Reads <paramref name="ir"/> on <paramref name="junctionClass"/>'s grid. Below 1 kHz the window runs from 5 ms before
+    /// the peak to 500 ms after it with a 10 % cosine taper; from 1 kHz up, from 1 ms before the peak to 4 ms after it with
+    /// a half-Hann on the last 2 ms. Each reported point is the vector average of the window's response over the 1/6
+    /// octave around it.
+    /// </summary>
+    /// <param name="ir">The impulse response, t = 0 at the loopback reference.</param>
+    /// <param name="sampleRateHz">Its rate.</param>
+    /// <param name="junctionClass">The class whose grid and windows the read takes.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="ir"/> or <paramref name="junctionClass"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The rate is not positive.</exception>
+    public static PointSpectrum Read(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass)
+    {
+        ArgumentNullException.ThrowIfNull(ir);
+        ArgumentNullException.ThrowIfNull(junctionClass);
+        if (sampleRateHz <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(sampleRateHz), sampleRateHz, "The junction reading needs a positive sample rate.");
+        }
+
+        double[] grid = GridOf(junctionClass);
+        var raw = new Complex?[grid.Length];
+        if (ir.Count > 0)
+        {
+            int peak = PeakIndex(ir);
+
+            // The two windows are built once, not per bin: the long one for the low band and the short one for the high,
+            // each already tapered. Every grid point then costs one transform pass over its own window.
+            Complex[] longWindow = Window(ir, sampleRateHz, peak, above: false);
+            Complex[] shortWindow = Window(ir, sampleRateHz, peak, above: true);
+
+            for (int i = 0; i < grid.Length; i++)
+            {
+                bool above = grid[i] >= ShortWindowFromHz;
+                // The window's start is removed from the phase so both sides and both bands share one time reference: the
+                // peak of each way is where its window opens, and the difference of the two is the arrival difference.
+                raw[i] = Transform(above ? shortWindow : longWindow, sampleRateHz, grid[i]);
+            }
+        }
+
+        return new PointSpectrum(
+            Array.AsReadOnly(grid), Array.AsReadOnly(AverageOverOctave(grid, raw)), sampleRateHz);
+    }
+
+    /// <summary>
+    /// Reads a response that was already sampled on <paramref name="frequenciesHz"/> — a simulated chain, which is a
+    /// product of spectra and needs no window. The values are averaged over the same 1/6-octave window the impulse path
+    /// uses, so both readings compare bin by bin.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException">The lists differ in length.</exception>
+    public static PointSpectrum Average(
+        IReadOnlyList<double> frequenciesHz,
+        IReadOnlyList<Complex> values,
+        JunctionClass junctionClass,
+        int sampleRateHz)
+    {
+        ArgumentNullException.ThrowIfNull(frequenciesHz);
+        ArgumentNullException.ThrowIfNull(values);
+        ArgumentNullException.ThrowIfNull(junctionClass);
+        if (frequenciesHz.Count != values.Count)
+        {
+            throw new ArgumentException(
+                "The frequencies and the values of a response must have the same length.", nameof(values));
+        }
+
+        double[] grid = GridOf(junctionClass);
+        var raw = new Complex?[grid.Length];
+
+        // The source is on its own grid, not on the 96-point ladder, so each grid point takes the samples inside its own
+        // 1/6-octave window: the same window the impulse path averages over, at whatever resolution the source has.
+        double halfRatio = Math.Pow(2.0, JunctionConstants.AverageOctaves / 2.0);
+        for (int i = 0; i < grid.Length; i++)
+        {
+            double centre = grid[i];
+            double low = centre / halfRatio;
+            double high = centre * halfRatio;
+            Complex sum = Complex.Zero;
+            int count = 0;
+            for (int j = 0; j < frequenciesHz.Count; j++)
+            {
+                double hz = frequenciesHz[j];
+                if (hz < low || hz > high)
+                {
+                    continue;
+                }
+
+                Complex value = values[j];
+                if (double.IsFinite(value.Real) && double.IsFinite(value.Imaginary))
+                {
+                    sum += value;
+                    count++;
+                }
+            }
+
+            raw[i] = count > 0 ? sum / count : null;
+        }
+
+        return new PointSpectrum(Array.AsReadOnly(grid), Array.AsReadOnly(raw), sampleRateHz);
+    }
+
+    /// <summary>
+    /// Applies a delay to every point of <paramref name="spectrum"/> — e^(−j2πfτ) — which is what the simulator does to
+    /// place a way at its delay before summing. Null points stay null.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="spectrum"/> is null.</exception>
+    public static PointSpectrum Delay(PointSpectrum spectrum, double delayMs)
+    {
+        ArgumentNullException.ThrowIfNull(spectrum);
+        double seconds = delayMs / 1000.0;
+        var values = new Complex?[spectrum.Count];
+        for (int i = 0; i < spectrum.Count; i++)
+        {
+            values[i] = spectrum.Values[i] is { } value
+                ? value * Complex.FromPolarCoordinates(1.0, -Math.Tau * spectrum.FrequenciesHz[i] * seconds)
+                : null;
+        }
+
+        return new PointSpectrum(spectrum.FrequenciesHz, Array.AsReadOnly(values), spectrum.SampleRateHz);
+    }
+
+    /// <summary>Scales every point by <paramref name="gainDb"/>; null points stay null.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="spectrum"/> is null.</exception>
+    public static PointSpectrum Scale(PointSpectrum spectrum, double gainDb)
+    {
+        ArgumentNullException.ThrowIfNull(spectrum);
+        double gain = Math.Pow(10.0, gainDb / 20.0);
+        var values = new Complex?[spectrum.Count];
+        for (int i = 0; i < spectrum.Count; i++)
+        {
+            values[i] = spectrum.Values[i] is { } value ? value * gain : null;
+        }
+
+        return new PointSpectrum(spectrum.FrequenciesHz, Array.AsReadOnly(values), spectrum.SampleRateHz);
+    }
+
+    /// <summary>Multiplies every point by <paramref name="factor"/>; null points stay null.</summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static PointSpectrum Multiply(PointSpectrum spectrum, Func<double, Complex> factor)
+    {
+        ArgumentNullException.ThrowIfNull(spectrum);
+        ArgumentNullException.ThrowIfNull(factor);
+        var values = new Complex?[spectrum.Count];
+        for (int i = 0; i < spectrum.Count; i++)
+        {
+            values[i] = spectrum.Values[i] is { } value ? value * factor(spectrum.FrequenciesHz[i]) : null;
+        }
+
+        return new PointSpectrum(spectrum.FrequenciesHz, Array.AsReadOnly(values), spectrum.SampleRateHz);
+    }
+
+    /// <summary>Adds two readings point by point; a point is null when either side is.</summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException">The grids differ.</exception>
+    public static PointSpectrum Sum(PointSpectrum first, PointSpectrum second)
+    {
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentNullException.ThrowIfNull(second);
+        if (first.Count != second.Count)
+        {
+            throw new ArgumentException("The two readings must be on the same grid.", nameof(second));
+        }
+
+        var values = new Complex?[first.Count];
+        for (int i = 0; i < first.Count; i++)
+        {
+            values[i] = first.Values[i] is { } a && second.Values[i] is { } b ? a + b : null;
+        }
+
+        return new PointSpectrum(first.FrequenciesHz, Array.AsReadOnly(values), first.SampleRateHz);
+    }
+
+    /// <summary>The index of the largest absolute sample, or 0 for a silent record.</summary>
+    public static int PeakIndex(IReadOnlyList<Complex> ir)
+    {
+        ArgumentNullException.ThrowIfNull(ir);
+
+        int peak = 0;
+        double magnitude = 0.0;
+        for (int i = 0; i < ir.Count; i++)
+        {
+            double value = ir[i].Magnitude;
+            if (value > magnitude)
+            {
+                magnitude = value;
+                peak = i;
+            }
+        }
+
+        return peak;
+    }
+
+    /// <summary>The class's grid: 96 points per octave from its low edge to its high one.</summary>
+    public static double[] GridOf(JunctionClass junctionClass)
+    {
+        ArgumentNullException.ThrowIfNull(junctionClass);
+
+        double ratio = Math.Pow(2.0, 1.0 / JunctionConstants.PointsPerOctave);
+        int points = 1;
+        for (double cursor = junctionClass.Grid.Lo; cursor <= junctionClass.Grid.Hi; cursor *= ratio)
+        {
+            points++;
+        }
+
+        var grid = new double[points];
+        double value = junctionClass.Grid.Lo;
+        for (int i = 0; i < points; i++)
+        {
+            grid[i] = value;
+            value *= ratio;
+        }
+
+        return grid;
+    }
+
+    private static Complex?[] AverageOverOctave(double[] grid, Complex?[] raw)
+    {
+        var averaged = new Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            int low = Math.Max(0, i - HalfWindowPoints);
+            int high = Math.Min(grid.Length - 1, i + HalfWindowPoints);
+            Complex sum = Complex.Zero;
+            int count = 0;
+            for (int j = low; j <= high; j++)
+            {
+                if (raw[j] is { } value)
+                {
+                    sum += value;
+                    count++;
+                }
+            }
+
+            averaged[i] = count > 0 ? sum / count : null;
+        }
+
+        return averaged;
+    }
+
+    private static Complex[] Window(IReadOnlyList<Complex> ir, int sampleRateHz, int peak, bool above)
+    {
+        double preMs = above ? JunctionConstants.ReadAbovePreMs : JunctionConstants.ReadBelowPreMs;
+        double postMs = above ? JunctionConstants.ReadAbovePostMs : JunctionConstants.ReadBelowPostMs;
+        int pre = (int)Math.Round(sampleRateHz * preMs / 1000.0);
+        int post = (int)Math.Round(sampleRateHz * postMs / 1000.0);
+        int length = Math.Max(1, pre + post);
+        var window = new Complex[length];
+
+        int taper = above
+            ? (int)Math.Round(sampleRateHz * JunctionConstants.ReadAboveTaperMs / 1000.0)
+            : (int)Math.Round(pre + post * JunctionConstants.ReadBelowTaperFraction);
+        int taperStart = above ? length - taper : pre + (int)Math.Round(post * (1.0 - JunctionConstants.ReadBelowTaperFraction));
+
+        for (int i = 0; i < length; i++)
+        {
+            int index = peak - pre + i;
+            if (index < 0 || index >= ir.Count)
+            {
+                continue;
+            }
+
+            double weight = 1.0;
+            if (taper > 0 && i >= taperStart && i < taperStart + taper)
+            {
+                // A half cosine from 1 to 0 over the taper, which is the cosine tail below 1 kHz and the half-Hann above.
+                double t = (i - taperStart + 1) / (double)(taper + 1);
+                weight = 0.5 * (1.0 + Math.Cos(Math.PI * t));
+            }
+
+            window[i] = ir[index] * weight;
+        }
+
+        return window;
+    }
+
+    private static Complex? Transform(Complex[] window, int sampleRateHz, double hz)
+    {
+        // The DTFT of the windowed impulse at one frequency, by an advancing complex multiply: one multiply-add per sample,
+        // and the rotation is reset from the exact angle so its magnitude cannot drift over the long window.
+        double angle = -Math.Tau * hz / sampleRateHz;
+        Complex step = Complex.FromPolarCoordinates(1.0, angle);
+        Complex rotation = Complex.One;
+        Complex sum = Complex.Zero;
+        for (int i = 0; i < window.Length; i++)
+        {
+            if (window[i] != Complex.Zero)
+            {
+                sum += window[i] * rotation;
+            }
+
+            rotation *= step;
+            if ((i & 0xFF) == 0xFF)
+            {
+                rotation = Complex.FromPolarCoordinates(1.0, angle * (i + 1));
+            }
+        }
+
+        return double.IsFinite(sum.Real) && double.IsFinite(sum.Imaginary) ? sum : null;
+    }
+}
