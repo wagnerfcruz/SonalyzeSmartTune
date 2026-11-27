@@ -145,10 +145,96 @@ public static class JunctionReader
     }
 
     /// <summary>
-    /// Reads a response that was already sampled on <paramref name="frequenciesHz"/> — a simulated chain, which is a
-    /// product of spectra and needs no window. The values are averaged over the same 1/6-octave window the impulse path
-    /// uses, so both readings compare bin by bin.
+    /// Reads <paramref name="ir"/> on the class's grid and then DIVIDES it by <paramref name="divisor"/> — the residual chain
+    /// the capture still carries — before the 1/6-octave averaging, so the plant the simulator multiplies is the driver and
+    /// the cabin without the DSP the capture already played (Req. 11.6, 11.12). A bin where the divisor carries almost
+    /// nothing (below <paramref name="floorDb"/> of its own peak) becomes null, so a ratio of noise never reaches a metric.
     /// </summary>
+    /// <param name="ir">The impulse response, t = 0 at the loopback reference.</param>
+    /// <param name="sampleRateHz">Its rate.</param>
+    /// <param name="junctionClass">The class whose grid and windows the read takes.</param>
+    /// <param name="divisor">The residual chain's complex response on the grid; null or empty divides nothing.</param>
+    /// <param name="floorDb">Where the divisor is too weak to divide by, in dB below its peak.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="ir"/> or <paramref name="junctionClass"/> is null.</exception>
+    /// <exception cref="ArgumentException">The divisor does not match the grid.</exception>
+    public static PointSpectrum ReadDivided(
+        IReadOnlyList<Complex> ir,
+        int sampleRateHz,
+        JunctionClass junctionClass,
+        IReadOnlyList<Complex>? divisor,
+        double floorDb = Resonalyze.Tuning.Quality.ChainDeembedder.FloorDb)
+    {
+        PointSpectrum raw = ReadRaw(ir, sampleRateHz, junctionClass);
+        if (divisor is not { Count: > 0 })
+        {
+            return raw;
+        }
+
+        if (divisor.Count != raw.Count)
+        {
+            throw new ArgumentException("O divisor precisa estar na mesma grade da leitura.", nameof(divisor));
+        }
+
+        double peak = 0.0;
+        for (int i = 0; i < divisor.Count; i++)
+        {
+            double magnitude = divisor[i].Magnitude;
+            if (double.IsFinite(magnitude) && magnitude > peak)
+            {
+                peak = magnitude;
+            }
+        }
+
+        double floor = peak * Math.Pow(10.0, floorDb / 20.0);
+        var divided = new Complex?[raw.Count];
+        for (int i = 0; i < raw.Count; i++)
+        {
+            Complex? value = raw.Values[i];
+            Complex chain = divisor[i];
+            double magnitude = chain.Magnitude;
+            if (value is not { } sample || !(magnitude >= floor) || !(peak > 0.0) || magnitude <= 0.0)
+            {
+                divided[i] = null;
+                continue;
+            }
+
+            Complex ratio = sample / chain;
+            divided[i] = double.IsFinite(ratio.Real) && double.IsFinite(ratio.Imaginary) ? ratio : null;
+        }
+
+        return new PointSpectrum(raw.FrequenciesHz, Array.AsReadOnly(divided), sampleRateHz);
+    }
+
+    /// <summary>The raw (undivided) read of <paramref name="ir"/> on the class's grid, before the vector averaging.</summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The rate is not positive.</exception>
+    public static PointSpectrum ReadRaw(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass)
+    {
+        ArgumentNullException.ThrowIfNull(ir);
+        ArgumentNullException.ThrowIfNull(junctionClass);
+        if (sampleRateHz <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(sampleRateHz), sampleRateHz, "The junction reading needs a positive sample rate.");
+        }
+
+        double[] grid = GridOf(junctionClass);
+        var raw = new Complex?[grid.Length];
+        if (ir.Count > 0)
+        {
+            int peak = PeakIndex(ir);
+            Complex[] longWindow = Window(ir, sampleRateHz, peak, above: false);
+            Complex[] shortWindow = Window(ir, sampleRateHz, peak, above: true);
+            for (int i = 0; i < grid.Length; i++)
+            {
+                bool above = grid[i] >= ShortWindowFromHz;
+                raw[i] = Transform(above ? shortWindow : longWindow, sampleRateHz, grid[i]);
+            }
+        }
+
+        return new PointSpectrum(
+            Array.AsReadOnly(grid), Array.AsReadOnly(AverageOverOctave(grid, raw)), sampleRateHz);
+    }
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException">The lists differ in length.</exception>
     public static PointSpectrum Average(

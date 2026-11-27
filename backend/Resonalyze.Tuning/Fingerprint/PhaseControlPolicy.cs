@@ -12,10 +12,24 @@ namespace Resonalyze.Tuning.Fingerprint;
 /// <param name="ReferenceHz">The crossover the angle is stated at.</param>
 /// <param name="Filter">The all-pass the law realizes it as; null for a law that rotates without a filter.</param>
 /// <param name="CostMs">The mean group delay the filter adds between 20 and 200 Hz, in ms.</param>
-public sealed record RotationChoice(double Degrees, double ReferenceHz, AllPassSpec? Filter, double CostMs)
+/// <param name="HasPhasor">True for a law that rotates without a filter: the choice applies its phasor and costs no group
+/// delay, so <paramref name="Filter"/> is null and <paramref name="CostMs"/> zero while the choice is still realizable.</param>
+public sealed record RotationChoice(
+    double Degrees, double ReferenceHz, AllPassSpec? Filter, double CostMs, bool HasPhasor = false)
 {
+    /// <summary>True when the choice can be dialled: an all-pass filter, or a constant-angle law's phasor.</summary>
+    public bool IsRealizable => Filter is not null || HasPhasor;
+
     /// <summary>The angle alone, without a filter or a cost: what the user typed before the law was applied.</summary>
-    public static RotationChoice Of(double degrees) => new(degrees, 0.0, null, 0.0);
+    public static RotationChoice Of(double degrees) => new(degrees, 0.0, null, 0.0, HasPhasor: false);
+
+    /// <summary>The complex factor the choice applies at <paramref name="frequencyHz"/>, by the law that produced it.</summary>
+    /// <param name="law">The verified law the choice came from.</param>
+    /// <param name="frequencyHz">The frequency.</param>
+    /// <param name="processorSampleRateHz">The rate the filters run at.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="law"/> is null.</exception>
+    public Complex Response(IPhaseRotationLaw law, double frequencyHz, int processorSampleRateHz) =>
+        law.Response(Degrees, ReferenceHz, frequencyHz, processorSampleRateHz);
 }
 
 /// <summary>One all-pass the engine may propose (Req. 12.7): its setting, the filter it becomes and its cost below
@@ -86,9 +100,24 @@ public static class PhaseControlPolicy
         for (double degrees = step; degrees < 360.0; degrees += step)
         {
             double angle = Math.Round(degrees, 6, MidpointRounding.AwayFromZero);
+
+            // A law that rotates without a filter (a constant angle) delivers its angle with a phasor and costs no group
+            // delay; the choice carries it as such. A law that must realize an all-pass and cannot (a first-order law asked
+            // for 180° or more) has no filter to dial: the candidate is excluded rather than offered at 0° or with a zero
+            // cost it does not have (Req. 12.7).
+            if (law is ConstantLaw)
+            {
+                choices.Add(new RotationChoice(angle, referenceHz, Filter: null, CostMs: 0.0, HasPhasor: true));
+                continue;
+            }
+
             AllPassSpec? filter = law.Realize(angle, referenceHz, processorRate);
-            double costMs = filter is { } spec ? CostMs(spec, processorRate) : 0.0;
-            choices.Add(new RotationChoice(angle, referenceHz, filter, costMs));
+            if (filter is not { } spec)
+            {
+                continue;
+            }
+
+            choices.Add(new RotationChoice(angle, referenceHz, spec, CostMs(spec, processorRate), HasPhasor: false));
         }
 
         return Array.AsReadOnly(choices.ToArray());

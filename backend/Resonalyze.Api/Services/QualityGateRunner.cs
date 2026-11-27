@@ -1,6 +1,7 @@
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
 
@@ -33,7 +34,8 @@ public static class QualityGateRunner
         string? pointId,
         string? roundId,
         string? role,
-        IReadOnlyList<double>? previousImpulse)
+        IReadOnlyList<double>? previousImpulse,
+        string? captureId = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(impulse);
@@ -68,7 +70,7 @@ public static class QualityGateRunner
 
         // A subwoofer capture also answers the forgotten-subsonic question (Req. 11.7), read on the decision magnitude with
         // the chain its round declared already removed.
-        return AppendSubsonic(snapshot, verdict, impulse, sampleRateHz, channelId, roundId, lowFrequencyHz);
+        return AppendSubsonic(snapshot, verdict, impulse, sampleRateHz, channelId, roundId, lowFrequencyHz, captureId);
     }
 
     /// <summary>
@@ -132,7 +134,8 @@ public static class QualityGateRunner
         int sampleRateHz,
         string? channelId,
         string? roundId,
-        double lowFrequencyHz)
+        double lowFrequencyHz,
+        string? captureId = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(verdict);
@@ -146,12 +149,25 @@ public static class QualityGateRunner
         }
 
         ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
-        DeclaredChain declared = project.DeclaredChainFor(roundId, channelId);
+
+        // Only the RESIDUAL chain is divided out: a stage the capture already compensated (the protective high-pass of the
+        // capture path, say) must not be removed a second time (Req. 11.12). The division uses the profile's verified
+        // rotation law and Bessel corner scale, so the magnitude is the driver's, not the DSP's (Req. 12.2, 12.7).
+        IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
+        DeclaredChain declared = string.IsNullOrWhiteSpace(captureId)
+            ? project.DeclaredChainFor(roundId, channelId)
+            : project.ResidualChainFor(roundId, channelId, captureId, documents);
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? law =
+            snapshot.Profile.CanProposeRotation ? ChainSimulator.LawFor(snapshot.Profile) : null;
+        double besselScale = ChainSimulator.BesselCornerScaleOf(snapshot.Profile);
+
         IReadOnlyList<CurveValue> magnitude = SubsonicMagnitude.FromCapture(
             impulse,
             sampleRateHz,
             declared,
-            snapshot.Profile.Grid.ProcessorSampleRateHz);
+            snapshot.Profile.Grid.ProcessorSampleRateHz,
+            besselCornerScale: besselScale,
+            rotationLaw: law);
 
         QualityCheck check = ForgottenSubsonicDetector.Check(magnitude, declared, lowFrequencyHz);
 

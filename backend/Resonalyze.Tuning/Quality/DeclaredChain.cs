@@ -137,7 +137,11 @@ public static class ChainDeembedder
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
     public static Complex[] ChainResponse(
-        IReadOnlyList<double> frequencies, DeclaredChain chain, int processorSampleRateHz)
+        IReadOnlyList<double> frequencies,
+        DeclaredChain chain,
+        int processorSampleRateHz,
+        double besselCornerScale = 1.0,
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw = null)
     {
         ArgumentNullException.ThrowIfNull(frequencies);
         ArgumentNullException.ThrowIfNull(chain);
@@ -147,8 +151,8 @@ public static class ChainDeembedder
                 nameof(processorSampleRateHz), processorSampleRateHz, "The processor sample rate must be positive.");
         }
 
-        CrossoverSpec spec = SpecOf(chain);
-        AllPassSpec? rotation = ResolveRotation(chain, processorSampleRateHz);
+        CrossoverSpec spec = SpecOf(chain, besselCornerScale);
+        AllPassSpec? rotation = ResolveRotation(chain, processorSampleRateHz, rotationLaw);
         AllPassSpec? allPass = chain.AllPass is { } setting
             ? new AllPassSpec(setting.Order == 1 ? AllPassType.FirstOrder : AllPassType.SecondOrder,
                 setting.FrequencyHz, setting.Order == 1 ? 1.0 : setting.Q)
@@ -176,7 +180,14 @@ public static class ChainDeembedder
             {
                 value *= CrossoverFilter.Response(spec, hz, processorSampleRateHz);
             }
-            if (rotation is { } rotationSpec)
+            if (rotationLaw is { } law && chain.RotationDegrees is { } rotatedDegrees &&
+                rotatedDegrees > 0.0 && chain.RotationReferenceHz > 0.0)
+            {
+                // The verified law is the one the division uses, so a constant-angle law applies its phasor exactly as the
+                // synthesis does, and an all-pass law realizes the same filter on both sides (Req. 11.12, 12.7).
+                value *= law.Response(rotatedDegrees, chain.RotationReferenceHz, hz, processorSampleRateHz);
+            }
+            else if (rotation is { } rotationSpec)
             {
                 value *= AllPassFilter.Response(rotationSpec, hz, processorSampleRateHz);
             }
@@ -210,7 +221,10 @@ public static class ChainDeembedder
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
     public static double[] ChainMagnitude(
-        IReadOnlyList<double> frequencies, DeclaredChain chain, int processorSampleRateHz)
+        IReadOnlyList<double> frequencies,
+        DeclaredChain chain,
+        int processorSampleRateHz,
+        double besselCornerScale = 1.0)
     {
         ArgumentNullException.ThrowIfNull(frequencies);
         ArgumentNullException.ThrowIfNull(chain);
@@ -220,7 +234,7 @@ public static class ChainDeembedder
                 nameof(processorSampleRateHz), processorSampleRateHz, "The processor sample rate must be positive.");
         }
 
-        CrossoverSpec spec = SpecOf(chain);
+        CrossoverSpec spec = SpecOf(chain, besselCornerScale);
 
         // Polarity and gain are applied with the same arithmetic as ChainResponse, then taken as a magnitude: |D| is what
         // the −40 dB decision reads, and the sign only ever rotates the phase.
@@ -261,7 +275,9 @@ public static class ChainDeembedder
         IReadOnlyList<Complex> spectrum,
         IReadOnlyList<double> frequencies,
         DeclaredChain chain,
-        int processorSampleRateHz)
+        int processorSampleRateHz,
+        double besselCornerScale = 1.0,
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw = null)
     {
         ArgumentNullException.ThrowIfNull(spectrum);
         ArgumentNullException.ThrowIfNull(frequencies);
@@ -272,8 +288,9 @@ public static class ChainDeembedder
                 "O espectro e a grade de frequências precisam ter o mesmo tamanho.", nameof(frequencies));
         }
 
-        Complex[] chainResponse = ChainResponse(frequencies, chain, processorSampleRateHz);
-        double[] floorDecisions = ChainMagnitude(frequencies, chain, processorSampleRateHz);
+        Complex[] chainResponse = ChainResponse(
+            frequencies, chain, processorSampleRateHz, besselCornerScale, rotationLaw);
+        double[] floorDecisions = ChainMagnitude(frequencies, chain, processorSampleRateHz, besselCornerScale);
         double floorAmplitude = Math.Pow(10.0, FloorDb / 20.0);
 
         var plant = new Complex?[spectrum.Count];
@@ -320,13 +337,20 @@ public static class ChainDeembedder
         return double.IsNaN(low) ? null : (low, high);
     }
 
-    private static CrossoverSpec SpecOf(DeclaredChain chain)
+    private static CrossoverSpec SpecOf(DeclaredChain chain, double besselCornerScale)
     {
+        double scale = double.IsFinite(besselCornerScale) && besselCornerScale > 0.0 ? besselCornerScale : 1.0;
+
+        // A Bessel edge runs at its dialled corner times the profile's verified corner scale, so the divisor is the filter
+        // the unit really plays (Req. 12.2, 11.12). The other families are realized exactly.
+        static double Corner(FilterSetting filter, double scale) =>
+            filter.Family == CrossoverFilterFamily.Bessel ? filter.FrequencyHz * scale : filter.FrequencyHz;
+
         CrossoverEdge? lowPass = chain.LowPass is { } lp
-            ? new CrossoverEdge(lp.Family, lp.FrequencyHz, lp.SlopeDbPerOctave)
+            ? new CrossoverEdge(lp.Family, Corner(lp, scale), lp.SlopeDbPerOctave)
             : null;
         CrossoverEdge? highPass = chain.HighPass is { } hp
-            ? new CrossoverEdge(hp.Family, hp.FrequencyHz, hp.SlopeDbPerOctave)
+            ? new CrossoverEdge(hp.Family, Corner(hp, scale), hp.SlopeDbPerOctave)
             : null;
 
         return (lowPass, highPass) switch
@@ -338,11 +362,21 @@ public static class ChainDeembedder
         };
     }
 
-    private static AllPassSpec? ResolveRotation(DeclaredChain chain, int processorSampleRateHz)
+    private static AllPassSpec? ResolveRotation(
+        DeclaredChain chain,
+        int processorSampleRateHz,
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw)
     {
         if (chain.RotationDegrees is not { } degrees || !(degrees > 0.0) || !(chain.RotationReferenceHz > 0.0))
         {
             return null;
+        }
+
+        // With a verified law, the rotation is whatever that law realizes; without one, the app's own model of the control
+        // (the Helix law) stands in, which is all a chain with no rotation can be divided by (Req. 12.7).
+        if (rotationLaw is { } law)
+        {
+            return law.Realize(degrees, chain.RotationReferenceHz, processorSampleRateHz);
         }
 
         var rotation = new PhaseRotationSpec(degrees, chain.RotationReferenceHz);

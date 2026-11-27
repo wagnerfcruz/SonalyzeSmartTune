@@ -170,9 +170,65 @@ public static class SyntheticElectricalCapture
         if (law.Realize(degrees, referenceHz, sampleRateHz) is { } spec)
         {
             sections.AddRange(AllPassFilter.BuildSections(spec, sampleRateHz));
+            return Capture(sections, sampleRateHz, noiseDbfs);
         }
 
-        return Capture(sections, sampleRateHz, noiseDbfs);
+        // A constant-angle law has no filter. Applying its phasor to a real record would rotate every bin, which an ordinary
+        // time-domain cascade cannot do; the frequency-domain synthesis below does, so the capture is built as a spectrum and
+        // the cascade multiplied in bin by bin.
+        return FromCascadeWithPhasor(sections, law.Response(degrees, referenceHz, 0.0, sampleRateHz), sampleRateHz, noiseDbfs);
+    }
+
+    /// <summary>The cascade run on an impulse and then turned by a constant phasor in the frequency domain, which is what a
+    /// constant-angle law does and no biquad cascade can.</summary>
+    private static ElectricalCapture FromCascadeWithPhasor(
+        IReadOnlyList<BiquadCoefficients> sections, Complex phasor, int sampleRateHz, double noiseDbfs)
+    {
+        ElectricalCapture cascade = Capture(sections, sampleRateHz, noiseDbfs: 0.0);
+        int length = Length;
+        var spectrum = new Complex[length];
+        for (int i = 0; i < length; i++)
+        {
+            spectrum[i] = new Complex(cascade.ImpulseResponse[i], 0.0);
+        }
+
+        MathNet.Numerics.IntegralTransforms.Fourier.Forward(
+            spectrum, MathNet.Numerics.IntegralTransforms.FourierOptions.Matlab);
+
+        // The phasor turns the positive frequencies by its angle and the negative ones by the conjugate, so the record stays
+        // real — the ordinary meaning of rotating a real signal by a constant angle.
+        int half = length / 2;
+        for (int bin = 0; bin <= half; bin++)
+        {
+            spectrum[bin] *= phasor;
+            if (bin != 0 && bin != half)
+            {
+                spectrum[length - bin] *= Complex.Conjugate(phasor);
+            }
+        }
+
+        MathNet.Numerics.IntegralTransforms.Fourier.Inverse(
+            spectrum, MathNet.Numerics.IntegralTransforms.FourierOptions.Matlab);
+
+        var impulse = new double[length];
+        double peak = 0.0;
+        for (int i = 0; i < length; i++)
+        {
+            impulse[i] = spectrum[i].Real;
+            peak = Math.Max(peak, Math.Abs(impulse[i]));
+        }
+
+        if (noiseDbfs < 0.0 && peak > 0.0)
+        {
+            double amplitude = peak * Math.Pow(10.0, noiseDbfs / 20.0);
+            var random = new Random(Seed(noiseDbfs));
+            for (int i = 0; i < length; i++)
+            {
+                impulse[i] += (random.NextDouble() * 2.0 - 1.0) * amplitude;
+            }
+        }
+
+        return new ElectricalCapture(Array.AsReadOnly(impulse), sampleRateHz);
     }
 
     /// <summary>A dialled all-pass, with the corner scale a device's control applies.</summary>

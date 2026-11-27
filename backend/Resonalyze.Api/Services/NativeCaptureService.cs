@@ -45,7 +45,9 @@ public sealed record NativeCaptureRequest(
     string ProtectiveHpfKind = "Off",
     double ProtectiveHpfFreqHz = 80.0,
     int ProtectiveHpfSlope = 24,
-    CaptureKind Kind = CaptureKind.Acoustic);
+    CaptureKind Kind = CaptureKind.Acoustic,
+    string? ProfileRevision = null,
+    string? RotationLawRevision = null);
 
 /// <summary>What an electrical capture is: the DSP's output wired straight to the interface's input (Req. 12.1), so
 /// nothing acoustic sits between them.</summary>
@@ -316,8 +318,8 @@ public sealed class NativeCaptureService(IAudioBackend backend)
             Processing: new CaptureProcessing(
                 Array.AsReadOnly(compensatedStages.ToArray()),
                 sampleRate,
-                ProfileRevision: string.Empty,
-                RotationLawRevision: null));
+                ProfileRevision: ProfileRevision(request),
+                RotationLawRevision: request.RotationLawRevision));
     }
 
     /// <summary>
@@ -406,6 +408,14 @@ public sealed class NativeCaptureService(IAudioBackend backend)
 
         return new ExcitationBandGate(lowZero, lowFull, highFull, highZero);
     }
+
+    /// <summary>
+    /// A stable name for the processor profile the capture was taken under, so a later prediction can tell whether the
+    /// stages it removes were realized by the same profile (Req. 11.12). The request carries the device's own id and rate;
+    /// a capture without one names the profile it was realized with as unknown rather than empty.
+    /// </summary>
+    private static string ProfileRevision(NativeCaptureRequest request) =>
+        string.IsNullOrWhiteSpace(request.ProfileRevision) ? "unknown" : request.ProfileRevision;
 
     private static double[] ToDoubles(float[] samples)
     {

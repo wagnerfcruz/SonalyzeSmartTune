@@ -65,7 +65,11 @@ public static class ChainSimulator
     /// <exception cref="ArgumentNullException"><paramref name="plant"/> or <paramref name="chain"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
     public static PointSpectrum Simulate(
-        PointSpectrum plant, ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw? law = null)
+        PointSpectrum plant,
+        ChannelChain chain,
+        int processorSampleRateHz,
+        IPhaseRotationLaw? law = null,
+        double besselCornerScale = 1.0)
     {
         ArgumentNullException.ThrowIfNull(plant);
         ArgumentNullException.ThrowIfNull(chain);
@@ -76,7 +80,7 @@ public static class ChainSimulator
         }
 
         Func<double, Complex> response = Response(
-            chain, processorSampleRateHz, law ?? HelixLaw.Instance);
+            chain, processorSampleRateHz, law ?? HelixLaw.Instance, besselCornerScale);
         var values = new Complex?[plant.Count];
         for (int i = 0; i < plant.Count; i++)
         {
@@ -86,11 +90,21 @@ public static class ChainSimulator
         return new PointSpectrum(plant.FrequenciesHz, Array.AsReadOnly(values), plant.SampleRateHz);
     }
 
-    /// <summary>The chain's complex response at <paramref name="frequencyHz"/>; a rotation is realized by
-    /// <paramref name="law"/>, never by an assumed one (Req. 12.7).</summary>
+    /// <summary>
+    /// The complex response of <paramref name="chain"/> at one frequency — the product the simulation multiplies the plant
+    /// by. A rotation is realized by <paramref name="law"/>, never by an assumed one (Req. 12.7), and a Bessel filter's
+    /// corner is its dialled corner times the verified <paramref name="besselCornerScale"/>, so the synthesis runs the same
+    /// corner the division removed (Req. 12.2, 11.12).
+    /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="chain"/> or <paramref name="law"/> is null.</exception>
-    public static Complex ResponseAt(double frequencyHz, ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw? law = null) =>
-        Response(chain, processorSampleRateHz, law ?? HelixLaw.Instance)(frequencyHz);
+    /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
+    public static Complex ResponseAt(
+        double frequencyHz,
+        ChannelChain chain,
+        int processorSampleRateHz,
+        IPhaseRotationLaw? law = null,
+        double besselCornerScale = 1.0) =>
+        Response(chain, processorSampleRateHz, law ?? HelixLaw.Instance, besselCornerScale)(frequencyHz);
 
     /// <summary>
     /// The product a candidate's chain multiplies each bin by, as a function of frequency. It is built once and reused for
@@ -98,12 +112,13 @@ public static class ChainSimulator
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="chain"/> or <paramref name="law"/> is null.</exception>
     public static Func<double, Complex> Response(
-        ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw law)
+        ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw law, double besselCornerScale = 1.0)
     {
         ArgumentNullException.ThrowIfNull(chain);
         ArgumentNullException.ThrowIfNull(law);
 
         DeclaredChain declared = chain.AsDeclared();
+        double scale = double.IsFinite(besselCornerScale) && besselCornerScale > 0.0 ? besselCornerScale : 1.0;
 
         // The biquad sections of the crossover and of the PEQ bank are built once, then evaluated bin by bin. Rotation and
         // all-pass are all-pass sections: unit magnitude, so only their angle matters.
@@ -114,10 +129,10 @@ public static class ChainSimulator
                     ? CrossoverKind.BandPass
                     : declared.HighPass is not null ? CrossoverKind.HighPass : CrossoverKind.LowPass,
                 LowPassEdge: declared.LowPass is { } lowPass
-                    ? new CrossoverEdge(lowPass.Family, lowPass.FrequencyHz, lowPass.SlopeDbPerOctave)
+                    ? new CrossoverEdge(lowPass.Family, ScaledCorner(lowPass, scale), lowPass.SlopeDbPerOctave)
                     : null,
                 HighPassEdge: declared.HighPass is { } highPass
-                    ? new CrossoverEdge(highPass.Family, highPass.FrequencyHz, highPass.SlopeDbPerOctave)
+                    ? new CrossoverEdge(highPass.Family, ScaledCorner(highPass, scale), highPass.SlopeDbPerOctave)
                     : null);
 
         AllPassSpec? rotation = declared.RotationDegrees is { } degrees &&
@@ -173,6 +188,18 @@ public static class ChainSimulator
     }
 
     /// <summary>
+    /// The corner a Bessel edge really runs at: the dialled corner times the profile's verified corner scale, and the
+    /// dialled corner for the other families, which are realized exactly (Req. 12.2).
+    /// </summary>
+    public static double ScaledCorner(FilterSetting filter, double besselCornerScale)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        return filter.Family == CrossoverFilterFamily.Bessel && besselCornerScale > 0.0
+            ? filter.FrequencyHz * besselCornerScale
+            : filter.FrequencyHz;
+    }
+
+    /// <summary>
     /// The rotation law a profile's verified fact realizes, or the Helix model when nothing was verified: a rotation may be
     /// simulated with the assumed law only for a channel with no rotation (Req. 12.7).
     /// </summary>
@@ -180,5 +207,14 @@ public static class ChainSimulator
     {
         ArgumentNullException.ThrowIfNull(profile);
         return PhaseRotationLaws.FromFact(profile.RotationLaw.Value);
+    }
+
+    /// <summary>The Bessel corner scale a profile's fact states, or 1 when it is not verified (Req. 12.2).</summary>
+    public static double BesselCornerScaleOf(DeviceProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return profile.BesselCornerScale is { Status: FactStatus.Verified, Value: > 0.0 } fact
+            ? fact.Value
+            : 1.0;
     }
 }

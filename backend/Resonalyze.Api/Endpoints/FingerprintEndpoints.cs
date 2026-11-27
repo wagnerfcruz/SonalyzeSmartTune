@@ -6,6 +6,7 @@ using Resonalyze.Dsp;
 using Resonalyze.Tuning;
 using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Quality;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
 using HttpJsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
@@ -122,6 +123,12 @@ public static class FingerprintEndpoints
 
     /// <summary>Problem code of a capture that is not in the session.</summary>
     public const string UnknownCaptureCode = "UNKNOWN_CAPTURE";
+
+    /// <summary>Problem code of an acoustic capture offered to the electrical fit.</summary>
+    public const string NotElectricalCaptureCode = "NOT_ELECTRICAL_CAPTURE";
+
+    /// <summary>Problem code of a capture the quality gates refused.</summary>
+    public const string RejectedCaptureCode = "REJECTED_CAPTURE";
 
     /// <summary>The wiring instruction the panel shows (Req. 12.1).</summary>
     public const string Wiring =
@@ -247,7 +254,9 @@ public static class FingerprintEndpoints
             PointId: step.Id,
             RoundId: null,
             ProtectiveHpfKind: "Off",
-            Kind: CaptureKind.Electrical);
+            Kind: CaptureKind.Electrical,
+            ProfileRevision: $"preset:{profile.PresetId}",
+            RotationLawRevision: profile.RotationLaw.Status.ToString());
 
         NativeCaptureResult captured;
         try
@@ -294,7 +303,9 @@ public static class FingerprintEndpoints
             channelId: "fingerprint",
             pointId: step.Id,
             kind: CaptureKind.Electrical,
-            quality: verdict);
+            quality: verdict,
+            processing: captured.Processing,
+            quantity: "Complex");
 
         return TypedResults.Json(
             new FingerprintMeasureDto(stored.Id, step.Id, captured.SampleRate, captured.MicPeakDbfs, verdict),
@@ -343,6 +354,30 @@ public static class FingerprintEndpoints
                     "Captura não encontrada",
                     UnknownCaptureCode,
                     "A captura informada não está na sessão de medição.");
+            }
+
+            // The fingerprint fits an ELECTRICAL capture. An acoustic one would fit the cabin's response, not the unit's,
+            // and a capture the gates refused carries no measurement to approve a fact with (Req. 12.1, 12.5).
+            if (record.Kind != CaptureKind.Electrical)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "Captura não é elétrica",
+                    NotElectricalCaptureCode,
+                    $"A captura '{record.Id}' não é uma captura elétrica: use 'POST /api/fingerprint/measure' para medir " +
+                    "cada configuração com a saída do DSP ligada à entrada da interface.");
+            }
+
+            if (record.Quality?.Overall == CheckStatus.Failed)
+            {
+                string reason = record.Quality.Checks
+                    .FirstOrDefault(check => check.Status == CheckStatus.Failed)?.Message
+                    ?? "a captura foi reprovada pelos portões de qualidade.";
+                return ApiProblems.Create(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "Captura reprovada",
+                    RejectedCaptureCode,
+                    $"A captura '{record.Id}' foi reprovada e não pode verificar um fato: {reason}");
             }
 
             captures.Add(new FingerprintCapture(

@@ -46,7 +46,9 @@ public static class SubsonicMagnitude
         int sampleRateHz,
         DeclaredChain declared,
         int processorSampleRateHz,
-        double highestHz = 40.0)
+        double highestHz = 40.0,
+        double besselCornerScale = 1.0,
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw = null)
     {
         ArgumentNullException.ThrowIfNull(impulse);
         ArgumentNullException.ThrowIfNull(declared);
@@ -86,7 +88,8 @@ public static class SubsonicMagnitude
             cursor *= GridRatio;
         }
 
-        Complex?[] plant = PlantOnGrid(impulse, grid, sampleRateHz, declared, processorSampleRateHz);
+        Complex?[] plant = PlantOnGrid(
+            impulse, grid, sampleRateHz, declared, processorSampleRateHz, besselCornerScale, rotationLaw);
 
         var points = new List<CurveValue>(gridCount);
         for (int centre = halfWindow; centre < gridCount - halfWindow; centre++)
@@ -130,15 +133,19 @@ public static class SubsonicMagnitude
         double[] frequencies,
         int sampleRateHz,
         DeclaredChain declared,
-        int processorSampleRateHz)
+        int processorSampleRateHz,
+        double besselCornerScale,
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw)
     {
         // ChainDeembedder already divides out the declared DSP delay, so only what is left of the arrival is removed
         // here. The rotation is exact and allocation-free, and keeps the reported phase comparable from point to point.
         double declaredDelaySeconds = double.IsFinite(declared.DelayMs) ? declared.DelayMs / 1000.0 : 0.0;
         double residualSeconds = ArrivalSeconds(impulse, sampleRateHz) - declaredDelaySeconds;
 
-        Complex[] chainResponse = ChainDeembedder.ChainResponse(frequencies, declared, processorSampleRateHz);
-        double[] chainMagnitude = ChainDeembedder.ChainMagnitude(frequencies, declared, processorSampleRateHz);
+        Complex[] chainResponse = ChainDeembedder.ChainResponse(
+            frequencies, declared, processorSampleRateHz, besselCornerScale, rotationLaw);
+        double[] chainMagnitude = ChainDeembedder.ChainMagnitude(
+            frequencies, declared, processorSampleRateHz, besselCornerScale);
         double floorAmplitude = Math.Pow(10.0, ChainDeembedder.FloorDb / 20.0);
 
         var plant = new Complex?[frequencies.Length];

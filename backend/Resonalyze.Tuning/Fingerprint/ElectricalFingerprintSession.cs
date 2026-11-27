@@ -121,8 +121,9 @@ public static class ElectricalFingerprintSession
         updated = FitRotations(updated, plan, byStep, bypassResponse, processorRate, fits, messages);
 
         // A consistent Bessel corner scale that is not 1 is a fact about the unit: the dialled corner is not the corner
-        // the filter runs at (Req. 12.2). It is only stated when every Bessel capture agrees and one of them verified.
-        double? scale = ConsistentBesselScale(besselRatios, fits);
+        // the filter runs at (Req. 12.2). Only verified Bessel fits enter the list (see FitFilterStep), and at least two must
+        // agree on it before it is stated.
+        double? scale = ConsistentBesselScale(besselRatios);
         if (scale is { } besselScale && besselWorst is { } worst)
         {
             updated = updated.WithFingerprint(DeviceFactKeys.BesselCornerScale, besselScale, worst.Error);
@@ -210,8 +211,10 @@ public static class ElectricalFingerprintSession
             profile = profile.WithFingerprint(DeviceFactKeys.FilterGrid, profile.FilterGrid.Value, fit.Error);
         }
 
-        if (nominal.Family == CrossoverFilterFamily.Bessel)
+        if (verified && nominal.Family == CrossoverFilterFamily.Bessel)
         {
+            // Only a Bessel fit that both passed and recovered the dialled family and slope is evidence about the corner:
+            // a rejected fit's ratio comes from the noise, and a Butterworth fit says nothing about Bessel at all.
             besselRatios.Add(fit.FrequencyRatio);
             besselFit = fit;
         }
@@ -287,7 +290,35 @@ public static class ElectricalFingerprintSession
                 continue;
             }
 
-            ElectricalResponse relative = response.RelativeTo(bypass);
+            // The reference of a rotation is the HIGH-PASS IT IS STATED OVER, not the bypass: the capture is what the DSP
+            // played with that crossover plus the rotation, so only dividing by the same crossover's own capture leaves the
+            // rotation alone. Dividing by the bypass would fold the crossover's own phase into the law's error (Req. 12.3).
+            ElectricalResponse reference;
+            string? referenceProblem = null;
+            if (captures.TryGetValue(step.BaselineId, out ElectricalCapture? baselineCapture) &&
+                TryResponse(baselineCapture, out ElectricalResponse? baselineResponse))
+            {
+                reference = baselineResponse;
+            }
+            else if (step.BaselineId == FingerprintPlan.BypassId)
+            {
+                reference = bypass;
+            }
+            else
+            {
+                reference = bypass;
+                referenceProblem = step.BaselineId;
+            }
+
+            if (referenceProblem is not null)
+            {
+                messages.Add(
+                    $"A captura de referência '{referenceProblem}' da rotação '{step.Title}' está faltando: a rotação " +
+                    "não foi ajustada, porque dividi-la pelo bypass misturaria a fase do crossover com a da lei.");
+                continue;
+            }
+
+            ElectricalResponse relative = response.RelativeTo(reference);
             double firstHz = Math.Max(relative.FrequenciesHz[0], step.ReferenceHz / 16.0);
             double lastHz = Math.Min(relative.FrequenciesHz[relative.Count - 1], step.ReferenceHz * 16.0);
             if (!(lastHz > firstHz))
@@ -306,15 +337,29 @@ public static class ElectricalFingerprintSession
             return profile;
         }
 
+        // A single crossover cannot tell a law stated at the channel's crossover from one stated at a fixed frequency: the
+        // two only differ when the same angle is measured at a second crossing. The plan provides that second one, and the
+        // fit reports which laws remain indistinguishable when it is missing (Req. 12.3).
+        bool twoReferences = DistinctReferences(steps) >= 2;
         RotationFitResult fit = ElectricalFingerprintFitter.FitRotation(
             Array.AsReadOnly(measurements.ToArray()), processorRate);
 
         string hypothesis = DescribeLaw(fit.BestLaw.Fact);
         string message = fit.Verified
-            ? $"As rotações de fase seguem {hypothesis}, com erro de {PtBr.Number(fit.Error.PhaseRmsDeg, 1)}° RMS."
-            : $"O erro de {PtBr.Number(fit.Error.PhaseRmsDeg, 1)}° RMS passa do limite de " +
-              $"{PtBr.Number(ElectricalFingerprintFitter.PhaseRmsLimitDeg, 0)}°; a melhor hipótese é {hypothesis}. " +
-              "O fato ficou como estava.";
+            ? $"As rotações de fase seguem {hypothesis}, com erro de {PtBr.Number(fit.Error.PhaseRmsDeg, 1)}° RMS e " +
+              $"{PtBr.Number(fit.Error.MagnitudeRmsDb, 2)} dB RMS de magnitude."
+            : $"O erro de {PtBr.Number(fit.Error.PhaseRmsDeg, 1)}° RMS e " +
+              $"{PtBr.Number(fit.Error.MagnitudeRmsDb, 2)} dB RMS de magnitude passa do limite de " +
+              $"{PtBr.Number(ElectricalFingerprintFitter.PhaseRmsLimitDeg, 0)}° e " +
+              $"{PtBr.Number(ElectricalFingerprintFitter.MagnitudeRmsLimitDb, 1)} dB; a melhor hipótese é " +
+              $"{hypothesis}. O fato ficou como estava.";
+
+        if (!twoReferences)
+        {
+            message +=
+                " Meça a rotação nos dois crossovers do plano: com uma referência só, a lei que acompanha o crossover e a " +
+                "de referência fixa são o mesmo filtro e não dá para distingui-las.";
+        }
 
         // The report carries one entry per fitted rotation, all pointing at the same fact and the same law: what the user
         // dialled differs per entry, what the unit does does not.
@@ -335,6 +380,21 @@ public static class ElectricalFingerprintSession
             : profile;
     }
 
+    private static int DistinctReferences(IReadOnlyList<FingerprintStep> steps)
+    {
+        var seen = new List<double>(2);
+        for (int i = 0; i < steps.Count; i++)
+        {
+            double reference = steps[i].ReferenceHz;
+            if (!seen.Any(value => Math.Abs(value - reference) < 1e-6))
+            {
+                seen.Add(reference);
+            }
+        }
+
+        return seen.Count;
+    }
+
     private static string DescribeLaw(RotationLawFact fact) => fact.Kind switch
     {
         RotationLawKind.Constant => "um ângulo constante em toda a faixa",
@@ -344,11 +404,12 @@ public static class ElectricalFingerprintSession
         _ => $"um all-pass de {fact.AllPassOrder}ª ordem no crossover do canal, com Q {PtBr.Number(fact.Q, 3)}",
     };
 
-    // A scale is only a fact of the unit when every Bessel capture agrees on it and at least one verified; otherwise the
-    // spread means the corner search found the noise rather than a systematic offset.
-    private static double? ConsistentBesselScale(IReadOnlyList<double> ratios, IReadOnlyList<FingerprintFit> fits)
+    // A scale is only a fact of the unit when at least two Bessel captures verified and they agree; a single capture cannot
+    // tell a corner offset from the noise of one measurement, and the callers only add verified, Bessel, family-matching
+    // fits, so no rejected or Butterworth fit can reach this list.
+    private static double? ConsistentBesselScale(IReadOnlyList<double> ratios)
     {
-        if (ratios.Count == 0)
+        if (ratios.Count < 2)
         {
             return null;
         }
@@ -366,17 +427,7 @@ public static class ElectricalFingerprintSession
         double mean = sum / ratios.Count;
         bool agreed = highest - lowest <= 0.02;
         bool moved = Math.Abs(mean - 1.0) > 0.005;
-        bool anyVerified = false;
-        foreach (FingerprintFit fit in fits)
-        {
-            if (fit.Verified && fit.FactKey == DeviceFactKeys.FilterGrid)
-            {
-                anyVerified = true;
-                break;
-            }
-        }
-
-        return agreed && moved && anyVerified ? Math.Round(mean, 4, MidpointRounding.AwayFromZero) : null;
+        return agreed && moved ? Math.Round(mean, 4, MidpointRounding.AwayFromZero) : null;
     }
 
     private static IReadOnlyDictionary<string, ElectricalCapture> Index(IReadOnlyList<FingerprintCapture> captures)

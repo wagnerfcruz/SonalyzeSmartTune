@@ -689,62 +689,6 @@ public static class ElectricalFingerprintFitter
             PhaseWeight * PhaseWeight * error.PhaseRmsDeg * error.PhaseRmsDeg);
 
 
-    /// <summary>
-    /// The law's phase at every bin of every capture, computed with the law's sections built ONCE per capture: evaluating
-    /// the law bin by bin rebuilds every biquad's trigonometric coefficients at each frequency, which turns a search of
-    /// tens of law candidates over thousands of bins into minutes.
-    /// </summary>
-    private static double RotationPhaseSquares(
-        IPhaseRotationLaw law,
-        List<MeasuredBins> bins,
-        IReadOnlyList<RotationMeasurement> measurements,
-        out double worst)
-    {
-        ArgumentNullException.ThrowIfNull(law);
-
-        double squares = 0.0;
-        int total = 0;
-        worst = 0.0;
-        for (int index = 0; index < bins.Count; index++)
-        {
-            MeasuredBins measured = bins[index];
-            if (measured.Count == 0)
-            {
-                continue;
-            }
-
-            RotationMeasurement definition = measurements[index];
-            IReadOnlyList<BiquadCoefficients> sections = law.Sections(
-                definition.Degrees, definition.ReferenceHz, measured.SampleRateHz);
-            bool constant = law is ConstantLaw && sections.Count == 0;
-            double constantPhase = constant ? -definition.Degrees * Math.PI / 180.0 : 0.0;
-
-            for (int i = 0; i < measured.Count; i++)
-            {
-                double modelPhase = constantPhase;
-                if (!constant)
-                {
-                    Complex model = Complex.One;
-                    for (int section = 0; section < sections.Count; section++)
-                    {
-                        model *= BiquadResponse.Evaluate(sections[section], measured.Frequencies[i], measured.SampleRateHz);
-                    }
-
-                    modelPhase = model.Phase;
-                }
-
-                double difference = WrapRadians(measured.Phases[i] - modelPhase);
-                double degrees = difference * 180.0 / Math.PI;
-                squares += degrees * degrees;
-                worst = Math.Max(worst, Math.Abs(degrees));
-                total++;
-            }
-        }
-
-        _ = total;
-        return squares;
-    }
-
     private static double WrapRadians(double radians)
     {
         while (radians > Math.PI)
@@ -759,41 +703,95 @@ public static class ElectricalFingerprintFitter
         return radians;
     }
 
+    /// <summary>
+    /// The number the laws are ranked by while searching: the same measured error <see cref="Describe"/> reports, so the
+    /// winner of the search is the model the report shows (Req. 12.3).
+    /// </summary>
     private static double RotationScore(
         IPhaseRotationLaw law, List<MeasuredBins> bins, IReadOnlyList<RotationMeasurement> measurements)
     {
-        int total = TotalBins(bins);
-        if (total == 0)
-        {
-            return double.PositiveInfinity;
-        }
-
-        double squares = RotationPhaseSquares(law, bins, measurements, out _);
-        return Math.Sqrt(squares / total);
+        FitError error = RotationError(law, bins, measurements);
+        return double.IsFinite(error.PhaseRmsDeg) && double.IsFinite(error.MagnitudeRmsDb)
+            ? Score(error)
+            : double.PositiveInfinity;
     }
 
     private static (IPhaseRotationLaw Law, string Label, FitError Error, double Score) Describe(
         IPhaseRotationLaw law, List<MeasuredBins> bins, IReadOnlyList<RotationMeasurement> measurements)
     {
-        int total = TotalBins(bins);
-        double squares = RotationPhaseSquares(law, bins, measurements, out double worst);
-
-        // A rotation never changes the magnitude by more than the record's own noise, so the magnitude error of a law is
-        // reported as the measured deviation from unity over the same bins; a law that kept it exactly reads zero.
-        var error = new FitError(0.0, 0.0, total > 0 ? Math.Sqrt(squares / total) : double.NaN, worst);
-        double score = total > 0 && double.IsFinite(error.PhaseRmsDeg) ? error.PhaseRmsDeg : double.PositiveInfinity;
+        FitError error = RotationError(law, bins, measurements);
+        double score = double.IsFinite(error.PhaseRmsDeg) && double.IsFinite(error.MagnitudeRmsDb)
+            ? Score(error)
+            : double.PositiveInfinity;
         return (law, LawLabel(law), error, score);
     }
 
-    private static int TotalBins(List<MeasuredBins> bins)
+    /// <summary>
+    /// The error of <paramref name="law"/> over every rotation capture: the phase against the model and the magnitude
+    /// against the unit magnitude every rotation must keep. The magnitude is measured, not assumed zero — a response with
+    /// the right phase and a ripple of several dB must not be approved (Req. 12.3, 12.5).
+    /// </summary>
+    private static FitError RotationError(
+        IPhaseRotationLaw law, List<MeasuredBins> bins, IReadOnlyList<RotationMeasurement> measurements)
     {
+        ArgumentNullException.ThrowIfNull(law);
+
+        double phaseSquares = 0.0;
+        double phaseWorst = 0.0;
+        double magnitudeSquares = 0.0;
+        double magnitudeWorst = 0.0;
         int total = 0;
-        for (int i = 0; i < bins.Count; i++)
+        for (int index = 0; index < bins.Count; index++)
         {
-            total += bins[i].Count;
+            MeasuredBins measured = bins[index];
+            if (measured.Count == 0)
+            {
+                continue;
+            }
+
+            RotationMeasurement definition = measurements[index];
+            IReadOnlyList<BiquadCoefficients> sections = law.Sections(
+                definition.Degrees, definition.ReferenceHz, measured.SampleRateHz);
+            bool constant = law is ConstantLaw && sections.Count == 0;
+            double constantPhase = constant ? -definition.Degrees * Math.PI / 180.0 : 0.0;
+            var modelValues = new Complex[measured.Count];
+            for (int i = 0; i < measured.Count; i++)
+            {
+                Complex model = Complex.One;
+                for (int section = 0; section < sections.Count; section++)
+                {
+                    model *= BiquadResponse.Evaluate(sections[section], measured.Frequencies[i], measured.SampleRateHz);
+                }
+
+                modelValues[i] = constant ? Complex.FromPolarCoordinates(1.0, constantPhase) : model;
+
+                Complex sample = measured.Values[i];
+                double magnitude = sample.Magnitude;
+                if (magnitude > 0.0 && double.IsFinite(magnitude))
+                {
+                    double magnitudeErrorDb = 20.0 * Math.Log10(magnitude / modelValues[i].Magnitude);
+                    magnitudeSquares += magnitudeErrorDb * magnitudeErrorDb;
+                    magnitudeWorst = Math.Max(magnitudeWorst, Math.Abs(magnitudeErrorDb));
+                }
+
+                double difference = WrapRadians(measured.Phases[i] - modelValues[i].Phase);
+                double degrees = difference * 180.0 / Math.PI;
+                phaseSquares += degrees * degrees;
+                phaseWorst = Math.Max(phaseWorst, Math.Abs(degrees));
+                total++;
+            }
         }
 
-        return total;
+        if (total == 0)
+        {
+            return new FitError(double.NaN, double.NaN, double.NaN, double.NaN);
+        }
+
+        return new FitError(
+            Math.Sqrt(magnitudeSquares / total),
+            magnitudeWorst,
+            Math.Sqrt(phaseSquares / total),
+            phaseWorst);
     }
 
     private static (double Q, double Corner) SearchAllPass(MeasuredBins bins, double nominalHz, int order)
@@ -855,36 +853,47 @@ public static class ElectricalFingerprintFitter
         return Math.Exp(best);
     }
 
+    /// <summary>
+    /// The error of one all-pass model: the phase against the model and the magnitude against the unit magnitude an all-pass
+    /// must keep. Measured, never assumed — a response with the right phase and a dBs-deep ripple must not be approved
+    /// (Req. 12.4, 12.5).
+    /// </summary>
     private static FitError AllPassError(MeasuredBins bins, int order, double q, double corner)
     {
         AllPassType type = order == 1 ? AllPassType.FirstOrder : AllPassType.SecondOrder;
         var spec = new AllPassSpec(type, corner, q);
 
-        double squares = 0.0;
-        double worst = 0.0;
+        double phaseSquares = 0.0;
+        double phaseWorst = 0.0;
+        double magnitudeSquares = 0.0;
+        double magnitudeWorst = 0.0;
         int count = 0;
         for (int i = 0; i < bins.Count; i++)
         {
             Complex model = AllPassFilter.Response(spec, bins.Frequencies[i], bins.SampleRateHz);
-            double difference = bins.Phases[i] - model.Phase;
-            while (difference > Math.PI)
+
+            double measuredMagnitude = bins.Values[i].Magnitude;
+            if (measuredMagnitude > 0.0 && double.IsFinite(measuredMagnitude) && model.Magnitude > 0.0)
             {
-                difference -= Math.Tau;
-            }
-            while (difference <= -Math.PI)
-            {
-                difference += Math.Tau;
+                double magnitudeErrorDb = 20.0 * Math.Log10(measuredMagnitude / model.Magnitude);
+                magnitudeSquares += magnitudeErrorDb * magnitudeErrorDb;
+                magnitudeWorst = Math.Max(magnitudeWorst, Math.Abs(magnitudeErrorDb));
             }
 
+            double difference = WrapRadians(bins.Phases[i] - model.Phase);
             double degrees = difference * 180.0 / Math.PI;
-            squares += degrees * degrees;
-            worst = Math.Max(worst, Math.Abs(degrees));
+            phaseSquares += degrees * degrees;
+            phaseWorst = Math.Max(phaseWorst, Math.Abs(degrees));
             count++;
         }
 
         return count == 0
             ? new FitError(double.NaN, double.NaN, double.NaN, double.NaN)
-            : new FitError(0.0, 0.0, Math.Sqrt(squares / count), worst);
+            : new FitError(
+                Math.Sqrt(magnitudeSquares / count),
+                magnitudeWorst,
+                Math.Sqrt(phaseSquares / count),
+                phaseWorst);
     }
 
     private static (int Order, double Q, double Corner, FitError Error, double Score) Evaluate(

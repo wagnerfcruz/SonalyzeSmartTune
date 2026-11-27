@@ -489,6 +489,7 @@ public static class SubIntegrationSolver
         int processorRate = grid.ProcessorSampleRateHz;
         double shiftMs = grid.DelayMs(shiftTicks);
         IPhaseRotationLaw law = ChainSimulator.LawFor(request.Profile);
+        double besselScale = ChainSimulator.BesselCornerScaleOf(request.Profile);
 
         var subChain = new ChannelChain(
             HighPass: request.Filters.SubHighPass,
@@ -513,8 +514,8 @@ public static class SubIntegrationSolver
         {
             foreach (JunctionPoint point in side.Points)
             {
-                PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, processorRate, law);
-                PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midbassChain, processorRate, law);
+                PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, processorRate, law, besselScale);
+                PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midbassChain, processorRate, law, besselScale);
 
                 double[] lower = sub.MagnitudeDb();
                 double[] upper = mid.MagnitudeDb();
@@ -557,8 +558,8 @@ public static class SubIntegrationSolver
             JunctionPoint? point = FirstPoint(request);
             if (point is not null)
             {
-                PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, processorRate, law);
-                PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midbassChain, processorRate, law);
+                PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, processorRate, law, besselScale);
+                PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midbassChain, processorRate, law, besselScale);
                 predicted = PredictedSumOf(JunctionReader.Sum(sub, mid));
             }
         }

@@ -113,7 +113,9 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, Nat
         RoundId: req.Rodada,
         ProtectiveHpfKind: req.ProtectiveHpfKind,
         ProtectiveHpfFreqHz: req.ProtectiveHpfFreqHz,
-        ProtectiveHpfSlope: req.ProtectiveHpfSlope);
+        ProtectiveHpfSlope: req.ProtectiveHpfSlope,
+        ProfileRevision: $"preset:{session.GetSnapshot().Profile.PresetId}",
+        RotationLawRevision: session.GetSnapshot().Profile.RotationLaw.Status.ToString());
 
     try
     {
@@ -166,7 +168,8 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, Nat
             pointId: req.Ponto,
             roundId: req.Rodada,
             distortion: captured.Distortion,
-            quality: verdict);
+            quality: verdict,
+            processing: captured.Processing);
 
         MeasurementDisplayDto display = MeasurementSessionStore.BuildDisplayDto(
             stored,

@@ -150,13 +150,23 @@ public static class WizardEndpoints
         // The full capture documents, not the protocol's slim view: the plants need the impulses.
         IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
 
-        JunctionSide leftSide = BuildSide(project, documents, roundId, sub, left, profile);
-        JunctionSide rightSide = BuildSide(project, documents, roundId, sub, right, profile);
+        BuiltSide leftBuilt = BuildSide(project, documents, roundId, sub, left, profile);
+        BuiltSide rightBuilt = BuildSide(project, documents, roundId, sub, right, profile);
+        JunctionSide leftSide = leftBuilt.Side;
+        JunctionSide rightSide = rightBuilt.Side;
         if (leftSide.Points.Count == 0 || rightSide.Points.Count == 0)
         {
+            // Every refusal carries its reason and the captures involved, so the user can fix the measurement rather than
+            // guess why the junction would not build (Req. 13.15).
+            var refused = leftBuilt.Refusals.Concat(rightBuilt.Refusals)
+                .Select(refusal =>
+                    $"ponto '{refusal.PointId}' ({string.Join(", ", refusal.CaptureIds)}): {refusal.Reason}")
+                .ToArray();
             return ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Capturas insuficientes", InvalidRequestCode,
-                "Faltam capturas aprovadas do sub e do midbass nesta rodada para montar a junção.");
+                refused.Length == 0
+                    ? "Faltam capturas aprovadas do sub e do midbass nesta rodada para montar a junção."
+                    : "Não foi possível montar a junção. " + string.Join(" | ", refused));
         }
 
         var filters = new SubFilters(
@@ -173,7 +183,7 @@ public static class WizardEndpoints
             Right: rightSide,
             Filters: filters,
             Profile: profile,
-            Front: new FrontBlock(LargestInternalDelayMs(project, roundId, sub, left, right)),
+            Front: new FrontBlock(LargestInternalDelayMs(project, roundId, left, right)),
             JunctionClass: JunctionClass.Bass,
             Tape: request.TapeDistanceCm is { } distance
                 ? new TapePrior(distance, request.TapeSigmaMs is { } sigma && sigma > 0 ? sigma : JunctionConstants.TapeSigmaMs)
@@ -219,8 +229,24 @@ public static class WizardEndpoints
             statusCode: StatusCodes.Status200OK);
     }
 
-    /// <summary>One side of the junction: the sub's and the midbass's plants at each accepted point of the round.</summary>
-    public static JunctionSide BuildSide(
+    /// <summary>One side of the junction, with why the pairs that could not enter it were refused (Req. 13.15).</summary>
+    /// <param name="Side">The points that passed every gate.</param>
+    /// <param name="Refusals">One entry per pair that was refused, with the reason in Portuguese and the capture ids.</param>
+    public sealed record BuiltSide(JunctionSide Side, IReadOnlyList<SideRefusal> Refusals);
+
+    /// <summary>A pair of captures the junction could not use, and why (Req. 13.15).</summary>
+    /// <param name="PointId">The canonical physical point.</param>
+    /// <param name="CaptureIds">The captures involved.</param>
+    /// <param name="Reason">The reason in Portuguese.</param>
+    public sealed record SideRefusal(string PointId, IReadOnlyList<string> CaptureIds, string Reason);
+
+    /// <summary>
+    /// One side of the junction, built from the captures of the round after every admissibility gate: canonical physical
+    /// point, measured phase, loopback, quantity, version, rate, the summability rule and a declared PEQ bank. A pair that
+    /// fails any of them is not silently dropped — it is reported with its reason and the ids of the captures involved
+    /// (Req. 13.15, 11.11).
+    /// </summary>
+    public static BuiltSide BuildSide(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
@@ -233,32 +259,39 @@ public static class WizardEndpoints
         ArgumentNullException.ThrowIfNull(midbass);
 
         JunctionClass junction = JunctionClass.Bass;
-        var subByPoint = CapturesByPoint(documents, roundId, sub.ChannelId);
-        var midByPoint = CapturesByPoint(documents, roundId, midbass.ChannelId);
+        var refusals = new List<SideRefusal>();
+        var subByPoint = CapturesByPoint(documents, roundId, sub.ChannelId, refusals);
+        var midByPoint = CapturesByPoint(documents, roundId, midbass.ChannelId, refusals);
 
         var points = new List<JunctionPoint>(subByPoint.Count);
         foreach ((string pointId, CaptureDocument subCapture) in subByPoint)
         {
             if (!midByPoint.TryGetValue(pointId, out CaptureDocument? midCapture))
             {
+                refusals.Add(new SideRefusal(
+                    pointId,
+                    new[] { subCapture.Id },
+                    $"O midbass '{midbass.ChannelId}' não tem captura no ponto '{pointId}' desta rodada."));
                 continue;
             }
 
-            // Both ways must pass the summability rule: same round, version, rate and phase (Req. 10.10, 13.15).
-            SummabilityResult allowed = SummabilityRule.Check(
-                new CaptureMeta(roundId, project.ConfigVersionOfRound(roundId)?.Id, subCapture.SampleRateHz,
-                    subCapture.HasLoopbackReference, subCapture.IsMinimumPhase),
-                new CaptureMeta(roundId, project.ConfigVersionOfRound(roundId)?.Id, midCapture.SampleRateHz,
-                    midCapture.HasLoopbackReference, midCapture.IsMinimumPhase));
-            if (!allowed.Allowed)
+            string? pairProblem = PairProblem(project, roundId, subCapture, midCapture, profile);
+            if (pairProblem is not null)
             {
+                refusals.Add(new SideRefusal(pointId, new[] { subCapture.Id, midCapture.Id }, pairProblem));
                 continue;
             }
 
-            PointSpectrum? subPlant = PlantOf(project, documents, roundId, subCapture, profile, junction);
-            PointSpectrum? midPlant = PlantOf(project, documents, roundId, midCapture, profile, junction);
+            PointSpectrum? subPlant = PlantOf(
+                project, documents, roundId, subCapture, profile, junction, out string? subReason);
+            PointSpectrum? midPlant = PlantOf(
+                project, documents, roundId, midCapture, profile, junction, out string? midReason);
             if (subPlant is null || midPlant is null)
             {
+                refusals.Add(new SideRefusal(
+                    pointId,
+                    new[] { subCapture.Id, midCapture.Id },
+                    string.Join(" ", new[] { subReason, midReason }.Where(reason => reason is not null))));
                 continue;
             }
 
@@ -268,24 +301,90 @@ public static class WizardEndpoints
                 new WayPlant(pointId, midCapture.PeakIndex * 1000.0 / midCapture.SampleRateHz, midPlant)));
         }
 
-        return new JunctionSide(Array.AsReadOnly(points.ToArray()));
+        return new BuiltSide(
+            new JunctionSide(Array.AsReadOnly(points.ToArray())),
+            Array.AsReadOnly(refusals.ToArray()));
     }
 
-    /// <summary>The arrival triangulation of the subwoofer's own capture (Req. 14.4), information only.</summary>
+    /// <summary>Why two captures cannot form a junction, or null when they can (Req. 10.10, 13.15).</summary>
+    private static string? PairProblem(
+        ProjectSnapshot project,
+        string roundId,
+        CaptureDocument subCapture,
+        CaptureDocument midCapture,
+        DeviceProfile profile)
+    {
+        if (!string.Equals(subCapture.RoundId, roundId, StringComparison.Ordinal) ||
+            !string.Equals(midCapture.RoundId, roundId, StringComparison.Ordinal))
+        {
+            return "As capturas não são da mesma rodada.";
+        }
+
+        if (subCapture.SampleRateHz != midCapture.SampleRateHz)
+        {
+            return $"As capturas foram feitas em taxas diferentes ({subCapture.SampleRateHz} Hz e " +
+                   $"{midCapture.SampleRateHz} Hz).";
+        }
+
+        SummabilityResult allowed = SummabilityRule.Check(
+            new CaptureMeta(roundId, project.ConfigVersionOfRound(roundId)?.Id, subCapture.SampleRateHz,
+                subCapture.HasLoopbackReference, subCapture.IsMinimumPhase),
+            new CaptureMeta(roundId, project.ConfigVersionOfRound(roundId)?.Id, midCapture.SampleRateHz,
+                midCapture.HasLoopbackReference, midCapture.IsMinimumPhase));
+        if (!allowed.Allowed)
+        {
+            return allowed.Message;
+        }
+
+        if (!IsComplexQuantity(subCapture) || !IsComplexQuantity(midCapture))
+        {
+            return "Uma das capturas é de magnitude estatística (MMM), que não serve para somar vias nem decidir fase.";
+        }
+
+        return null;
+    }
+
+    /// <summary>True when the capture carries a complex, phase-bearing response: not a statistical magnitude and not a
+    /// minimum-phase IR (Req. 13.15).</summary>
+    private static bool IsComplexQuantity(CaptureDocument capture)
+    {
+        if (capture.IsMinimumPhase)
+        {
+            return false;
+        }
+
+        // A statistical magnitude (MMM) is stored with a quantity that names it; a complex measurement carries none.
+        return string.IsNullOrWhiteSpace(capture.Quantity) ||
+               !capture.Quantity.Contains("MMM", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The arrival triangulation of the subwoofer's own capture (Req. 14.4), information only. It uses the SAME gate as the
+    /// junction: the same canonical point, the same rejection of a minimum-phase or statistical capture, and the same
+    /// preference for an accepted point — so the arrival never describes a capture the junction refused.
+    /// </summary>
     public static ArrivalReading ReadSubArrival(
         IReadOnlyList<CaptureDocument> documents, string roundId, string subChannelId)
     {
         ArgumentNullException.ThrowIfNull(documents);
 
-        CaptureDocument? capture = documents
-            .Where(candidate => string.Equals(candidate.RoundId, roundId, StringComparison.Ordinal) &&
-                                string.Equals(candidate.ChannelId, subChannelId, StringComparison.Ordinal) &&
-                                candidate.Kind == CaptureKind.Acoustic)
-            .OrderBy(candidate => candidate.CreatedUtc)
-            .LastOrDefault();
+        CaptureDocument? capture = null;
+        var refusals = new List<SideRefusal>();
+        foreach ((_, CaptureDocument candidate) in CapturesByPoint(documents, roundId, subChannelId, refusals))
+        {
+            if (capture is null || candidate.CreatedUtc > capture.CreatedUtc)
+            {
+                capture = candidate;
+            }
+        }
+
         if (capture is null)
         {
-            return ArrivalReading.Unavailable("O sub não tem captura nesta rodada.");
+            string reason = refusals.Count > 0
+                ? "Nenhuma captura do sub pôde ser usada para a chegada: " +
+                  string.Join(" | ", refusals.Select(refusal => refusal.Reason).Distinct(StringComparer.Ordinal))
+                : "O sub não tem captura nesta rodada.";
+            return ArrivalReading.Unavailable(reason);
         }
 
         try
@@ -300,7 +399,10 @@ public static class WizardEndpoints
     }
 
     private static Dictionary<string, CaptureDocument> CapturesByPoint(
-        IReadOnlyList<CaptureDocument> documents, string roundId, string channelId)
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        string channelId,
+        List<SideRefusal> refusals)
     {
         var byPoint = new Dictionary<string, CaptureDocument>(StringComparer.Ordinal);
         foreach (CaptureDocument capture in documents)
@@ -313,29 +415,135 @@ public static class WizardEndpoints
             }
 
             // A rejected capture carries no decision (Req. 10.1); a warning one does.
-            if (capture.Quality?.Overall == Tuning.Quality.CheckStatus.Failed)
+            if (capture.Quality?.Overall == CheckStatus.Failed)
             {
+                refusals.Add(new SideRefusal(
+                    capture.PointId, new[] { capture.Id }, "a captura foi reprovada pelos portões de qualidade."));
                 continue;
             }
 
-            string[] parts = capture.PointId.Split('-');
-            string pointId = parts[^1];
+            if (capture.IsMinimumPhase)
+            {
+                refusals.Add(new SideRefusal(
+                    capture.PointId, new[] { capture.Id },
+                    "a captura é de fase mínima e não tem fase medida para somar (Req. 13.15)."));
+                continue;
+            }
+
+            if (!IsComplexQuantity(capture))
+            {
+                refusals.Add(new SideRefusal(
+                    capture.PointId, new[] { capture.Id },
+                    "a captura é de magnitude estatística (MMM), que não serve para somar vias (Req. 13.15)."));
+                continue;
+            }
+
+            if (!TryCanonicalPoint(capture.PointId, out string pointId))
+            {
+                refusals.Add(new SideRefusal(
+                    capture.PointId, new[] { capture.Id },
+                    $"'{capture.PointId}' não é um ponto físico do protocolo (p1–p9 ou pa1–pa3)."));
+                continue;
+            }
+
+            if (byPoint.TryGetValue(pointId, out CaptureDocument? existing) &&
+                !string.Equals(existing.Id, capture.Id, StringComparison.Ordinal))
+            {
+                refusals.Add(new SideRefusal(
+                    pointId, new[] { existing.Id, capture.Id },
+                    $"duas capturas caem no mesmo ponto físico '{pointId}': o ponto não é ambíguo."));
+                continue;
+            }
+
             byPoint[pointId] = capture;
         }
 
         return byPoint;
     }
 
-    // The plant: the capture read on the decision grid, with its declared chain divided out — the residual chain only, so
-    // a stage already compensated is not divided a second time (Req. 11.6, 11.12).
+    /// <summary>
+    /// The canonical physical point of a capture's point id: the whole id when it is already a protocol point, otherwise its
+    /// last dash-separated segment when that segment is one. A suffixed id that is not a protocol point is not canonical.
+    /// </summary>
+    /// <exception cref="ArgumentException">The point id is null or empty.</exception>
+    public static bool TryCanonicalPoint(string? pointId, out string canonical)
+    {
+        canonical = string.Empty;
+        if (string.IsNullOrWhiteSpace(pointId))
+        {
+            return false;
+        }
+
+        if (IsProtocolPoint(pointId))
+        {
+            canonical = pointId;
+            return true;
+        }
+
+        int dash = pointId.LastIndexOf('-');
+        if (dash >= 0 && dash + 1 < pointId.Length)
+        {
+            string suffix = pointId[(dash + 1)..];
+            if (IsProtocolPoint(suffix))
+            {
+                canonical = suffix;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsProtocolPoint(string value)
+    {
+        // p1…p9, or pa1…pa3: the protocol's own points, and nothing else.
+        if (value.Length == 2 && value[0] == 'p' && value[1] is >= '1' and <= '9')
+        {
+            return true;
+        }
+
+        return value.Length == 3 && value[0] == 'p' && value[1] == 'a' && value[2] is >= '1' and <= '3';
+    }
+
+    /// <summary>
+    /// Why the residual chain of <paramref name="capture"/> cannot be divided out, or null when it can: a bank whose state
+    /// is unknown is not a declared bank, and an active rotation needs a verified law; either makes the prediction
+    /// indeterminate (Req. 11.11, 12.7). The reason is in Portuguese.
+    /// </summary>
+    private static string? UnavailableReason(
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        CaptureDocument capture,
+        DeviceProfile profile)
+    {
+        DeclaredChain residual = project.ResidualChainFor(roundId, capture.ChannelId, capture.Id, documents);
+
+        if (residual.ResolvedPeqBank.State == PeqDeclarationState.Unknown)
+        {
+            return $"O banco PEQ do canal '{capture.ChannelId}' não foi declarado: declare vazio ou os slots ativos " +
+                   "antes de prever a junção.";
+        }
+
+        if (residual.RotationDegrees is { } degrees && degrees > 0.0 && !profile.CanProposeRotation)
+        {
+            return $"O canal '{capture.ChannelId}' toca uma rotação de fase sem lei verificada: meça a impressão " +
+                   "elétrica antes de prever a junção.";
+        }
+
+        return null;
+    }
+
     private static PointSpectrum? PlantOf(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
         CaptureDocument capture,
         DeviceProfile profile,
-        JunctionClass junction)
+        JunctionClass junction,
+        out string? reason)
     {
+        reason = null;
         try
         {
             double[] impulse = Float32Base64.DecodeToDoubles(capture.ImpulseFloat32Base64);
@@ -345,22 +553,35 @@ public static class WizardEndpoints
                 complex[i] = new Complex(impulse[i], 0.0);
             }
 
-            DeclaredChain chain = project.ResidualChainFor(roundId, capture.ChannelId, capture.Id, documents);
-            // The plant is the windowed impulse divided by the chain's response; the reader takes the impulse, so the
-            // division happens inside the read by way of the simulated chain. For the solving path the capture is read as
-            // the plant and the chain is applied by the simulator, so both come out right when the chain is transparent.
-            _ = chain;
-            _ = profile;
-            return JunctionReader.Read(complex, capture.SampleRateHz, junction);
+            if (UnavailableReason(project, documents, roundId, capture, profile) is { } unavailable)
+            {
+                reason = unavailable;
+                return null;
+            }
+
+            DeclaredChain residual = project.ResidualChainFor(roundId, capture.ChannelId, capture.Id, documents);
+
+            // The divisor is the residual chain's own response on the SAME grid the reader uses, realized with the
+            // profile's verified law and its verified Bessel corner scale, so a stage is neither kept nor removed twice.
+            double[] grid = JunctionReader.GridOf(junction);
+            IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
+            double besselScale = ChainSimulator.BesselCornerScaleOf(profile);
+            Complex[] divisor = residual.IsTransparent
+                ? []
+                : Resonalyze.Tuning.Quality.ChainDeembedder.ChainResponse(
+                    grid, residual, profile.Grid.ProcessorSampleRateHz, besselScale);
+
+            return JunctionReader.ReadDivided(complex, capture.SampleRateHz, junction, divisor);
         }
         catch (FormatException)
         {
+            reason = $"A captura '{capture.Id}' não pôde ser lida.";
             return null;
         }
     }
 
     private static double LargestInternalDelayMs(
-        ProjectSnapshot project, string roundId, ChannelSetup sub, params ChannelSetup[] others)
+        ProjectSnapshot project, string roundId, params ChannelSetup[] others)
     {
         double largest = 0.0;
         string? versionId = project.ConfigVersionOfRound(roundId)?.Id;
@@ -373,7 +594,6 @@ public static class WizardEndpoints
             }
         }
 
-        _ = sub;
         return largest;
     }
 
