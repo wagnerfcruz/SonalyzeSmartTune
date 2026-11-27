@@ -304,9 +304,16 @@ public static class SubIntegrationSolver
                 "A junção do sub precisa de ao menos um ponto em um dos lados.", nameof(request));
         }
 
+        if (request.Front.LargestInternalDelayMs > grid.MaxDelayMs)
+        {
+            string reason = $"Bloco frontal inviável: o atraso interno de {PtBr.Number(request.Front.LargestInternalDelayMs, 2)} ms excede o teto de {PtBr.Number(grid.MaxDelayMs, 2)} ms.";
+            return new SubSolveResult(Array.Empty<SubCandidate>(), new[] { reason },
+                request.SubArrival ?? ArrivalReading.Unavailable(reason), reason);
+        }
+
         int maxTicks = grid.MaxDelayTicks;
         int largestInternalTicks = Math.Max(0, grid.ToDelayTicks(request.Front.LargestInternalDelayMs));
-        int maxShiftTicks = Math.Max(0, maxTicks - largestInternalTicks);
+        int maxShiftTicks = maxTicks - largestInternalTicks;
         int coarseTicks = Math.Max(1, grid.ToDelayTicks(CoarseStepMs));
         int fineTicks = Math.Max(1, grid.ToDelayTicks(FineStepMs));
         int reachTicks = Math.Max(1, grid.ToDelayTicks(junction.ReachMs));
@@ -426,9 +433,58 @@ public static class SubIntegrationSolver
             log = "A lei de rotação não está verificada: nenhum candidato com rotação foi proposto (Req. 12.7).";
         }
 
-        // The Margin of each candidate: the smallest worst width among the candidates of its own frontier (level,
-        // polarity, rotation, all-pass) within the reach. Applied per frontier, as the design has it.
-        ApplyMargins(evaluations, reachTicks);
+        // Widths at missing neighbour ticks need only the extra delay: the crossing and magnitudes
+        // of a fixed level, polarity and filter configuration are independent of that delay.
+        var marginByFrontier = new Dictionary<string, Func<int, double>>(StringComparer.Ordinal);
+        foreach (var frontier in evaluations.GroupBy(candidate => candidate.Frontier))
+        {
+            Evaluation seed = frontier.First();
+            var widths = frontier.ToDictionary(candidate => candidate.ShiftTicks, candidate => candidate.WorstWidthOct);
+            SimulatedSide[] sides = SimulateSides(request, junction, 0, seed.SubGainDb, seed.FrontGainDb,
+                seed.Invert, seed.Rotation, seed.AllPass);
+            int crossing = CommonCrossingColumn(sides, junction);
+            var points = sides.SelectMany(side => side.Points)
+                .Select(point => (Sub: ToArray(point.Sub), Mid: ToArray(point.Mid), Frequencies: point.Sub.FrequenciesHz))
+                .ToArray();
+
+            double WidthAt(int tick)
+            {
+                if (crossing < 0) return 0.0;
+                if (widths.TryGetValue(tick, out double width)) return width;
+
+                width = double.PositiveInfinity;
+                double radiansPerHz = -Math.Tau * grid.DelayMs(tick) / 1000.0;
+                foreach (var point in points)
+                {
+                    var shifted = new Complex[point.Mid.Length];
+                    for (int bin = 0; bin < shifted.Length; bin++)
+                    {
+                        shifted[bin] = point.Mid[bin] * Complex.FromPolarCoordinates(1.0, radiansPerHz * point.Frequencies[bin]);
+                    }
+                    width = Math.Min(width, JunctionMetrics.Width30Oct(point.Sub, shifted, crossing));
+                    if (width == 0.0) break;
+                }
+                widths[tick] = width;
+                return width;
+            }
+
+            double MarginAt(int tick)
+            {
+                double margin = WidthAt(tick);
+                int end = Math.Min(maxShiftTicks, tick + reachTicks);
+                for (int other = Math.Max(0, tick - reachTicks); other <= end && margin > 0.0; other++)
+                {
+                    margin = Math.Min(margin, WidthAt(other));
+                }
+                return margin;
+            }
+            marginByFrontier.Add(frontier.Key, MarginAt);
+        }
+        for (int i = 0; i < evaluations.Count; i++)
+        {
+            Evaluation candidate = evaluations[i];
+            evaluations[i] = candidate with { MarginOct = marginByFrontier[candidate.Frontier](candidate.ShiftTicks) };
+        }
 
         // Rank by the junction's own rules.
         var ranked = new List<RankedCandidate>(evaluations.Count);
@@ -465,57 +521,39 @@ public static class SubIntegrationSolver
             }
         }
 
+        // Centre the contiguous plateau of the winning margin. Keep the Vale and power-sum
+        // priorities if the centre would cross a higher-priority decision boundary.
+        Evaluation leader = ordered[0];
+        if (leader.MarginOct > 0.0)
+        {
+            Func<int, double> marginAt = marginByFrontier[leader.Frontier];
+            int first = leader.ShiftTicks;
+            int last = first;
+            while (first > 0 && marginAt(first - 1) == leader.MarginOct) first--;
+            while (last < maxShiftTicks && marginAt(last + 1) == leader.MarginOct) last++;
+
+            int centre = first + (last - first) / 2;
+            if (centre != leader.ShiftTicks)
+            {
+                Evaluation middle = EvaluateCore(request, junction, centre, leader.Level, leader.Invert, leader.Rotation, leader.AllPass)
+                    with { MarginOct = marginAt(centre) };
+                if (middle.MeetsDipLimit == leader.MeetsDipLimit &&
+                    (leader.MeetsDipLimit || middle.MedianDipDb >= leader.MedianDipDb) &&
+                    (!double.IsFinite(leader.PowerSumDb) || middle.PowerSumDb >= leader.PowerSumDb))
+                {
+                    ordered.RemoveAll(candidate => candidate.Key == middle.Key);
+                    ordered.Insert(0, middle);
+                }
+            }
+        }
+
         int wanted = Math.Max(1, request.TopN);
         var chosen = new List<Evaluation>(wanted);
         foreach (Evaluation evaluation in ordered)
         {
-            if (chosen.Count >= wanted)
-            {
-                break;
-            }
-
-            if (IsDistinct(evaluation, chosen, reachTicks))
-            {
-                chosen.Add(evaluation);
-            }
+            if (IsDistinct(evaluation, chosen, reachTicks)) chosen.Add(evaluation);
+            if (chosen.Count == wanted) break;
         }
-
-        // The finalists get their Margin re-read over the FULL neighbourhood the reach demands — every tick within ±reach,
-        // evaluated — so a coarse candidate is never credited with a Margin from a sparse set that missed a strong
-        // neighbour (Req. 13.3). The evaluations are memoized by key, so a neighbour the coarse pass already produced is
-        // never recomputed, and the plateau walk below reuses the same results.
-        var neighbourhood = new Dictionary<string, Evaluation>(StringComparer.Ordinal);
-        foreach (Evaluation evaluation in evaluations)
-        {
-            neighbourhood[evaluation.Key] = evaluation;
-        }
-
-        Evaluation EvaluateNeighbour(SubSolveRequest request, JunctionClass junction, int shift, Evaluation seed)
-        {
-            string key = CandidateKey(
-                shift, seed.Level, seed.Invert, seed.Rotation?.Degrees ?? 0.0, seed.AllPass?.Setting.FrequencyHz ?? 0.0);
-            if (neighbourhood.TryGetValue(key, out Evaluation? cached))
-            {
-                return cached;
-            }
-
-            Evaluation fresh = EvaluateCore(request, junction, shift, seed.Level, seed.Invert, seed.Rotation, seed.AllPass);
-            neighbourhood[key] = fresh;
-            return fresh;
-        }
-
-        for (int i = 0; i < chosen.Count; i++)
-        {
-            chosen[i] = WithFullNeighbourhoodMargin(
-                chosen[i], EvaluateNeighbour, request, junction, reachTicks);
-        }
-
-        chosen = RankCentreOfPlateauFirst(chosen, EvaluateNeighbour, request, junction, reachTicks);
-
-        // The recentred leader is a different tick of the same frontier, so it may now sit within the reach of another
-        // finalist that was distinct from the old leader. The delivered set must stay distinct (Req. 14.11): drop a
-        // finalist that collides with an earlier one and refill from the ranking, which keeps the top cut honest.
-        chosen = DistinctFirst(chosen, ordered, wanted, reachTicks);
 
         var top = new List<SubCandidate>(chosen.Count);
         for (int i = 0; i < chosen.Count; i++)
@@ -669,7 +707,11 @@ public static class SubIntegrationSolver
         // candidate with no neighbour evaluated would keep its own width as its Margin.
         var neighbourhood = new List<Evaluation>();
         int largestInternalTicks = Math.Max(0, grid.ToDelayTicks(request.Front.LargestInternalDelayMs));
-        int maxShiftTicks = Math.Max(0, grid.MaxDelayTicks - largestInternalTicks);
+        int maxShiftTicks = grid.MaxDelayTicks - largestInternalTicks;
+        if (request.Front.LargestInternalDelayMs > grid.MaxDelayMs || frontShiftTicks < 0 || frontShiftTicks > maxShiftTicks)
+        {
+            throw new ArgumentOutOfRangeException(nameof(frontShiftTicks), "O deslocamento do bloco frontal excede a grade de delay do perfil.");
+        }
         int low = Math.Max(0, frontShiftTicks - reachTicks);
         int high = Math.Min(maxShiftTicks, frontShiftTicks + reachTicks);
         for (int shift = low; shift <= high; shift++)
@@ -702,25 +744,13 @@ public static class SubIntegrationSolver
             centre.PredictedSumDb);
     }
 
-    private static Evaluation EvaluateCore(
-        SubSolveRequest request,
-        JunctionClass junction,
-        int shiftTicks,
-        double level,
-        bool invert,
-        RotationChoice? rotation,
-        AllPassChoice? allPass)
+    private static SimulatedSide[] SimulateSides(
+        SubSolveRequest request, JunctionClass junction, double shiftMs, double subGainDb, double frontGainDb,
+        bool invert, RotationChoice? rotation, AllPassChoice? allPass)
     {
-        DeviceGrid grid = request.Profile.Grid;
-        int processorRate = grid.ProcessorSampleRateHz;
-        double shiftMs = grid.DelayMs(shiftTicks);
+        int processorRate = request.Profile.Grid.ProcessorSampleRateHz;
         IPhaseRotationLaw law = ChainSimulator.LawFor(request.Profile);
         double besselScale = ChainSimulator.BesselCornerScaleOf(request.Profile);
-
-        // The relative level is the search's variable; the physical gains are what the device dials. On a cut-only front a
-        // positive relative level is realized by cutting the front, not by boosting the sub (Req. 14.1).
-        (double subGainDb, double frontGainDb) = RealizableGains(level, request.Filters.SubLevelHighDb, grid);
-
         var subChain = new ChannelChain(
             HighPass: request.Filters.SubHighPass,
             LowPass: request.Filters.SubLowPass,
@@ -730,14 +760,6 @@ public static class SubIntegrationSolver
             RotationDegrees: rotation?.Degrees,
             RotationReferenceHz: RotationReferenceOf(request, junction),
             AllPass: allPass?.Setting);
-
-        var widths = new List<double>(request.Left.Points.Count + request.Right.Points.Count);
-        var losses = new List<double>(widths.Capacity);
-        var dips = new List<double>(widths.Capacity);
-        var nulls = new List<double>(widths.Capacity);
-        var crossingHzValues = new List<double>(widths.Capacity);
-        IReadOnlyList<CurveValue> predicted = Array.Empty<CurveValue>();
-        double predictedWorst = double.PositiveInfinity;
 
         // Each side keeps its simulated spectra by canonical point id: the residual group delay, the power sum and the leak
         // all read them, and none re-simulates a chain that was already built.
@@ -766,6 +788,31 @@ public static class SubIntegrationSolver
 
             sides[s] = new SimulatedSide(side, simulated);
         }
+
+        return sides;
+    }
+
+    private static Evaluation EvaluateCore(
+        SubSolveRequest request,
+        JunctionClass junction,
+        int shiftTicks,
+        double level,
+        bool invert,
+        RotationChoice? rotation,
+        AllPassChoice? allPass)
+    {
+        DeviceGrid grid = request.Profile.Grid;
+        double shiftMs = grid.DelayMs(shiftTicks);
+        (double subGainDb, double frontGainDb) = RealizableGains(level, request.Filters.SubLevelHighDb, grid);
+        SimulatedSide[] sides = SimulateSides(request, junction, shiftMs, subGainDb, frontGainDb, invert, rotation, allPass);
+
+        var widths = new List<double>(request.Left.Points.Count + request.Right.Points.Count);
+        var losses = new List<double>(widths.Capacity);
+        var dips = new List<double>(widths.Capacity);
+        var nulls = new List<double>(widths.Capacity);
+        var crossingHzValues = new List<double>(widths.Capacity);
+        IReadOnlyList<CurveValue> predicted = Array.Empty<CurveValue>();
+        double predictedWorst = double.PositiveInfinity;
 
         // ONE crossing column for every point and both sides: the design reads the crossing on the RMS magnitude across
         // the points, so a pair that crosses at slightly different frequencies at each microphone still has a single fx
@@ -914,8 +961,7 @@ public static class SubIntegrationSolver
         int count = template.Count;
         var lower = new double[count];
         var upper = new double[count];
-        var lowerMask = new bool[count];
-        var upperMask = new bool[count];
+        var pairCounts = new int[count];
         var lowerPower = new double[count];
         var upperPower = new double[count];
         for (int s = 0; s < sides.Length; s++)
@@ -924,16 +970,18 @@ public static class SubIntegrationSolver
             {
                 for (int i = 0; i < count && i < point.Sub.Count && i < point.Mid.Count; i++)
                 {
-                    if (point.Sub.Values[i] is { } sub)
+                    if (point.Sub.Values[i] is not { } sub || point.Mid.Values[i] is not { } mid)
                     {
-                        lowerPower[i] += sub.Magnitude * sub.Magnitude;
-                        lowerMask[i] = true;
+                        continue;
                     }
 
-                    if (point.Mid.Values[i] is { } mid)
+                    double subPower = sub.Magnitude * sub.Magnitude;
+                    double midPower = mid.Magnitude * mid.Magnitude;
+                    if (double.IsFinite(subPower) && double.IsFinite(midPower))
                     {
-                        upperPower[i] += mid.Magnitude * mid.Magnitude;
-                        upperMask[i] = true;
+                        lowerPower[i] += subPower;
+                        upperPower[i] += midPower;
+                        pairCounts[i]++;
                     }
                 }
             }
@@ -941,8 +989,8 @@ public static class SubIntegrationSolver
 
         for (int i = 0; i < count; i++)
         {
-            lower[i] = lowerMask[i] && lowerPower[i] > 0.0 ? 10.0 * Math.Log10(lowerPower[i]) : double.NaN;
-            upper[i] = upperMask[i] && upperPower[i] > 0.0 ? 10.0 * Math.Log10(upperPower[i]) : double.NaN;
+            lower[i] = pairCounts[i] > 0 && lowerPower[i] > 0.0 ? 10.0 * Math.Log10(lowerPower[i] / pairCounts[i]) : double.NaN;
+            upper[i] = pairCounts[i] > 0 && upperPower[i] > 0.0 ? 10.0 * Math.Log10(upperPower[i] / pairCounts[i]) : double.NaN;
         }
 
         // The band of the crossing window, on the same spectrum the magnitudes were read from.
@@ -1181,194 +1229,11 @@ public static class SubIntegrationSolver
         return lowDb + fraction * (highDb - lowDb);
     }
 
-    // The delivered set kept distinct after a finalist was recentred: every candidate is compared with the ones already
-    // kept, and the ranking refills any place a collision opened (Req. 14.11). A candidate is never delivered twice in the
-    // same family within the reach, whatever tick the plateau moved it to.
-    private static List<Evaluation> DistinctFirst(
-        List<Evaluation> preferred, List<Evaluation> ordered, int wanted, int reachTicks)
-    {
-        var kept = new List<Evaluation>(wanted);
-        foreach (Evaluation candidate in preferred)
-        {
-            if (kept.Count >= wanted)
-            {
-                break;
-            }
-
-            if (IsDistinct(candidate, kept, reachTicks))
-            {
-                kept.Add(candidate);
-            }
-        }
-
-        foreach (Evaluation candidate in ordered)
-        {
-            if (kept.Count >= wanted)
-            {
-                break;
-            }
-
-            if (IsDistinct(candidate, kept, reachTicks))
-            {
-                kept.Add(candidate);
-            }
-        }
-
-        return kept;
-    }
-
-    // The Margin of one candidate re-read over the FULL neighbourhood the reach demands: every tick within ±reach, of the
-    // same frontier, is evaluated, and the smallest worst width among them is the Margin — so a candidate the coarse pass
-    // left without neighbours cannot keep its own width as its Margin (Req. 13.3).
-    private static Evaluation WithFullNeighbourhoodMargin(
-        Evaluation candidate,
-        Func<SubSolveRequest, JunctionClass, int, Evaluation, Evaluation> evaluateAt,
-        SubSolveRequest request,
-        JunctionClass junction,
-        int reachTicks)
-    {
-        DeviceGrid grid = request.Profile.Grid;
-        int largestInternalTicks = Math.Max(0, grid.ToDelayTicks(request.Front.LargestInternalDelayMs));
-        int maxShiftTicks = Math.Max(0, grid.MaxDelayTicks - largestInternalTicks);
-
-        int low = Math.Max(0, candidate.ShiftTicks - reachTicks);
-        int high = Math.Min(maxShiftTicks, candidate.ShiftTicks + reachTicks);
-        double margin = candidate.WorstWidthOct;
-        for (int shift = low; shift <= high; shift++)
-        {
-            if (shift == candidate.ShiftTicks)
-            {
-                continue;
-            }
-
-            Evaluation neighbour = evaluateAt(request, junction, shift, candidate);
-            if (neighbour.WorstWidthOct < margin)
-            {
-                margin = neighbour.WorstWidthOct;
-            }
-        }
-
-        return candidate with { MarginOct = margin };
-    }
-
-    // The production flow's recommendation: the leader of the winning PLATEAU's centre. The leader's own tick is the best
-    // ranked candidate; the ticks around it (within the reach, same frontier) that share its worst width form the plateau
-    // the recommendation must sit at the centre of, because an edge of it moves with one tick of microphone jitter while
-    // the centre does not (Req. 13.3). The centre replaces the leader's evaluation — it is the same candidate family within
-    // one reach, so the delivered set stays distinct.
-    private static List<Evaluation> RankCentreOfPlateauFirst(
-        List<Evaluation> chosen,
-        Func<SubSolveRequest, JunctionClass, int, Evaluation, Evaluation> evaluateAt,
-        SubSolveRequest request,
-        JunctionClass junction,
-        int reachTicks)
-    {
-        if (chosen.Count == 0)
-        {
-            return chosen;
-        }
-
-        Evaluation leader = chosen[0];
-        if (!double.IsFinite(leader.WorstWidthOct))
-        {
-            return chosen;
-        }
-
-        DeviceGrid grid = request.Profile.Grid;
-        int largestInternalTicks = Math.Max(0, grid.ToDelayTicks(request.Front.LargestInternalDelayMs));
-        int maxShiftTicks = Math.Max(0, grid.MaxDelayTicks - largestInternalTicks);
-        int low = Math.Max(0, leader.ShiftTicks - reachTicks);
-        int high = Math.Min(maxShiftTicks, leader.ShiftTicks + reachTicks);
-
-        // The plateau: the contiguous run of ticks around the leader whose worst width equals the leader's, walked out to
-        // both sides and stopping at the first tick that differs.
-        var ticks = new List<int>(high - low + 1) { leader.ShiftTicks };
-        var widths = new List<double>(high - low + 1) { leader.WorstWidthOct };
-        for (int shift = leader.ShiftTicks - 1; shift >= low; shift--)
-        {
-            Evaluation neighbour = evaluateAt(request, junction, shift, leader);
-            if (!double.IsFinite(neighbour.WorstWidthOct) ||
-                Math.Abs(neighbour.WorstWidthOct - leader.WorstWidthOct) > 1e-12)
-            {
-                break;
-            }
-
-            ticks.Insert(0, shift);
-            widths.Insert(0, neighbour.WorstWidthOct);
-        }
-
-        for (int shift = leader.ShiftTicks + 1; shift <= high; shift++)
-        {
-            Evaluation neighbour = evaluateAt(request, junction, shift, leader);
-            if (!double.IsFinite(neighbour.WorstWidthOct) ||
-                Math.Abs(neighbour.WorstWidthOct - leader.WorstWidthOct) > 1e-12)
-            {
-                break;
-            }
-
-            ticks.Add(shift);
-            widths.Add(neighbour.WorstWidthOct);
-        }
-
-        int? centre = JunctionMetrics.PlateauCentreTicks(ticks, widths);
-        if (centre is not { } centreTicks || centreTicks == leader.ShiftTicks)
-        {
-            return chosen;
-        }
-
-        chosen[0] = evaluateAt(request, junction, centreTicks, leader);
-        return chosen;
-    }
-
     // One simulated point: its canonical id and the two ways' responses after the candidate's chain.
     private sealed record SimulatedPoint(string PointId, PointSpectrum Sub, PointSpectrum Mid);
 
     // One side's simulated points, with the side itself (its own front delay).
     private sealed record SimulatedSide(JunctionSide Side, IReadOnlyList<SimulatedPoint> Points);
-
-    // The Margin per frontier: the smallest worst width among the candidates of the same (level, polarity, rotation,
-    // all-pass) within the reach, so a candidate that has a strong neighbour inherits its weakness (Req. 13.3).
-    private static void ApplyMargins(List<Evaluation> evaluations, int reachTicks)
-    {
-        var frontiers = new Dictionary<string, List<int>>(evaluations.Count, StringComparer.Ordinal);
-        for (int i = 0; i < evaluations.Count; i++)
-        {
-            string key = FrontierKey(
-                evaluations[i].Level, evaluations[i].Invert,
-                evaluations[i].Rotation?.Degrees, evaluations[i].AllPass?.Setting.FrequencyHz);
-            if (!frontiers.TryGetValue(key, out List<int>? indices))
-            {
-                indices = [];
-                frontiers[key] = indices;
-            }
-
-            indices.Add(i);
-        }
-
-        foreach (List<int> indices in frontiers.Values)
-        {
-            indices.Sort((left, right) => evaluations[left].ShiftTicks.CompareTo(evaluations[right].ShiftTicks));
-
-            // The reach is in ticks; the candidates may be spaced at the coarse or the fine step, so the window is walked
-            // by the shift difference rather than by an index offset.
-            for (int k = 0; k < indices.Count; k++)
-            {
-                int index = indices[k];
-                double minimum = evaluations[index].WorstWidthOct;
-                for (int m = 0; m < indices.Count; m++)
-                {
-                    int other = indices[m];
-                    if (Math.Abs(evaluations[other].ShiftTicks - evaluations[index].ShiftTicks) <= reachTicks &&
-                        evaluations[other].WorstWidthOct < minimum)
-                    {
-                        minimum = evaluations[other].WorstWidthOct;
-                    }
-                }
-
-                evaluations[index] = evaluations[index] with { MarginOct = minimum };
-            }
-        }
-    }
 
     // The relative level the search dials and the gains the device physically takes. A positive relative level (the sub
     // louder than the front) is realized by cutting the front when the sub cannot be boosted past its own ceiling: the

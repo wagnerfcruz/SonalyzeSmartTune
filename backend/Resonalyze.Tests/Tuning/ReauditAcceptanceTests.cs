@@ -42,8 +42,9 @@ public sealed class ReauditAcceptanceTests
         // separation a real phase difference (Req. 13.1, 13.15).
         double[] earlyIr = new double[length];
         double[] lateIr = new double[length];
-        earlyIr[peak] = 0.5;
-        lateIr[peak + delaySamples] = 0.5;
+        const double amplitude = 0.5;
+        earlyIr[peak] = amplitude;
+        lateIr[peak + delaySamples] = amplitude;
 
         // The two IRs are the SUB and the MIDBASS of one point, five milliseconds apart, both on the loopback's common
         // reference. They are built into a side by the production gate — BuildSide → PlantOf → ReadDivided — so what is
@@ -75,9 +76,7 @@ public sealed class ReauditAcceptanceTests
 
         // The reference is computed independently, on the SAME grid and with the SAME 1/6-octave vector average, from
         // the ANALYTIC phasors of the two impulses — e^(−j2πf·t) for a unit impulse at t — instead of from the reader's
-        // own windowed transform. The windowed delta's transform is exactly 0.5·e^(−j2πf·t), so the two ways differ only
-        // by the 5 ms factor, and the ratio avg(early+late)/avg(early) must match the reference in REAL and IMAGINARY
-        // parts: an absolute check of phase and of the relative weight, not only of magnitude.
+        // own windowed transform. Use the injected amplitude to check both absolute components of the sum.
         double[] grid = JunctionReader.GridOf(junction);
         double tauEarly = peak / (double)Rate;
         double tauLate = (peak + delaySamples) / (double)Rate;
@@ -103,11 +102,6 @@ public sealed class ReauditAcceptanceTests
             }
 
             Complex sum = first + second;
-            if (!(sum.Magnitude > 0.0) || !(first.Magnitude > 0.0))
-            {
-                continue;
-            }
-
             Complex avgEarly = Complex.Zero;
             Complex avgLate = Complex.Zero;
             for (int j = i - halfWindowPoints; j <= i + halfWindowPoints; j++)
@@ -120,8 +114,8 @@ public sealed class ReauditAcceptanceTests
             avgEarly /= windowLength;
             avgLate /= windowLength;
 
-            Complex actual = sum / first;
-            Complex expected = (avgEarly + avgLate) / avgEarly;
+            Complex actual = sum;
+            Complex expected = amplitude * (avgEarly + avgLate);
             double error = Math.Max(
                 Math.Abs(actual.Real - expected.Real), Math.Abs(actual.Imaginary - expected.Imaginary));
             if (error > worstError)
@@ -130,13 +124,13 @@ public sealed class ReauditAcceptanceTests
                 worstAt = grid[i];
             }
 
-            Assert.True(error < 0.02,
-                $"at {grid[i]:F1} Hz the sum/first is ({actual.Real:F4}, {actual.Imaginary:F4}) against the " +
+            Assert.True(error < 1e-8,
+                $"at {grid[i]:F1} Hz the sum is ({actual.Real:F4}, {actual.Imaginary:F4}) against the " +
                 $"reference's ({expected.Real:F4}, {expected.Imaginary:F4})");
             compared++;
         }
 
-        Assert.True(worstError < 0.02, $"the worst real/imaginary error was {worstError:F4} at {worstAt:F1} Hz");
+        Assert.True(worstError < 1e-8, $"the worst real/imaginary error was {worstError:F4} at {worstAt:F1} Hz");
         Assert.True(compared > 50, $"only {compared} bins carried both readings");
     }
 
@@ -268,7 +262,8 @@ public sealed class ReauditAcceptanceTests
 
         // The project: the car, one round under one configuration version whose channels declare the chains, and the two
         // captures with the protective high-pass already compensated.
-        var processing = new CaptureProcessing(new[] { StageIds.ProtectiveHighPass }, processorRate, "preset:steg-ss-dsp12");
+        var processing = new CaptureProcessing(new[] { StageIds.ProtectiveHighPass }, processorRate, "preset:steg-ss-dsp12",
+            PhaseRotationLaws.RevisionOf(profile));
         var subwoofer = new ChannelSetup("sub", "Sub", 4, ChannelRole.Subwoofer, ChannelSide.Mono, 250.0);
         var midbass = new ChannelSetup("mb-l", "Midbass L", 2, ChannelRole.Midbass, ChannelSide.Left, 95.0);
         var car = new CarSetup(
@@ -330,40 +325,24 @@ public sealed class ReauditAcceptanceTests
         Assert.NotNull(subRead);
         Assert.NotNull(midRead);
 
-        // The reference: the two BARE plants, read through the SAME PlantOf path over a project whose channels declare no
-        // chain at all (a confirmed-empty PEQ and no filter). The reader's window and 1/6-octave average are identical, so
-        // only the chain can make the two sums differ.
-        var referenceCar = reopened.Car;
-        var referenceVersion = new ConfigVersion(
-            "v-ref", 0, ConfigKind.Raw, DateTimeOffset.UtcNow, "referência",
-            null,
-            Array.AsReadOnly(new[]
-            {
-                new ChannelConfig("sub", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
-                new ChannelConfig("mb-l", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
-            }));
-        var referenceRound = new RoundDocument("r-ref", "v-ref", processorRate, CaptureSource.Native, DateTimeOffset.UtcNow);
-        var referenceSnapshot = new ProjectSnapshot(
-            referenceCar,
-            Array.AsReadOnly(new[] { referenceRound }),
-            Array.AsReadOnly(new[] { referenceVersion }),
-            Array.Empty<ProtocolCapture>());
-
-        // The reference capture is the midbass's own bare impulse, i.e. what the plant should be once the chain is
-        // divided out; it is stored with no compensation (the file already holds the bare plant) so PlantOf reads it
-        // without dividing anything again.
-        var referenceDocuments = new[]
+        // Reapply the saved settings, then compare with the two captured IRs as the preset played them.
+        PointSpectrum WithPreset(PointSpectrum plant, CaptureDocument capture)
         {
-            Capture("ref-sub", "sub", "p1", subReferenceIr),
-            Capture("ref-mid", "mb-l", "p1", midReferenceIr)
-        };
+            DeclaredChain saved = snapshot.DeclaredChainFor(RoundId, capture.ChannelId);
+            var chain = new ChannelChain(saved.HighPass, saved.LowPass, saved.PeqBank, saved.Invert, saved.GainDb,
+                saved.DelayMs, saved.RotationDegrees, saved.RotationReferenceHz, saved.AllPass);
+            return ChainSimulator.Simulate(plant, chain, reopenedProfile.Grid.ProcessorSampleRateHz,
+                ChainSimulator.LawFor(reopenedProfile), ChainSimulator.BesselCornerScaleOf(reopenedProfile));
+        }
 
-        PointSpectrum? referenceSub = WizardEndpoints.PlantOf(
-            referenceSnapshot, referenceDocuments, "r-ref", referenceDocuments[0], reopenedProfile, junction, out _);
-        PointSpectrum? referenceMid = WizardEndpoints.PlantOf(
-            referenceSnapshot, referenceDocuments, "r-ref", referenceDocuments[1], reopenedProfile, junction, out _);
-        Assert.NotNull(referenceSub);
-        Assert.NotNull(referenceMid);
+        PointSpectrum subPrediction = WithPreset(subRead, reopenedSub);
+        PointSpectrum midPrediction = WithPreset(midRead, reopenedMid);
+        PointSpectrum referenceSub = JunctionReader.Read(subIr.Select(x => new Complex(x, 0)).ToArray(), processorRate, junction);
+        PointSpectrum referenceMid = JunctionReader.Read(midIr.Select(x => new Complex(x, 0)).ToArray(), processorRate, junction);
+
+        var stale = reopenedMid with { Processing = processing with { RotationLawRevision = "outra-lei" } };
+        Assert.Null(WizardEndpoints.PlantOf(snapshot, reopenedCaptures, RoundId, stale, reopenedProfile, junction, out string? mismatch));
+        Assert.Contains("revisão", mismatch);
 
         // The comparison is restricted to the bins the junction's decision really uses: inside the class's crossing
         // window, where both ways carry a level of their own. Two octaves below the crossing one way is nearly a hundred
@@ -385,7 +364,7 @@ public sealed class ReauditAcceptanceTests
         double worstMagnitudeAt = 0.0;
         for (int i = 0; i < grid.Length; i++)
         {
-            if (subRead![i].Value is not { } sub || midRead![i].Value is not { } mid ||
+            if (subPrediction[i].Value is not { } sub || midPrediction[i].Value is not { } mid ||
                 referenceSub![i].Value is not { } referenceSubValue ||
                 referenceMid![i].Value is not { } referenceMidValue)
             {
@@ -412,7 +391,7 @@ public sealed class ReauditAcceptanceTests
             compared++;
         }
 
-        // The reopen gives back the same chains: the two plants, each with its own stage removed exactly once, added back.
+        // Both predicted ways now carry the reopened preset.
         // The tolerance covers what the READ itself introduces — the measure window is placed on each capture's own peak,
         // and a chain with group delay moves that peak — never a stage applied twice, which would be many decibels.
         Assert.True(worstMagnitude < 0.3,
@@ -425,13 +404,11 @@ public sealed class ReauditAcceptanceTests
 
     // ── Criterion 5: a mandatory point refused refuses the round, with its ids ──────────────────────────────────────
 
-    [Fact]
-    public void ARoundWithOneMandatoryPointRefused_IsRefusedWithItsIds_EvenWithValidPairsOnBothSides()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThreeSubPointsAndNinePointsPerMidbass_AreAcceptedUnlessAMandatoryCaptureFails(bool refuseLeftP3)
     {
-        // Both sides have valid pairs at p1 and p2, and the midbass's p3 is refused (a minimum-phase capture). The
-        // junction must NOT be solved from the remaining pairs: the mandatory set is incomplete, and the refusal names the
-        // point and the capture (Req. 11.8, 13.15).
-        JunctionClass junction = JunctionClass.Bass;
         double[] subIr = ImpulseAt(3_000, 0.5);
         double[] midIr = ImpulseAt(3_500, 0.5);
 
@@ -449,23 +426,26 @@ public sealed class ReauditAcceptanceTests
             {
                 new ChannelConfig("sub", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
                 new ChannelConfig("mb-l", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
-                new ChannelConfig("mb-r", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
+                new ChannelConfig("mb-r", SyntheticJunction.Profile.Grid.MaxDelayMs, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
             }));
 
         var round = new RoundDocument(RoundId, "v0", Rate, CaptureSource.Native, DateTimeOffset.UtcNow);
         var captures = new List<CaptureDocument>();
         foreach (string point in new[] { "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9" })
         {
-            captures.Add(Capture($"sub-{point}", "sub", point, subIr, 3_000));
+            if (point is "p1" or "p5" or "p9")
+            {
+                captures.Add(Capture($"sub-{point}", "sub", point, subIr, 3_000));
+            }
             captures.Add(Capture($"ml-{point}", "mb-l", point, midIr, 3_500));
             captures.Add(Capture($"mr-{point}", "mb-r", point, midIr, 3_500));
         }
 
-        // The left midbass's p3 is minimum-phase: present, but refused, and its captures are all that is left of the point
-        // for that channel.
-        int index = captures.FindIndex(capture => capture.ChannelId == "mb-l" && capture.PointId == "p3");
-        captures[index] = captures[index] with { Id = "ml-p3-minphase", IsMinimumPhase = true };
-        captures.RemoveAll(capture => capture.ChannelId == "mb-l" && capture.PointId == "p3" && capture.Id != "ml-p3-minphase");
+        if (refuseLeftP3)
+        {
+            int index = captures.FindIndex(c => c.ChannelId == "mb-l" && c.PointId == "p3");
+            captures[index] = captures[index] with { Id = "ml-p3-minphase", PointId = "mb-l-p3", IsMinimumPhase = true };
+        }
 
         var document = new ProjectDocument(
             FormatVersion: ProjectDocument.CurrentFormatVersion,
@@ -486,6 +466,13 @@ public sealed class ReauditAcceptanceTests
         state.LoadDocument(document);
 
         var result = WizardEndpoints.SubCandidates(new SubCandidatesRequest(), state);
+
+        if (!refuseLeftP3)
+        {
+            var success = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<SubCandidatesDto>>(result.Result);
+            Assert.NotEmpty(success.Value!.Top);
+            return;
+        }
 
         var problem = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.ProblemHttpResult>(result.Result);
         Assert.Equal(StatusCodes.Status400BadRequest, problem.StatusCode);
@@ -508,6 +495,24 @@ public sealed class ReauditAcceptanceTests
         Assert.False(WizardEndpoints.TryCanonicalPoint("outro-p5", "mb-l", out _));
         Assert.True(WizardEndpoints.TryCanonicalPoint("p5", "mb-l", out string bare));
         Assert.Equal("p5", bare);
+    }
+
+    [Fact]
+    public void AFrontAlreadyAboveTheCeilingHasNoFeasibleCandidate()
+    {
+        var request = SyntheticJunction.Request(80, 80);
+        var over = request with { Front = new FrontBlock(request.Profile.Grid.MaxDelayMs + 0.001) };
+        SubSolveResult result = SubIntegrationSolver.Solve(over);
+        Assert.Empty(result.Top);
+        Assert.Contains(result.Warnings, warning => warning.Contains("inviável", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WhenBothFailTheDipTheCloserOneWinsEvenWithinTheNearTieTolerances()
+    {
+        var far = new RankedCandidate("far", 0, false, 1, 1, 1, -2, -8, false);
+        var close = far with { Key = "close", DelayTicks = 20, MedianDipDb = -3.6 };
+        Assert.Equal("close", CandidateRanking.Rank(new[] { far, close })[0].Candidate.Key);
     }
 
     // ── Helpers ────────────────���──────────────────────────────────────────────────────────────────────────────────────

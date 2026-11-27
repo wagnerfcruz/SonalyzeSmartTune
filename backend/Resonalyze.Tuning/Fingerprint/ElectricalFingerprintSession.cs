@@ -363,9 +363,10 @@ public static class ElectricalFingerprintSession
         RotationFitResult fit = ElectricalFingerprintFitter.FitRotation(
             Array.AsReadOnly(measurements.ToArray()), processorRate);
 
+        bool lawVerified = fit.Verified && twoReferences;
         string hypothesis = DescribeLaw(fit.BestLaw.Fact);
         string message = fit.Verified
-            ? $"As rotações de fase seguem {hypothesis}, com erro de {PtBr.Number(fit.Error.PhaseRmsDeg, 1)}° RMS e " +
+            ? $"O ajuste de {hypothesis} obteve erro de {PtBr.Number(fit.Error.PhaseRmsDeg, 1)}° RMS e " +
               $"{PtBr.Number(fit.Error.MagnitudeRmsDb, 2)} dB RMS de magnitude."
             : $"O erro de {PtBr.Number(fit.Error.PhaseRmsDeg, 1)}° RMS e " +
               $"{PtBr.Number(fit.Error.MagnitudeRmsDb, 2)} dB RMS de magnitude passa do limite de " +
@@ -390,7 +391,7 @@ public static class ElectricalFingerprintSession
                 NominalJson(step.Degrees ?? 0.0),
                 JsonSerializer.SerializeToElement(fit.BestLaw.Fact),
                 fit.Error,
-                fit.Verified,
+                lawVerified,
                 message));
         }
 
@@ -403,10 +404,9 @@ public static class ElectricalFingerprintSession
                 "A rotação foi ajustada dentro do limite, mas com uma referência só a lei que acompanha o crossover e a " +
                 "de referência fixa são indistinguíveis: o fato da lei de rotação ficou como estava. Meça nos dois " +
                 "crossovers do plano.");
-            return profile;
         }
 
-        return fit.Verified
+        return lawVerified
             ? profile.WithFingerprint(DeviceFactKeys.RotationLaw, fit.BestLaw.Fact, fit.Error)
             : profile;
     }

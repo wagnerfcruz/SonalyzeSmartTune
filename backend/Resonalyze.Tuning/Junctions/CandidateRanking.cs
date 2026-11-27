@@ -92,7 +92,7 @@ public static class CandidateRanking
         var others = new List<RankedCandidate>(all.Count);
         for (int i = 0; i < all.Count; i++)
         {
-            if (ReferenceEquals(all[i], leader) || NearTie(all[i], leader))
+            if (ReferenceEquals(all[i], leader) || NearTie(all[i], leader, anyPasses))
             {
                 nearTies.Add(all[i]);
             }
@@ -176,7 +176,8 @@ public static class CandidateRanking
     // A near tie of Req. 13.5, measured against the leader: the Margins within 0.02 octave and the median losses within
     // 0.1 dB. A candidate that fails the dip limit while the leader passes it (or the reverse) is not a near tie: the dip
     // verdict outranks the tolerances.
-    private static bool NearTie(RankedCandidate candidate, RankedCandidate leader) =>
+    private static bool NearTie(RankedCandidate candidate, RankedCandidate leader, bool anyPasses) =>
+        (anyPasses || DipDistance(candidate.MedianDipDb) == DipDistance(leader.MedianDipDb)) &&
         candidate.MeetsDipLimit == leader.MeetsDipLimit &&
         Math.Abs(candidate.MarginOct - leader.MarginOct) < JunctionConstants.NearTieMarginOct &&
         Math.Abs(candidate.MedianLossDb - leader.MedianLossDb) < JunctionConstants.NearTieLossDb &&

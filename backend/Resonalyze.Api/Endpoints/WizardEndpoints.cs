@@ -178,39 +178,33 @@ public static class WizardEndpoints
         // The full capture documents, not the protocol's slim view: the plants need the impulses.
         IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
 
-        BuiltSide leftBuilt = BuildSide(project, documents, roundId, sub, left, profile);
-        BuiltSide rightBuilt = BuildSide(project, documents, roundId, sub, right, profile);
-        JunctionSide leftSide = leftBuilt.Side;
-        JunctionSide rightSide = rightBuilt.Side;
+        var refusals = new List<SideRefusal>();
+        Dictionary<string, CaptureDocument> CaptureSet(ChannelSetup channel) =>
+            CapturesByPoint(documents, roundId, channel.ChannelId, refusals,
+                capture => capture.HasLoopbackReference
+                    ? UnavailableReason(project, documents, roundId, capture, profile)
+                    : "a captura não tem referência temporal de loopback.");
 
-        // The MANDATORY set, on BOTH channels: the protocol's required points for the subwoofer and for each midbass, not
-        // only the points the sub happens to have. A round that lacks or refuses any of them is refused as a whole, with
-        // the reason and the capture ids — even when another valid pair remains on each side, because the junction's
-        // decisions read the whole set and a partial one would silently score a different car (Req. 11.2, 11.8, 13.15).
-        string? incomplete = MandatoryPointsRefusal(leftBuilt, rightBuilt, left.ChannelId, right.ChannelId);
+        var subPoints = CaptureSet(sub);
+        var leftPoints = CaptureSet(left);
+        var rightPoints = CaptureSet(right);
+        string? incomplete = MandatoryPointsRefusal(subPoints, leftPoints, rightPoints, left.ChannelId, right.ChannelId, refusals);
         if (incomplete is not null)
         {
             return ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Capturas insuficientes", InvalidRequestCode, incomplete);
         }
 
-        if (leftSide.Points.Count == 0 || rightSide.Points.Count == 0)
+        BuiltSide leftBuilt = PairCaptures(project, documents, roundId, left, profile, subPoints, leftPoints);
+        BuiltSide rightBuilt = PairCaptures(project, documents, roundId, right, profile, subPoints, rightPoints);
+        JunctionSide leftSide = leftBuilt.Side;
+        JunctionSide rightSide = rightBuilt.Side;
+        if (leftBuilt.Refusals.Count > 0 || rightBuilt.Refusals.Count > 0)
         {
-            // Every refusal carries its reason and the captures involved, so the user can fix the measurement rather than
-            // guess why the junction would not build (Req. 13.15).
-            var refused = leftBuilt.Refusals.Concat(rightBuilt.Refusals)
-                .Select(refusal =>
-                    $"ponto '{refusal.PointId}' ({string.Join(", ", refusal.CaptureIds)}): {refusal.Reason}")
-                .ToArray();
-            return ApiProblems.Create(
-                StatusCodes.Status400BadRequest, "Capturas insuficientes", InvalidRequestCode,
-                refused.Length == 0
-                    ? "Faltam capturas aprovadas do sub e do midbass nesta rodada para montar a junção."
-                    : "Não foi possível montar a junção. " + string.Join(" | ", refused));
+            string detail = string.Join(" | ", leftBuilt.Refusals.Concat(rightBuilt.Refusals).Select(DescribeRefusal));
+            return ApiProblems.Create(StatusCodes.Status400BadRequest, "Junção indisponível", RefusedSumCode, detail);
         }
 
-        // Each side's own midbass channel carries its own filters and its own delay: replicating the left midbass's chain
-        // on the right one would predict a junction the car does not have (Req. 14.1, 14.6).
         string? versionId = project.ConfigVersionOfRound(roundId)?.Id;
         ChannelConfig? leftConfig = project.ChannelConfigFor(versionId, left.ChannelId);
         ChannelConfig? rightConfig = project.ChannelConfigFor(versionId, right.ChannelId);
@@ -320,67 +314,37 @@ public static class WizardEndpoints
     /// refused by a gate or measured with a capture that cannot be summed makes the whole round incomplete — the junction
     /// reads the worst point, and a partial set would score a car nobody measured (Req. 11.2, 11.8, 13.15).
     /// </summary>
-    private static string? MandatoryPointsRefusal(BuiltSide left, BuiltSide right, string leftChannelId, string rightChannelId)
+    private static string? MandatoryPointsRefusal(
+        Dictionary<string, CaptureDocument> sub, Dictionary<string, CaptureDocument> left,
+        Dictionary<string, CaptureDocument> right, string leftChannelId, string rightChannelId,
+        List<SideRefusal> refusals)
     {
         var problems = new List<string>();
-
-        // The subwoofer requires at least three of its nine points (Req. 11.2): the points that made a valid pair on
-        // either side are the ones the sub really delivered.
-        var subPoints = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (JunctionPoint point in left.Side.Points)
+        int subCount = CaptureProtocol.SubwooferPoints.Count(sub.ContainsKey);
+        if (subCount < CaptureProtocol.SubwooferMinimumPoints)
         {
-            subPoints.Add(point.PointId);
-        }
-
-        foreach (JunctionPoint point in right.Side.Points)
-        {
-            subPoints.Add(point.PointId);
-        }
-
-        if (subPoints.Count < CaptureProtocol.SubwooferMinimumPoints)
-        {
-            var refused = left.Refusals.Concat(right.Refusals)
-                .Where(refusal => CaptureProtocol.SubwooferPoints.Contains(refusal.PointId, StringComparer.Ordinal))
-                .Select(refusal => $"{DescribeRefusal(refusal)}")
-                .ToArray();
-            string detail = refused.Length > 0 ? " Recusas: " + string.Join(" | ", refused) : string.Empty;
-            problems.Add(
-                $"o subwoofer tem {subPoints.Count} ponto(s) utilizável(is) e o protocolo pede ao menos " +
-                $"{CaptureProtocol.SubwooferMinimumPoints}.{detail}");
-        }
-
-        AppendMissingPoints(problems, left, leftChannelId, "o midbass esquerdo");
-        AppendMissingPoints(problems, right, rightChannelId, "o midbass direito");
-
-        return problems.Count == 0
-            ? null
-            : "A rodada está incompleta para a junção do sub: " + string.Join(" | ", problems);
-    }
-
-    // A midbass channel needs EVERY driver point of the protocol; a missing or refused one refuses the round, with the
-    // reason and the capture ids of that point.
-    private static void AppendMissingPoints(
-        List<string> problems, BuiltSide built, string channelId, string description)
-    {
-        var presented = new HashSet<string>(StringComparer.Ordinal);
-        foreach (JunctionPoint point in built.Side.Points)
-        {
-            presented.Add(point.PointId);
+            problems.Add($"o subwoofer tem {subCount} ponto(s) utilizável(is) e precisa de ao menos {CaptureProtocol.SubwooferMinimumPoints}.");
         }
 
         foreach (string required in CaptureProtocol.DriverPoints)
         {
-            if (presented.Contains(required))
+            if (!left.ContainsKey(required))
             {
-                continue;
+                problems.Add($"o midbass esquerdo ('{leftChannelId}') precisa do ponto '{required}'.");
             }
-
-            SideRefusal? refusal = built.Refusals.FirstOrDefault(
-                candidate => string.Equals(candidate.PointId, required, StringComparison.Ordinal));
-            problems.Add(refusal is null
-                ? $"{description} ('{channelId}') não tem captura no ponto obrigatório '{required}'."
-                : $"{description} ('{channelId}') no ponto obrigatório '{required}': {DescribeRefusal(refusal)}");
+            if (!right.ContainsKey(required))
+            {
+                problems.Add($"o midbass direito ('{rightChannelId}') precisa do ponto '{required}'.");
+            }
         }
+
+        if (problems.Count == 0)
+        {
+            return null;
+        }
+
+        problems.AddRange(refusals.Select(DescribeRefusal));
+        return "A rodada está incompleta para a junção do sub: " + string.Join(" | ", problems);
     }
 
     private static string DescribeRefusal(SideRefusal refusal) =>
@@ -410,11 +374,20 @@ public static class WizardEndpoints
         ArgumentNullException.ThrowIfNull(sub);
         ArgumentNullException.ThrowIfNull(midbass);
 
-        JunctionClass junction = JunctionClass.Bass;
         var refusals = new List<SideRefusal>();
         var subByPoint = CapturesByPoint(documents, roundId, sub.ChannelId, refusals);
         var midByPoint = CapturesByPoint(documents, roundId, midbass.ChannelId, refusals);
 
+        return PairCaptures(project, documents, roundId, midbass, profile, subByPoint, midByPoint, refusals);
+    }
+
+    private static BuiltSide PairCaptures(
+        ProjectSnapshot project, IReadOnlyList<CaptureDocument> documents, string roundId, ChannelSetup midbass,
+        DeviceProfile profile, Dictionary<string, CaptureDocument> subByPoint, Dictionary<string, CaptureDocument> midByPoint,
+        List<SideRefusal>? existingRefusals = null)
+    {
+        JunctionClass junction = JunctionClass.Bass;
+        var refusals = existingRefusals ?? new List<SideRefusal>();
         var points = new List<JunctionPoint>(subByPoint.Count);
         foreach ((string pointId, CaptureDocument subCapture) in subByPoint)
         {
@@ -588,7 +561,8 @@ public static class WizardEndpoints
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
         string channelId,
-        List<SideRefusal> refusals)
+        List<SideRefusal> refusals,
+        Func<CaptureDocument, string?>? unavailable = null)
     {
         var byPoint = new Dictionary<string, CaptureDocument>(StringComparer.Ordinal);
         foreach (CaptureDocument capture in documents)
@@ -600,18 +574,27 @@ public static class WizardEndpoints
                 continue;
             }
 
+            if (!TryCanonicalPoint(capture.PointId, channelId, out string pointId))
+            {
+                refusals.Add(new SideRefusal(
+                    capture.PointId, new[] { capture.Id },
+                    $"'{capture.PointId}' não é um ponto físico do protocolo do canal '{channelId}' (p1–p9 ou pa1–pa3, " +
+                    "com o prefixo do próprio canal quando houver)."));
+                continue;
+            }
+
             // A rejected capture carries no decision (Req. 10.1); a warning one does.
             if (capture.Quality?.Overall == CheckStatus.Failed)
             {
                 refusals.Add(new SideRefusal(
-                    capture.PointId, new[] { capture.Id }, "a captura foi reprovada pelos portões de qualidade."));
+                    pointId, new[] { capture.Id }, "a captura foi reprovada pelos portões de qualidade."));
                 continue;
             }
 
             if (capture.IsMinimumPhase)
             {
                 refusals.Add(new SideRefusal(
-                    capture.PointId, new[] { capture.Id },
+                    pointId, new[] { capture.Id },
                     "a captura é de fase mínima e não tem fase medida para somar (Req. 13.15)."));
                 continue;
             }
@@ -619,17 +602,14 @@ public static class WizardEndpoints
             if (!IsComplexQuantity(capture))
             {
                 refusals.Add(new SideRefusal(
-                    capture.PointId, new[] { capture.Id },
+                    pointId, new[] { capture.Id },
                     "a captura é de magnitude estatística (MMM), que não serve para somar vias (Req. 13.15)."));
                 continue;
             }
 
-            if (!TryCanonicalPoint(capture.PointId, channelId, out string pointId))
+            if (unavailable?.Invoke(capture) is { } reason)
             {
-                refusals.Add(new SideRefusal(
-                    capture.PointId, new[] { capture.Id },
-                    $"'{capture.PointId}' não é um ponto físico do protocolo do canal '{channelId}' (p1–p9 ou pa1–pa3, " +
-                    "com o prefixo do próprio canal quando houver)."));
+                refusals.Add(new SideRefusal(pointId, new[] { capture.Id }, reason));
                 continue;
             }
 
@@ -748,6 +728,12 @@ public static class WizardEndpoints
         {
             return $"O canal '{capture.ChannelId}' toca uma rotação de fase sem lei verificada: meça a impressão " +
                    "elétrica antes de prever a junção.";
+        }
+
+        if (residual.RotationDegrees is > 0.0 &&
+            !string.Equals(capture.Processing?.RotationLawRevision, PhaseRotationLaws.RevisionOf(profile), StringComparison.Ordinal))
+        {
+            return $"A revisão da lei de rotação da captura '{capture.Id}' está ausente ou difere da lei do perfil atual.";
         }
 
         return null;
