@@ -30,6 +30,32 @@ public sealed record CaptureMeasurements(
     bool? FiltersDeclared);
 
 /// <summary>
+/// The thresholds the gate holds a capture against, so an electrical capture can be judged by its own (Req. 12.1): a
+/// cable has neither room noise nor cabin reflections, so it can be asked for a higher coherence and signal-to-noise
+/// than a microphone in a car. The defaults are the acoustic ones of Req. 10.4–10.6.
+/// </summary>
+/// <param name="SignalToNoiseMinimumDb">Below this the capture fails.</param>
+/// <param name="SignalToNoiseWarningDb">Below this it passes with a warning.</param>
+/// <param name="CoherenceMinimum">Below this it fails.</param>
+public sealed record GateThresholds(
+    double SignalToNoiseMinimumDb,
+    double SignalToNoiseWarningDb,
+    double CoherenceMinimum)
+{
+    /// <summary>The acoustic thresholds of Req. 10.4–10.6.</summary>
+    public static GateThresholds Acoustic { get; } = new(
+        QualityGates.SignalToNoiseMinimumDb,
+        QualityGates.SignalToNoiseWarningDb,
+        QualityGates.CoherenceMinimum);
+
+    /// <summary>The thresholds of an electrical capture: the DSP's output wired to the interface's input (Req. 12.1).</summary>
+    public static GateThresholds Electrical { get; } = new(
+        SignalToNoiseMinimumDb: 40.0,
+        SignalToNoiseWarningDb: 50.0,
+        CoherenceMinimum: 0.95);
+}
+
+/// <summary>
 /// The quality gate of a capture (Req. 10.1–10.9, 11.5): it turns the capture's measurements into one check per
 /// question — loopback, clipping, signal-to-noise, coherence, drift against a repetition, declared filters — and one
 /// verdict, the worst check that was evaluated. The thresholds live in <see cref="Classify"/>, so the same pure model
@@ -92,22 +118,25 @@ public static class QualityGates
     public const double DriftSearchRangeMs = 2.0;
 
     /// <summary>The threshold model (Req. 10.2–10.6, 10.8, 10.9): the status of <paramref name="code"/> for
-    /// <paramref name="value"/>. A null value, or a code the gate does not run, is <see cref="CheckStatus.NotEvaluated"/>.</summary>
-    public static CheckStatus Classify(string code, double? value)
+    /// <paramref name="value"/>. A null value, or a code the gate does not run, is <see cref="CheckStatus.NotEvaluated"/>.
+    /// The signal-to-noise and coherence thresholds come from <paramref name="thresholds"/>, the acoustic ones by
+    /// default.</summary>
+    public static CheckStatus Classify(string code, double? value, GateThresholds? thresholds = null)
     {
         if (value is not { } measured || !double.IsFinite(measured))
         {
             return CheckStatus.NotEvaluated;
         }
 
+        GateThresholds limits = thresholds ?? GateThresholds.Acoustic;
         return code switch
         {
             LoopbackCode => measured < LoopbackMinimumDbfs ? CheckStatus.Failed : CheckStatus.Passed,
             ClippingCode => measured >= ClippingCeilingDbfs ? CheckStatus.Failed : CheckStatus.Passed,
-            SignalToNoiseCode => measured < SignalToNoiseMinimumDb
+            SignalToNoiseCode => measured < limits.SignalToNoiseMinimumDb
                 ? CheckStatus.Failed
-                : measured < SignalToNoiseWarningDb ? CheckStatus.Warning : CheckStatus.Passed,
-            CoherenceCode => measured < CoherenceMinimum ? CheckStatus.Failed : CheckStatus.Passed,
+                : measured < limits.SignalToNoiseWarningDb ? CheckStatus.Warning : CheckStatus.Passed,
+            CoherenceCode => measured < limits.CoherenceMinimum ? CheckStatus.Failed : CheckStatus.Passed,
             DriftCode => Math.Abs(measured) > DriftMaximumMs
                 ? CheckStatus.Failed
                 : Math.Abs(measured) >= DriftWarningMs ? CheckStatus.Warning : CheckStatus.Passed,
@@ -168,7 +197,7 @@ public static class QualityGates
             capture.HighFrequencyHz > capture.LowFrequencyHz ? capture.HighFrequencyHz : DriverBand.Midbass.HighHz);
 
         CaptureMeasurements measurements = Measure(capture, context, band);
-        QualityVerdict verdict = Evaluate(measurements, band);
+        QualityVerdict verdict = Evaluate(measurements, band, context.Thresholds);
 
         // The driver's absolute polarity is reported as information on every capture (Req. 10.12): it never fails one,
         // and the engine takes relative polarities from the sum of the ways only (Req. 10.14).
@@ -231,17 +260,19 @@ public static class QualityGates
     }
 
     /// <summary>Evaluates measurements that were read elsewhere, such as a project's stored ones.</summary>
-    public static QualityVerdict Evaluate(CaptureMeasurements measurements, DriverBand? band = null)
+    public static QualityVerdict Evaluate(
+        CaptureMeasurements measurements, DriverBand? band = null, GateThresholds? thresholds = null)
     {
         ArgumentNullException.ThrowIfNull(measurements);
 
         DriverBand resolvedBand = band ?? DriverBand.Midbass;
+        GateThresholds limits = thresholds ?? GateThresholds.Acoustic;
         var checks = new List<QualityCheck>(Codes.Count)
         {
             Loopback(measurements),
             Clipping(measurements),
-            SignalToNoise(measurements.SnrDb, resolvedBand),
-            Coherence(measurements.CoherenceMedian, resolvedBand),
+            SignalToNoise(measurements.SnrDb, resolvedBand, limits),
+            Coherence(measurements.CoherenceMedian, resolvedBand, limits),
             Drift(measurements.DriftMs),
             FiltersDeclared(measurements.FiltersDeclared)
         };
@@ -531,7 +562,7 @@ public static class QualityGates
         return new QualityCheck(ClippingCode, status, message, value, ClippingCeilingDbfs);
     }
 
-    private static QualityCheck SignalToNoise(double? snrDb, DriverBand band)
+    private static QualityCheck SignalToNoise(double? snrDb, DriverBand band, GateThresholds thresholds)
     {
         string inBand = $"{Fr(band.LowHz)} a {Fr(band.HighHz)} Hz";
         if (snrDb is not { } value || !double.IsFinite(value))
@@ -541,24 +572,25 @@ public static class QualityGates
                 CheckStatus.NotEvaluated,
                 $"A relação sinal-ruído em {inBand} não pôde ser medida.",
                 null,
-                SignalToNoiseMinimumDb);
+                thresholds.SignalToNoiseMinimumDb);
         }
 
-        CheckStatus status = Classify(SignalToNoiseCode, value);
+        CheckStatus status = Classify(SignalToNoiseCode, value, thresholds);
         string message = status switch
         {
             CheckStatus.Failed =>
-                $"Relação sinal-ruído de {Fr(value)} dB em {inBand}, abaixo de {Fr(SignalToNoiseMinimumDb)} dB: " +
-                "aproxime o microfone, aumente o nível do canal e refaça a medição.",
+                $"Relação sinal-ruído de {Fr(value)} dB em {inBand}, abaixo de " +
+                $"{Fr(thresholds.SignalToNoiseMinimumDb)} dB: aproxime o microfone, aumente o nível do canal e refaça " +
+                "a medição.",
             CheckStatus.Warning =>
-                $"Relação sinal-ruído de {Fr(value)} dB em {inBand}, entre {Fr(SignalToNoiseMinimumDb)} e " +
-                $"{Fr(SignalToNoiseWarningDb)} dB: a captura serve, com pouca folga.",
+                $"Relação sinal-ruído de {Fr(value)} dB em {inBand}, entre {Fr(thresholds.SignalToNoiseMinimumDb)} e " +
+                $"{Fr(thresholds.SignalToNoiseWarningDb)} dB: a captura serve, com pouca folga.",
             _ => $"Relação sinal-ruído de {Fr(value)} dB em {inBand}."
         };
-        return new QualityCheck(SignalToNoiseCode, status, message, value, SignalToNoiseMinimumDb);
+        return new QualityCheck(SignalToNoiseCode, status, message, value, thresholds.SignalToNoiseMinimumDb);
     }
 
-    private static QualityCheck Coherence(double? median, DriverBand band)
+    private static QualityCheck Coherence(double? median, DriverBand band, GateThresholds thresholds)
     {
         string inBand = $"{Fr(band.LowHz)} a {Fr(band.HighHz)} Hz";
         if (median is not { } value || !double.IsFinite(value))
@@ -568,15 +600,15 @@ public static class QualityGates
                 CheckStatus.NotEvaluated,
                 "A coerência não foi medida nesta captura (a exportação do REW não a carrega): a verificação não se aplica.",
                 null,
-                CoherenceMinimum);
+                thresholds.CoherenceMinimum);
         }
 
-        CheckStatus status = Classify(CoherenceCode, value);
+        CheckStatus status = Classify(CoherenceCode, value, thresholds);
         string message = status == CheckStatus.Failed
-            ? $"Coerência mediana de {Fr(value, 2)} em {inBand}, abaixo de {Fr(CoherenceMinimum, 2)}: " +
+            ? $"Coerência mediana de {Fr(value, 2)} em {inBand}, abaixo de {Fr(thresholds.CoherenceMinimum, 2)}: " +
               "refaça a medição com menos ruído."
             : $"Coerência mediana de {Fr(value, 2)} em {inBand}.";
-        return new QualityCheck(CoherenceCode, status, message, value, CoherenceMinimum);
+        return new QualityCheck(CoherenceCode, status, message, value, thresholds.CoherenceMinimum);
     }
 
     private static QualityCheck Drift(double? driftMs)

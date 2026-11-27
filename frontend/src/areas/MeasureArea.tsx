@@ -5,6 +5,8 @@ import { MeasurementOptions } from '../components/MeasurementOptions';
 import { AudioSettings } from '../components/AudioSettings';
 import type { ActiveAudioSummary } from '../components/AudioSettings';
 import { CAR_SPEAKER_SEQUENCE } from '../measurement/speakerSequence';
+import { FingerprintPanel } from '../features/fingerprint/FingerprintPanel';
+import type { FingerprintCapture, FingerprintFitResult, FingerprintPlan } from '../features/fingerprint/types';
 import type { MeasurementRecord } from '../measurement/types';
 import type { LevelMeterState } from '../components/AudioStatusBar';
 import type { SweepSettings } from '../measurement/sweepSettings';
@@ -29,6 +31,7 @@ export function MeasureArea({
   simRhd,
   onSimRhdChange,
   audio,
+  fingerprintApiBase,
   onSelectStep,
   onCustomNameChange,
   onAutoAdvanceChange,
@@ -39,6 +42,10 @@ export function MeasureArea({
   onToggleVisibility,
   onRename,
   onRemove,
+  fingerprintPlan,
+  fingerprintCaptures,
+  onFingerprintMeasure,
+  onFingerprintFit,
 }: {
   history: MeasurementRecord[];
   sequenceStepIdx: number;
@@ -66,6 +73,8 @@ export function MeasureArea({
     setOutChan: (ch: number) => void;
     onSummaryChange?: (summary: ActiveAudioSummary) => void;
   };
+  /** Base URL of the API the fingerprint panel reads its sheet from. */
+  fingerprintApiBase: string;
   onSelectStep: (index: number) => void;
   onCustomNameChange: (name: string) => void;
   onAutoAdvanceChange: (enabled: boolean) => void;
@@ -76,6 +85,12 @@ export function MeasureArea({
   onToggleVisibility: (id: number) => void;
   onRename: (id: number, name: string) => void;
   onRemove: (id: number) => void;
+  /** The electrical-fingerprint sheet (Req. 12.1), or null while it loads. */
+  fingerprintPlan: FingerprintPlan | null;
+  /** The electrical captures taken this session, by sheet entry. */
+  fingerprintCaptures: FingerprintCapture[];
+  onFingerprintMeasure: (stepId: string) => Promise<void>;
+  onFingerprintFit: () => Promise<FingerprintFitResult>;
 }) {
   const preset = CAR_SPEAKER_SEQUENCE[sequenceStepIdx] ?? CAR_SPEAKER_SEQUENCE[0];
   const protectTweeter = settings.hpfType !== 'Off';
@@ -177,6 +192,15 @@ export function MeasureArea({
               setHpfSlope={(value: string) => onChangeSettings({ hpfSlope: value })}
             />
           </Card>
+
+          <FingerprintPanel
+            apiBase={fingerprintApiBase}
+            plan={fingerprintPlan}
+            captures={fingerprintCaptures}
+            onMeasure={onFingerprintMeasure}
+            onFit={onFingerprintFit}
+            isBusy={isMeasuring}
+          />
 
           <Card title="Interface de áudio" collapsible defaultCollapsed>
             <AudioSettings {...audio} />

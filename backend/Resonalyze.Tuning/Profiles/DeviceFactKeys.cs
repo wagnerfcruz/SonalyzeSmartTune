@@ -40,6 +40,10 @@ public static class DeviceFactKeys
     /// <summary>Output-gain range and step (<see cref="Resonalyze.Dsp.GainRange"/>).</summary>
     public const string GainRange = "gainRange";
 
+    /// <summary>The corner a Bessel filter really runs at over the frequency dialled (<see cref="double"/>): 1 is as
+    /// dialled, 0.97 is 3 % low. Verified by the electrical fingerprint (Req. 12.2).</summary>
+    public const string BesselCornerScale = "besselCornerScale";
+
     // The fact's name in Portuguese with its article, for messages.
     private static readonly Dictionary<string, string> Labels = new(StringComparer.Ordinal)
     {
@@ -54,7 +58,8 @@ public static class DeviceFactKeys
         [RotationLaw] = "a lei de rotação de fase",
         [AllPass] = "o all-pass",
         [AllPassLaw] = "a lei do all-pass",
-        [GainRange] = "a faixa de ganho de saída"
+        [GainRange] = "a faixa de ganho de saída",
+        [BesselCornerScale] = "o fator de canto do filtro Bessel"
     };
 
     public static IReadOnlyList<string> All { get; } = Array.AsReadOnly(new[]
@@ -70,7 +75,8 @@ public static class DeviceFactKeys
         RotationLaw,
         AllPass,
         AllPassLaw,
-        GainRange
+        GainRange,
+        BesselCornerScale
     });
 
     public static bool IsKnown(string? factKey) => factKey is not null && Labels.ContainsKey(factKey);

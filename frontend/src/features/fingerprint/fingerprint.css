@@ -1,0 +1,63 @@
+/* The electrical-fingerprint panel of the Medir area (Req. 12.1, 12.6). */
+
+.fingerprint-wiring {
+  border-left: 3px solid var(--accent, #4aa3ff);
+  padding-left: 0.6rem;
+  margin-bottom: 0.6rem;
+}
+
+.fingerprint-list {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.fingerprint-step {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--surface-border, rgba(255, 255, 255, 0.12));
+  border-radius: 6px;
+}
+
+.fingerprint-step-main {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.fingerprint-step-title {
+  font-size: 0.85rem;
+  line-height: 1.3;
+}
+
+.fingerprint-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.fingerprint-result {
+  grid-column: 1 / -1;
+  margin: 0.2rem 0 0;
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.fingerprint-error {
+  color: var(--fail, #ff6b6b);
+  font-size: 0.82rem;
+}
+
+.fingerprint-messages {
+  margin: 0.5rem 0 0 1.1rem;
+  padding: 0;
+  font-size: 0.82rem;
+  opacity: 0.9;
+}

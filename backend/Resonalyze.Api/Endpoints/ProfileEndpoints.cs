@@ -155,6 +155,7 @@ public static class ProfileEndpoints
         DeviceFactKeys.AllPass => ("All-pass", null),
         DeviceFactKeys.AllPassLaw => ("Lei do all-pass", null),
         DeviceFactKeys.GainRange => ("Faixa e passo de ganho de saída", "dB"),
+        DeviceFactKeys.BesselCornerScale => ("Fator de canto do filtro Bessel", null),
         _ => throw new UnreachableException($"No presentation for fact '{factKey}'.")
     };
 
