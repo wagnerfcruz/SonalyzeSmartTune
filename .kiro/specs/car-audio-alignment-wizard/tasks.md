@@ -274,13 +274,17 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
 - [ ] 10. Marco C — Solucionador da junção sub↔midbass
   - [ ] 10.1 Implementar a leitura de decisão e as classes de junção
     - `backend/Resonalyze.Tuning/Junctions/JunctionReader.cs` e `JunctionClass.cs`: janelas do método abaixo e a partir de 1 kHz, média vetorial de 1/6 de oitava, 96 pontos por oitava e as classes grave, midbass-mid e mid-tweeter
-    - _Requirements: 13.12_
+    - Na entrada, identificar grandeza e ponto físico por captura. Após os portões da T8, somar vias apenas no mesmo ponto com IR complexa e referência temporal comum. Recusar magnitude estatística (MMM) e IR de fase mínima para decisões de fase.
+    - _Requirements: 13.12, 13.15_
   - [ ] 10.2 Implementar `JunctionMetrics` e `CandidateRanking`
     - Cruzamento, Largura_30, Perda_de_Soma, Vale, Nulo_Robusto, soma de potência com o pior grupo de ouvido e Margem com centro de platô; ordenação com quase-empate pelo líder, polaridade normal, limite de Vale e marcação "abaixo do limite de vale"
-    - _Requirements: 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8, 13.9, 13.10, 13.11_
+    - Acrescentar à leitura dos candidatos o atraso de grupo residual entre as vias na sobreposição útil, com mediana, dispersão e pior caso em ms ou motivo de indisponibilidade. Usar a métrica no diagnóstico da T14, preservando a ordenação prevista.
+    - _Requirements: 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8, 13.9, 13.10, 13.11, 13.16_
   - [ ] 10.3 Implementar o `ChainSimulator`
     - Planta (Captura com a cadeia declarada descontada) × filtros na taxa do processador × polaridade × ganho × e^(−j2πfτ) × rotação pela `IPhaseRotationLaw`; a mesma função atende o motor e o ajuste fino
-    - _Requirements: 11.6, 13.1_
+    - Representar no ChannelConfig e nos DTOs persistidos o banco PEQ ordenado por slot, com PeqBandType, Hz, dB, Q e convenção, bypass e origem da declaração. Propagar os estados desconhecido, vazio confirmado e conhecido por DeclaredChain.From, ChainResponse, ChainMagnitude e IsTransparent. Abrir projetos v1 com campo ausente como desconhecido.
+    - Registrar por captura os estágios já compensados, taxa de realização e revisão do perfil/lei. Dividir somente pelos estágios residuais, inclusive quando NativeCaptureService já removeu o HPF. Usar a mesma IPhaseRotationLaw validada na T9 no desconto e na síntese de uma rotação.
+    - _Requirements: 11.6, 13.1, 11.11, 11.12_
   - [ ] 10.4 Implementar a triangulação de chegada do sub
     - `ArrivalTriangulation.Read`: 30–100 Hz, gate de 30 ms, pico, bordas de −20 e −30 dB e pico do envelope; dispersão de até 0,15 ms é "confiável", acima disso é "mal-posto" com os estimadores esvaziados
     - _Requirements: 14.3, 14.4_
@@ -292,7 +296,8 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - _Requirements: 26.7, 26.8_
   - [ ] 10.7 Escrever os testes de exemplo do solucionador
     - Ambiguidade de um ciclo resolvida (candidato verdadeiro em primeiro e o de ±1 ciclo rotulado); robustez com ±1 cm de jitter em 5 a 9 pontos (10 sorteios com semente, delay do sub dentro de 0,10 ms); caso de filtro esquecido detectado; veredito "mal-posto" para o sub; inviabilidade acima de 20 ms; aviso da trena; o pior lado decide; as janelas de leitura excluem uma reflexão em +600 ms
-    - _Requirements: 13.2, 13.12, 14.1, 14.2, 14.3, 14.4, 14.7, 14.9, 14.12, 25.1_
+    - Cobrir v1 sem banco, vazio confirmado, notch ativo e bypass. Conferir a recuperação nos bins válidos e a mesma soma para IR intacta ou já compensada do HPF. Exercitar rotação conhecida/desconhecida, recusa de pontos distintos, MMM e fase mínima, e atraso residual conhecido ou indisponível.
+    - _Requirements: 13.2, 13.12, 14.1, 14.2, 14.3, 14.4, 14.7, 14.9, 14.12, 25.1, 11.11, 11.12, 13.15, 13.16_
   - [ ] 10.8 Escrever o teste de propriedade dos limites das métricas
     - **Property 23: Limites das métricas de junção**
     - **Validates: Requirements 13.1, 13.7, 13.10, 13.11, 13.13, 13.14**
@@ -346,7 +351,8 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - _Requirements: 17.1, 17.2, 17.3, 17.4_
   - [ ] 12.4 Implementar o `TuningWizardService` e o endpoint `POST /api/wizard/solve`
     - `backend/Resonalyze.Api/Services/TuningWizardService.cs`: portões → crossovers → frente → sub → normalização → traseiros → reavaliação, com o perfil e a Posicao_de_Escuta; bloqueio com a lista de capturas; inviabilidade; Preset_Motorista e Preset_Ambos (união dos pontos) com a perda do motorista; mensagem quando faltam pa1–pa3; registro de decisões; ordenação determinística
-    - _Requirements: 3.4, 3.5, 3.6, 3.7, 16.1, 16.2, 16.3, 16.5, 16.6_
+    - Receber a intenção da sessão e a referência ao preset atual separadamente da versão da rodada bruta (v0). Propagar ambas e a composição dos canais/grupos da previsão para a folha e a verificação.
+    - _Requirements: 3.4, 3.5, 3.6, 3.7, 16.1, 16.2, 16.3, 16.5, 16.6, 16.9_
   - [ ] 12.5 Escrever os testes de ponta a ponta e de exemplo da orquestração
     - Carro sintético com duas sementes: delays entre 0 e 20 ms, sub com o menor delay, Perda_de_Soma melhor que na v0 e traseiros pelo menos 10 ms depois da frente; solução com e sem traseiros dá a mesma frente e o mesmo sub; "Ambos" com e sem pa1–pa3; tweeter sem p7 bloqueia; a mesma entrada duas vezes dá o mesmo resultado; mudar a Suavizacao_de_Exibicao não muda a solução; teto de 15 ms no perfil muda a viabilidade
     - _Requirements: 3.5, 3.7, 5.10, 16.1, 16.2, 16.3, 16.6, 16.8, 17.1, 17.5_
@@ -388,7 +394,8 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
 - [ ] 14. Marco C — Diagnóstico "o grave vem do porta-malas" e checkpoint do Marco C
   - [ ] 14.1 Implementar o `TrunkBassDiagnosis`
     - `backend/Resonalyze.Tuning/Diagnosis/TrunkBassDiagnosis.cs`: verificações de subsônico, Salto_de_Ciclo, Largura_30 abaixo de 1,0 oitava, sub mais de 3 dB acima do alvo, vazamento, HD2/THD acima de 10 %, HD4+HD5 acima de 1 %, midbass bruto mais de 6 dB abaixo do alvo e corte de 130–250 Hz; ação com valores; ordenação por prioridade e gravidade; "nenhuma causa encontrada" com os valores verificados
-    - _Requirements: 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7, 19.8, 19.9, 19.10, 19.11, 19.12, 19.13_
+    - Usar o atraso residual da T10 e, para cada harmônica medida de ordem n, informar fundamental f e frequência irradiada n·f em Hz. Distinguir “junção prevista robusta” de “localização frontal confirmada por escuta”.
+    - _Requirements: 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7, 19.8, 19.9, 19.10, 19.11, 19.12, 19.13, 19.14_
   - [ ] 14.2 Criar o endpoint `POST /api/wizard/diagnose-trunk-bass`
     - Em `WizardEndpoints.cs`, sobre a Versao_de_Configuracao corrente
     - _Requirements: 19.1_
@@ -424,7 +431,8 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
 - [ ] 16. Marco D — Assistente: resultados e folha do STEG
   - [ ] 16.1 Implementar a `DspSheet` com JSON e CSV
     - `backend/Resonalyze.Tuning/Sheets/DspSheet.cs`, `DspSheetJson.cs` e `DspSheetCsv.cs` (cabeçalho fixo, separador `;`, ponto decimal e aspas quando necessário)
-    - _Requirements: 21.5, 21.8, 21.9_
+    - Gerar a folha a partir do resultado estruturado com intenção, preset atual, IDs de base/candidato, revisão do perfil, condição de medição, canais/grupos e métricas com unidade e motivo quando indisponíveis. Conservar VariantDocument.BaseConfigVersionId ao salvar variantes.
+    - _Requirements: 21.5, 21.8, 21.9, 16.9, 21.10_
   - [ ] 16.2 Implementar a exportação e a aplicação de candidatos na API
     - `POST /api/wizard/export` (JSON, CSV e nova Versao_de_Configuracao) e `POST /api/wizard/apply-candidate` com `CandidateApplication` (HTTP 409 sem a confirmação de Salto_de_Ciclo)
     - _Requirements: 21.3, 21.7, 25.3_
@@ -445,7 +453,8 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
 - [ ] 17. Marco D — Ferramenta de ajuste fino manual de junção
   - [ ] 17.1 Implementar o avaliador e o alinhamento no cursor no backend
     - `FineTuneEvaluator` sobre `ChainSimulator` e `JunctionMetrics` (soma prevista, Largura_30, Margem, Perda, Vale e IR_Filtrada no cursor; rotação só pela `PhaseControlPolicy`); alinhamento no cursor por `FindBandLimitedCorrelationDelay` (1 oitava) e `DeviceGrid`; `POST /api/wizard/junction/evaluate`, `POST /api/wizard/junction/align-at-cursor` e `POST /api/variants` em `backend/Resonalyze.Api/Endpoints/FineTuneEndpoints.cs`
-    - _Requirements: 22.3, 22.5, 22.6, 22.7, 22.8_
+    - Devolver as métricas no mesmo contrato de resultado da folha, vinculando cada avaliação à base, ao candidato e às condições que a produziram.
+    - _Requirements: 22.3, 22.5, 22.6, 22.7, 22.8, 21.10_
   - [ ] 17.2 Implementar a interface do ajuste fino
     - `frontend/src/features/finetune/JunctionFineTune.tsx` e `deviceGridInput.ts`: delay em passos de 0,01 ms com marcas de candidatos e de Salto_de_Ciclo, ganho, polaridade, rotação quando verificada, soma ao vivo (debounce de 80 ms), IR_Filtrada das duas vias e "Salvar variante"
     - _Requirements: 22.1, 22.2, 22.4, 22.5, 22.6, 22.7_
@@ -467,7 +476,8 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
 - [ ] 18. Marco D — Verificação e A/B
   - [ ] 18.1 Implementar o `VerificationService`
     - `backend/Resonalyze.Tuning/Verification/VerificationService.cs`: previsão das somas sub+MB L, sub+MB R, frente L+R e sistema com a versão aplicada; erro RMS e Vales por banda de junção; aprovação com até 1 dB; hipóteses de causa (valor digitado, polaridade, Rodada diferente e posição do microfone) ordenadas pela fração explicada
-    - _Requirements: 23.1, 23.2, 23.3, 25.2_
+    - Comparar por ID de canal ou grupo e membros (inclusive L, R e ALL), além dos quatro SumKind. Conservar intenção, preset atual e versão bruta distintos, BaseConfigVersionId da variante e contexto do resultado na verificação/A/B.
+    - _Requirements: 23.1, 23.2, 23.3, 25.2, 16.9, 21.10, 23.5_
   - [ ] 18.2 Implementar o `VariantLeveler`
     - Nível 1/f de 100 Hz a 10 kHz pela mediana dos pontos; ajuste de corte no passo do perfil; resíduo informado; sempre as 3 melhores variantes
     - _Requirements: 23.4, 25.6_
@@ -488,7 +498,8 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
 - [ ] 19. Marco D — CLI de auditoria e checkpoint final
   - [ ] 19.1 Implementar o `AuditService` e o `AuditReportWriter`
     - `backend/Resonalyze.Tuning/Audit/`: somabilidade, perda e vale por junção, polaridade por junção, Salto_de_Ciclo do sub, simetria L/R, delays no teto, traseiros invadindo o palco e corte de 130–250 Hz; Markdown e JSON com ordem fixa, cultura invariante e sem data/hora
-    - _Requirements: 24.2, 24.3, 24.5_
+    - Renderizar a auditoria a partir do resultado estruturado comum, preservando IDs de base/candidato, revisão do perfil, condição de medição e valor com unidade ou motivo de indisponibilidade.
+    - _Requirements: 24.2, 24.3, 24.5, 21.10_
   - [ ] 19.2 Criar o console `backend/Resonalyze.Audit`
     - `Resonalyze.Audit.csproj` (net8.0, Exe) referenciando `Resonalyze.Tuning`; `AuditCommand.Run(args, out, err)` com `--project` ou `--rew-dir` e `--manifest`, mais `--config` (folha JSON ou CSV) e `--out`; códigos de saída 0, 2 e 3; mensagens em português; referência no projeto de testes
     - _Requirements: 24.1, 24.4_
@@ -656,3 +667,5 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
   ]
 }
 ```
+
+A execução da Fase 1 termina na Tarefa 19. As Tarefas 20–27 estão no [roadmap da Fase 2](../../../docs/FASE-2-ROADMAP.md).
