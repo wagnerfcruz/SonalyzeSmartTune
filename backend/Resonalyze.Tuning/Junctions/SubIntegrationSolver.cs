@@ -280,6 +280,11 @@ public static class SubIntegrationSolver
     /// <summary>How many best local maxima the fine pass refines, per level and polarity.</summary>
     private const int FineSeeds = 3;
 
+    /// <summary>How close two margins must be to count as the same plateau, in octaves. The walk over a plateau re-derives
+    /// a neighbour's margin from the delay alone, while the evaluated candidate carries the value the solver computed for
+    /// it; the two differ in the last bits of a double, so an exact equality would break the run at the leader.</summary>
+    private const double PlateauToleranceOct = 1e-9;
+
     /// <summary>How many leading candidates get a rotation or an all-pass tried (Req. 14.10).</summary>
     private const int RotationCandidates = 8;
 
@@ -304,9 +309,16 @@ public static class SubIntegrationSolver
                 "A junção do sub precisa de ao menos um ponto em um dos lados.", nameof(request));
         }
 
-        if (request.Front.LargestInternalDelayMs > grid.MaxDelayMs)
+        // A front block that cannot be placed on the grid is infeasible BEFORE the search: a delay above the ceiling has no
+        // feasible shift left for the candidate, and a non-finite delay (NaN, ±∞) is not a delay at all — letting it reach
+        // ToDelayTicks would throw on a value the user can still fix by correcting the declared front.
+        if (!double.IsFinite(request.Front.LargestInternalDelayMs) ||
+            request.Front.LargestInternalDelayMs > grid.MaxDelayMs)
         {
-            string reason = $"Bloco frontal inviável: o atraso interno de {PtBr.Number(request.Front.LargestInternalDelayMs, 2)} ms excede o teto de {PtBr.Number(grid.MaxDelayMs, 2)} ms.";
+            string measured = double.IsFinite(request.Front.LargestInternalDelayMs)
+                ? $"{PtBr.Number(request.Front.LargestInternalDelayMs, 2)} ms excede o teto de {PtBr.Number(grid.MaxDelayMs, 2)} ms"
+                : $"não é um atraso finito ({PtBr.Number(request.Front.LargestInternalDelayMs, 2)} ms)";
+            string reason = $"Bloco frontal inviável: o atraso interno {measured}.";
             return new SubSolveResult(Array.Empty<SubCandidate>(), new[] { reason },
                 request.SubArrival ?? ArrivalReading.Unavailable(reason), reason);
         }
@@ -521,33 +533,108 @@ public static class SubIntegrationSolver
             }
         }
 
-        // Centre the contiguous plateau of the winning margin. Keep the Vale and power-sum
-        // priorities if the centre would cross a higher-priority decision boundary.
-        Evaluation leader = ordered[0];
-        if (leader.MarginOct > 0.0)
+        // The junction's own ordering over a set of evaluations, by the same keys the ranking reads: the plateau's centre
+        // re-enters the order through THIS, so a candidate it does not beat stays ahead of it (Req. 13.4–13.9).
+        List<Evaluation> ReRank(List<Evaluation> candidates)
         {
-            Func<int, double> marginAt = marginByFrontier[leader.Frontier];
-            int first = leader.ShiftTicks;
-            int last = first;
-            while (first > 0 && marginAt(first - 1) == leader.MarginOct) first--;
-            while (last < maxShiftTicks && marginAt(last + 1) == leader.MarginOct) last++;
-
-            int centre = first + (last - first) / 2;
-            if (centre != leader.ShiftTicks)
+            var keys = new Dictionary<string, Evaluation>(candidates.Count, StringComparer.Ordinal);
+            var toRank = new List<RankedCandidate>(candidates.Count);
+            foreach (Evaluation candidate in candidates)
             {
-                Evaluation middle = EvaluateCore(request, junction, centre, leader.Level, leader.Invert, leader.Rotation, leader.AllPass)
-                    with { MarginOct = marginAt(centre) };
-                if (middle.MeetsDipLimit == leader.MeetsDipLimit &&
-                    (leader.MeetsDipLimit || middle.MedianDipDb >= leader.MedianDipDb) &&
-                    (!double.IsFinite(leader.PowerSumDb) || middle.PowerSumDb >= leader.PowerSumDb))
+                keys[candidate.Key] = candidate;
+                toRank.Add(new RankedCandidate(
+                    Key: candidate.Key,
+                    DelayTicks: candidate.ShiftTicks,
+                    Invert: candidate.Invert,
+                    MarginOct: candidate.MarginOct,
+                    WorstWidthOct: candidate.WorstWidthOct,
+                    MedianWidthOct: candidate.MedianWidthOct,
+                    MedianLossDb: candidate.MedianLossDb,
+                    MedianDipDb: candidate.MedianDipDb,
+                    MeetsDipLimit: candidate.MeetsDipLimit,
+                    PowerSumDb: candidate.PowerSumDb));
+            }
+
+            var sorted = new List<Evaluation>(candidates.Count);
+            foreach (RankedEntry entry in CandidateRanking.Rank(toRank))
+            {
+                if (keys.TryGetValue(entry.Candidate.Key, out Evaluation? candidate))
                 {
-                    ordered.RemoveAll(candidate => candidate.Key == middle.Key);
-                    ordered.Insert(0, middle);
+                    sorted.Add(candidate);
                 }
             }
+
+            return sorted;
         }
 
+        // One CENTRE per contiguous plateau, so a plateau never spends two of the Top-N places. A run [first..last] of
+        // ticks that share a margin inside the same (polarity, level, rotation, all-pass) is replaced by the tick at its
+        // centre. IsDistinct alone does not prevent this: it rejects only candidates within ONE reach of each other, while
+        // a plateau of a gentle edge can run far longer than that, so its two ENDS would both pass as distinct and spend
+        // two of the Top-N places on delays that deliver the same junction. The pass runs over the entries the Top-N can
+        // reach, and the re-ranking it triggers is what decides whether the centre — or a candidate of another frontier
+        // with a larger margin — leads.
         int wanted = Math.Max(1, request.TopN);
+        for (int pass = 0; pass <= ordered.Count; pass++)
+        {
+            int stretch = Math.Min(ordered.Count, wanted + 2);
+            Evaluation? duplicate = FirstDuplicatedPlateau(
+                ordered, stretch, maxShiftTicks, frontier => marginByFrontier[frontier]);
+            if (duplicate is null)
+            {
+                break;
+            }
+
+            int duplicateAt = duplicate.ShiftTicks;
+            Func<int, double> marginAt = marginByFrontier[duplicate.Frontier];
+
+            // The run is the same one the duplicate test found, walked with the same tolerance: an evaluated tick carries
+            // the margin the solver computed for it, while the walk re-derives its neighbours from the delay alone, and the
+            // two differ in the last bits of a double. An exact equality would break the run at the candidate itself.
+            PlateauOf(duplicate, maxShiftTicks, marginAt, out int first, out int last);
+            if (first == last)
+            {
+                break;
+            }
+
+            int centre = first + (last - first) / 2;
+            Evaluation middle = centre == duplicateAt
+                ? duplicate
+                : EvaluateCore(request, junction, centre, duplicate.Level, duplicate.Invert, duplicate.Rotation, duplicate.AllPass)
+                    with { MarginOct = marginAt(centre) };
+
+            // The centre is eligible unless it WORSENS what already outranks the margin: the dip verdict (passing when the
+            // edge failed is an improvement, not a worsening), the dip depth when both fail, and the power sum when the
+            // junction is scored by it.
+            bool eligible =
+                (!duplicate.MeetsDipLimit || middle.MeetsDipLimit) &&
+                (duplicate.MeetsDipLimit || middle.MeetsDipLimit || middle.MedianDipDb >= duplicate.MedianDipDb) &&
+                (!double.IsFinite(duplicate.PowerSumDb) || middle.PowerSumDb >= duplicate.PowerSumDb);
+            if (!eligible)
+            {
+                break;
+            }
+
+            // Replace the ENTIRE plateau — every candidate of that frontier whose tick falls in [first..last] — by its
+            // centre, so no other tick of the same run can reach the Top-N through IsDistinct.
+            var replanked = new List<Evaluation>(ordered.Count);
+            replanked.Add(middle);
+            foreach (Evaluation candidate in ordered)
+            {
+                bool inPlateau =
+                    string.Equals(candidate.Frontier, duplicate.Frontier, StringComparison.Ordinal) &&
+                    candidate.ShiftTicks >= first && candidate.ShiftTicks <= last;
+                if (!inPlateau)
+                {
+                    replanked.Add(candidate);
+                }
+            }
+
+            // Re-rank against everything else rather than forcing the centre to the front: a candidate of another frontier
+            // with a larger margin — or a better near-tie break — must still win over the recentred one.
+            ordered = ReRank(replanked);
+        }
+
         var chosen = new List<Evaluation>(wanted);
         foreach (Evaluation evaluation in ordered)
         {
@@ -1227,6 +1314,63 @@ public static class SubIntegrationSolver
 
         double fraction = (Math.Log(hz) - Math.Log(low)) / (Math.Log(high) - Math.Log(low));
         return lowDb + fraction * (highDb - lowDb);
+    }
+
+    // The first entry of the leading stretch whose contiguous plateau would deliver a second time: another entry of the
+    // SAME frontier sitting anywhere in that run of equal margins. The distance between the two is deliberately NOT
+    // compared with the reach — a gentle edge's plateau runs far longer than one reach, which is exactly why IsDistinct
+    // would let its two ends through — so the test is "same run of equal margin", not "within the reach". −1 when no
+    // such pair exists in the stretch.
+    private static Evaluation? FirstDuplicatedPlateau(
+        IReadOnlyList<Evaluation> ordered,
+        int stretch,
+        int maxShiftTicks,
+        Func<string, Func<int, double>> marginOf)
+    {
+        for (int i = 0; i < stretch; i++)
+        {
+            Evaluation candidate = ordered[i];
+            if (!PlateauOf(candidate, maxShiftTicks, marginOf(candidate.Frontier), out int first, out int last))
+            {
+                continue;
+            }
+
+            for (int j = 0; j < stretch; j++)
+            {
+                if (j == i ||
+                    !string.Equals(ordered[j].Frontier, candidate.Frontier, StringComparison.Ordinal) ||
+                    ordered[j].ShiftTicks < first || ordered[j].ShiftTicks > last)
+                {
+                    continue;
+                }
+
+                // The candidate itself, not a lookup by tick: another frontier may hold the same tick, and it is THIS
+                // one whose plateau is about to collapse.
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    // The contiguous run [first..last] of ticks that keep `candidate`'s margin in its frontier; false when the run holds
+    // no tick besides the candidate itself, so there is no plateau to collapse.
+    private static bool PlateauOf(
+        Evaluation candidate, int maxShiftTicks, Func<int, double> marginAt, out int first, out int last)
+    {
+        double margin = candidate.MarginOct;
+        first = candidate.ShiftTicks;
+        last = first;
+        if (!double.IsFinite(margin))
+        {
+            return false;
+        }
+
+        bool SameMargin(double value) => double.IsFinite(value) && Math.Abs(value - margin) <= PlateauToleranceOct;
+        while (first > 0 && SameMargin(marginAt(first - 1))) first--;
+        while (last < maxShiftTicks && SameMargin(marginAt(last + 1))) last++;
+
+        return first != last;
     }
 
     // One simulated point: its canonical id and the two ways' responses after the candidate's chain.

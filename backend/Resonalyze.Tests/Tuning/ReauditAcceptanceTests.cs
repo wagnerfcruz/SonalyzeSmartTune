@@ -515,6 +515,122 @@ public sealed class ReauditAcceptanceTests
         Assert.Equal("close", CandidateRanking.Rank(new[] { far, close })[0].Candidate.Key);
     }
 
+    [Fact]
+    public void AnInfiniteFrontDelayIsRefusedAsInfeasible_NotThrownByTheGrid()
+    {
+        // NaN and ±∞ are not delays: the solver must refuse the block with the reason, before ToDelayTicks sees them.
+        foreach (double delay in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            var request = SyntheticJunction.Request(80, 80);
+            SubSolveResult result = SubIntegrationSolver.Solve(request with { Front = new FrontBlock(delay) });
+            Assert.Empty(result.Top);
+            Assert.Contains(result.Warnings, warning => warning.Contains("inviável", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void AWideContiguousPlateau_TakesOnlyOneOfTheTopPlaces()
+    {
+        // A gentle Butterworth pair holds the crossing's worst-case width over a run far longer than twice the reach, so
+        // the plateau's ticks can sit more than one reach apart — the distance IsDistinct still accepts. Two of them in
+        // the Top spent two of the three places on delays that deliver the same junction; the plateau must deliver exactly
+        // one, its centre.
+        JunctionClass junction = JunctionClass.Bass;
+        SubSolveRequest request = GentleEdgeRequest(junction);
+
+        SubSolveResult result = SubIntegrationSolver.Solve(request);
+        Assert.Equal(3, result.Top.Count);
+
+        for (int i = 0; i < result.Top.Count; i++)
+        {
+            for (int j = i + 1; j < result.Top.Count; j++)
+            {
+                SubCandidate first = result.Top[i];
+                SubCandidate second = result.Top[j];
+                if (first.SubInvert != second.SubInvert ||
+                    Math.Abs(first.SubLevelDb - second.SubLevelDb) > 1e-9 ||
+                    Math.Abs(first.MarginOct - second.MarginOct) > 1e-9)
+                {
+                    continue;
+                }
+
+                // The two places share a frontier AND a margin: they are the same plateau only if every delay between them
+                // keeps that margin too.
+                int low = Math.Min(first.FrontShiftTicks, second.FrontShiftTicks);
+                int high = Math.Max(first.FrontShiftTicks, second.FrontShiftTicks);
+                bool samePlateau = true;
+                for (int tick = low + 1; tick < high; tick++)
+                {
+                    double margin = SubIntegrationSolver.EvaluateAt(
+                        request, tick, first.SubInvert, first.SubLevelDb, null).MarginOct;
+                    if (Math.Abs(margin - first.MarginOct) > 1e-9)
+                    {
+                        samePlateau = false;
+                        break;
+                    }
+                }
+
+                Assert.False(samePlateau,
+                    $"places {i} and {j} are the same plateau: ticks {first.FrontShiftTicks} and " +
+                    $"{second.FrontShiftTicks} of level {first.SubLevelDb}, margin {first.MarginOct}");
+            }
+        }
+    }
+
+    [Fact]
+    public void AfterCentringThePlateau_TheDeliveredTopIsStillInTheRankingsOrder()
+    {
+        // The recentred plateau is NOT forced to the front: it re-enters the junction's own ordering, so the delivered Top
+        // reads exactly as CandidateRanking would order those same candidates. Forcing the centre to place 0 (or leaving
+        // the old leader ahead of a candidate that beats it) produced a Top whose order disagreed with the ranking — this
+        // request reproduces that, with a plateau wide enough for the centring to move the leader.
+        JunctionClass junction = JunctionClass.Bass;
+        SubSolveRequest request = GentleEdgeRequest(junction, edgeHz: 100.0, subDelayMs: 0.0);
+
+        SubSolveResult result = SubIntegrationSolver.Solve(request);
+        Assert.Equal(3, result.Top.Count);
+
+        var delivered = result.Top
+            .Select(candidate => new RankedCandidate(
+                Key: candidate.FrontShiftTicks.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                DelayTicks: candidate.FrontShiftTicks,
+                Invert: candidate.SubInvert,
+                MarginOct: candidate.MarginOct,
+                WorstWidthOct: candidate.WorstWidthOct,
+                MedianWidthOct: candidate.MedianWidthOct,
+                MedianLossDb: candidate.MedianLossDb,
+                MedianDipDb: candidate.MedianDipDb,
+                MeetsDipLimit: candidate.MeetsDipLimit,
+                PowerSumDb: candidate.PowerSumDb))
+            .ToList();
+
+        string[] deliveredOrder = delivered.Select(candidate => candidate.Key).ToArray();
+        string[] rankingOrder = CandidateRanking.Rank(delivered)
+            .Select(entry => entry.Candidate.Key)
+            .ToArray();
+
+        Assert.Equal(rankingOrder, deliveredOrder);
+    }
+
+    // A sub and a midbass with gentle Butterworth edges: the crossing's worst-case width holds over a plateau much wider
+    // than twice the reach, which is what a duplicated plateau needs to reproduce.
+    private static SubSolveRequest GentleEdgeRequest(JunctionClass junction, double edgeHz = 80.0, double subDelayMs = 0.5)
+    {
+        PointSpectrum sub = SyntheticJunction.LowPassPlant(
+            junction, edgeHz, subDelayMs, slope: 6, family: CrossoverFilterFamily.Butterworth);
+        PointSpectrum mid = SyntheticJunction.HighPassPlant(
+            junction, edgeHz, 0.0, slope: 6, family: CrossoverFilterFamily.Butterworth);
+        var point = new JunctionPoint("p1", new WayPlant("p1", 0.0, sub), new WayPlant("p1", 0.0, mid));
+        return new SubSolveRequest(
+            Left: new JunctionSide(Array.AsReadOnly(new[] { point })),
+            Right: JunctionSide.Empty,
+            Filters: new SubFilters(null, null, null, null, SubLevelHighDb: 12.0),
+            Profile: SyntheticJunction.Profile,
+            Front: new FrontBlock(0.0),
+            JunctionClass: junction,
+            TopN: 3);
+    }
+
     // ── Helpers ────────────────���──────────────────────────────────────────────────────────────────────────────────────
 
     private static DeviceProfile TransparentProfile() => SyntheticJunction.Profile;
