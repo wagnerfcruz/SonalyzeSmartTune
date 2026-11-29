@@ -1,0 +1,122 @@
+using FsCheck;
+using Resonalyze.Dsp;
+using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Profiles;
+
+namespace Resonalyze.Tests.Generators;
+
+/// <summary>One junction of synthetic plants, with the arrival each side's lower way really has.</summary>
+/// <param name="Junction">The class of the junction.</param>
+/// <param name="Left">The left side's points.</param>
+/// <param name="Right">The right side's points.</param>
+/// <param name="ArrivalLeftMs">The left channel's true arrival, in ms.</param>
+/// <param name="ArrivalRightMs">The right channel's true arrival, in ms.</param>
+public sealed record UpperJunctionCase(
+    JunctionClass Junction,
+    IReadOnlyList<UpperJunctionPoint> Left,
+    IReadOnlyList<UpperJunctionPoint> Right,
+    double ArrivalLeftMs,
+    double ArrivalRightMs)
+{
+    /// <summary>The planner's own input for this case.</summary>
+    public UpperJunctionInputs ToInputs() =>
+        new(Junction, Left, Right);
+}
+
+/// <summary>A pair of scores per side, as Property 30 reads them.</summary>
+/// <param name="Candidates">The candidate scores.</param>
+public sealed record MinimaxCase(IReadOnlyList<SideScores> Candidates);
+
+/// <summary>A crossing and a processor rate, as Property 31 reads them.</summary>
+public sealed record Lr24Case(double CrossingHz, int ProcessorSampleRateHz);
+
+/// <summary>
+/// Generators of Properties 29–31 (Req. 15.1–15.8, 15.12, 15.13): synthetic junctions whose ways are analytic filters and
+/// delays, minimax score tables, and crossing/rate pairs for the ideal Linkwitz-Riley pair.
+/// </summary>
+public static class CrossoverPlannerGenerators
+{
+    private static readonly int[] Rates = [48_000, 96_000, 192_000];
+
+    /// <summary>A midbass↔midrange or mid↔tweeter junction whose plants are analytic Butterworth edges plus delays.</summary>
+    public static Arbitrary<UpperJunctionCase> UpperJunctions() =>
+        Arb.From(
+            from midbassMid in Arb.Generate<bool>()
+            from lowerCorner in Gen.Choose(150, 600)
+            from upperCorner in Gen.Choose(150, 600)
+            from leftDelay in Gen.Choose(0, 30)
+            from rightDelay in Gen.Choose(0, 30)
+            from points in Gen.Choose(1, 3)
+            select BuildUpper(
+                midbassMid ? JunctionClass.MidbassMid : JunctionClass.MidTweeter,
+                lowerCorner, upperCorner, leftDelay / 100.0, rightDelay / 100.0, points));
+
+    /// <summary>A table of two-sided scores whose fields span wide ranges and include exact repeats.</summary>
+    public static Arbitrary<MinimaxCase> MinimaxTables() =>
+        Arb.From(
+            from count in Gen.Choose(1, 6)
+            from rows in Gen.ArrayOf(count, Scores())
+            select new MinimaxCase(rows.Select((row, index) => row with { Key = $"c{index}" }).ToArray()));
+
+    /// <summary>A crossing between 40 Hz and 5 kHz and one of the processor's rates.</summary>
+    public static Arbitrary<Lr24Case> Lr24Pairs() =>
+        Arb.From(
+            from crossing in Gen.Choose(40, 5_000)
+            from rate in Gen.Elements(Rates)
+            select new Lr24Case(crossing, rate));
+
+    /// <summary>The first side's mandatory points p1–p9 and the second's p1–p9, as a junction's points.
+    /// </summary>
+    public static UpperJunctionCase BuildUpper(
+        JunctionClass junction, double lowerCornerHz, double upperCornerHz, double leftDelayMs, double rightDelayMs, int points)
+    {
+        int rate = CrossoverCandidateSpace.ProcessorSampleRateHz;
+        string[] ids = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9"];
+        var left = new List<UpperJunctionPoint>(points);
+        var right = new List<UpperJunctionPoint>(points);
+        for (int i = 0; i < points; i++)
+        {
+            left.Add(PointAt(ids[i], junction, lowerCornerHz, upperCornerHz, leftDelayMs, rate));
+            right.Add(PointAt(ids[i + 5], junction, lowerCornerHz, upperCornerHz, rightDelayMs, rate));
+        }
+
+        return new UpperJunctionCase(junction, left, right, leftDelayMs, rightDelayMs);
+    }
+
+    private static UpperJunctionPoint PointAt(
+        string pointId, JunctionClass junction, double lowerCornerHz, double upperCornerHz, double delayMs, int rate)
+    {
+        var lowPass = new CrossoverSpec(
+            CrossoverKind.LowPass,
+            LowPassEdge: new CrossoverEdge(CrossoverFilterFamily.Butterworth, lowerCornerHz, 24));
+        var highPass = new CrossoverSpec(
+            CrossoverKind.HighPass,
+            HighPassEdge: new CrossoverEdge(CrossoverFilterFamily.Butterworth, upperCornerHz, 24));
+        WayPlant lower = new(pointId, delayMs, On(junction, hz => CrossoverFilter.Response(lowPass, hz, rate) *
+            Phase(hz, delayMs)));
+        WayPlant upper = new(pointId, delayMs, On(junction, hz => CrossoverFilter.Response(highPass, hz, rate) *
+            Phase(hz, delayMs)));
+        return new UpperJunctionPoint(lower, upper);
+    }
+
+    private static System.Numerics.Complex Phase(double hz, double delayMs) =>
+        System.Numerics.Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * delayMs / 1000.0);
+
+    private static PointSpectrum On(JunctionClass junction, Func<double, System.Numerics.Complex> response)
+    {
+        double[] grid = JunctionReader.GridOf(junction);
+        var values = new System.Numerics.Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            values[i] = response(grid[i]);
+        }
+
+        return new PointSpectrum(Array.AsReadOnly(grid), Array.AsReadOnly(values), CrossoverCandidateSpace.ProcessorSampleRateHz);
+    }
+
+    private static Gen<SideScores> Scores() =>
+        from left in Gen.Choose(-400, 400)
+        from right in Gen.Choose(-400, 400)
+        from same in Arb.Generate<bool>()
+        select new SideScores("c", left / 100.0, same ? left / 100.0 : right / 100.0);
+}

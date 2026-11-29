@@ -109,7 +109,7 @@ public sealed record SubCandidatesRequest(
 /// it through <see cref="SubIntegrationSolver"/> (Req. 14.1–14.11). The handler is static so tests call it without a
 /// server.
 /// </summary>
-public static class WizardEndpoints
+public static partial class WizardEndpoints
 {
     /// <summary>Problem code of a request the project cannot serve.</summary>
     public const string InvalidRequestCode = "INVALID_REQUEST";
@@ -384,9 +384,9 @@ public static class WizardEndpoints
     private static BuiltSide PairCaptures(
         ProjectSnapshot project, IReadOnlyList<CaptureDocument> documents, string roundId, ChannelSetup midbass,
         DeviceProfile profile, Dictionary<string, CaptureDocument> subByPoint, Dictionary<string, CaptureDocument> midByPoint,
-        List<SideRefusal>? existingRefusals = null)
+        List<SideRefusal>? existingRefusals = null, JunctionClass? junctionClass = null)
     {
-        JunctionClass junction = JunctionClass.Bass;
+        JunctionClass junction = junctionClass ?? JunctionClass.Bass;
         var refusals = existingRefusals ?? new List<SideRefusal>();
         var points = new List<JunctionPoint>(subByPoint.Count);
         foreach ((string pointId, CaptureDocument subCapture) in subByPoint)
