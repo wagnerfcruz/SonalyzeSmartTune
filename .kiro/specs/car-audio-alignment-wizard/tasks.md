@@ -244,73 +244,73 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 11.7**
 
-- [ ] 9. Marco B — Impressão elétrica do STEG e checkpoint do Marco B
-  - [ ] 9.1 Implementar o plano e o modo de medição elétrica
+- [x] 9. Marco B — Impressão elétrica do STEG e checkpoint do Marco B
+  - [x] 9.1 Implementar o plano e o modo de medição elétrica
     - `backend/Resonalyze.Tuning/Fingerprint/FingerprintPlan.cs` com as configurações de teste do design; `NativeCaptureService` com `Kind = Electrical` (sem calibração e com limiares elétricos)
     - _Requirements: 12.1_
-  - [ ] 9.2 Implementar o `ElectricalFingerprintFitter`
+  - [x] 9.2 Implementar o `ElectricalFingerprintFitter`
     - Ajuste de filtros (família, inclinação, frequência, ganho e atraso residual, com fator de canto Bessel), de leis de rotação (all-pass no crossover de ordem 1 ou 2 com Q livre, referência fixa e rotação constante) e de all-pass; erros em dB e graus; aprovação com até 0,5 dB RMS e 5° RMS
     - _Requirements: 12.2, 12.3, 12.4, 12.5, 12.6_
-  - [ ] 9.3 Aplicar as leis verificadas ao perfil e à simulação
+  - [x] 9.3 Aplicar as leis verificadas ao perfil e à simulação
     - `DeviceProfile.WithFingerprint`; `IPhaseRotationLaw` com `HelixLaw` sobre `PhaseRotationControl`; `PhaseControlPolicy` (rotações candidatas no passo do perfil só com lei "verificado", validação de rotação e custo de group delay abaixo de 200 Hz)
     - _Requirements: 1.7, 12.5, 12.7_
-  - [ ] 9.4 Criar os endpoints e o painel da impressão elétrica
+  - [x] 9.4 Criar os endpoints e o painel da impressão elétrica
     - `backend/Resonalyze.Api/Endpoints/FingerprintEndpoints.cs` (`plan`, `measure` e `fit`); painel na Area_Medir com instruções de ligação, lista de configurações, resultados, erros e status
     - _Requirements: 12.1, 12.2, 12.6_
-  - [ ] 9.5 Escrever os testes de exemplo da impressão elétrica
+  - [x] 9.5 Escrever os testes de exemplo da impressão elétrica
     - Erro de 0,4 dB e 4° vira "verificado"; erro de 8° mantém o status e mostra a melhor hipótese; capturas elétricas pelo `FakeAudioBackend`; plano padrão em português; custo de 180° em 500 Hz perto de 0,64 ms
     - _Requirements: 1.7, 12.1, 12.5, 12.6, 26.1_
-  - [ ] 9.6 Escrever o teste de propriedade da recuperação de filtros e leis
+  - [x] 9.6 Escrever o teste de propriedade da recuperação de filtros e leis
     - **Property 21: Impressão elétrica recupera filtros e leis**
     - **Validates: Requirements 12.2, 12.3, 12.4, 12.8, 12.9**
-  - [ ] 9.7 Escrever o teste de propriedade da política de rotação
+  - [x] 9.7 Escrever o teste de propriedade da política de rotação
     - **Property 22: Rotação e all-pass só com lei verificada**
     - **Validates: Requirements 12.7, 14.10, 22.6**
-  - [ ] 9.8 Checkpoint do Marco B
+  - [x] 9.8 Checkpoint do Marco B
     - Rodar as suítes completas: `dotnet test backend/Resonalyze.Tests`, `npm --prefix frontend test`, `npm --prefix frontend run typecheck` e `npm --prefix frontend run build`; corrigir regressões; confirmar os critérios de aceitação dos Requisitos 9 a 12
     - Ensure all tests pass, ask the user if questions arise.
     - _Requirements: 9.1, 10.1, 11.8, 12.5, 26.2_
 
-- [ ] 10. Marco C — Solucionador da junção sub↔midbass
-  - [ ] 10.1 Implementar a leitura de decisão e as classes de junção
+- [x] 10. Marco C — Solucionador da junção sub↔midbass
+  - [x] 10.1 Implementar a leitura de decisão e as classes de junção
     - `backend/Resonalyze.Tuning/Junctions/JunctionReader.cs` e `JunctionClass.cs`: janelas do método abaixo e a partir de 1 kHz, média vetorial de 1/6 de oitava, 96 pontos por oitava e as classes grave, midbass-mid e mid-tweeter
     - Na entrada, identificar grandeza e ponto físico por captura. Após os portões da T8, somar vias apenas no mesmo ponto com IR complexa e referência temporal comum. Recusar magnitude estatística (MMM) e IR de fase mínima para decisões de fase.
     - _Requirements: 13.12, 13.15_
-  - [ ] 10.2 Implementar `JunctionMetrics` e `CandidateRanking`
+  - [x] 10.2 Implementar `JunctionMetrics` e `CandidateRanking`
     - Cruzamento, Largura_30, Perda_de_Soma, Vale, Nulo_Robusto, soma de potência com o pior grupo de ouvido e Margem com centro de platô; ordenação com quase-empate pelo líder, polaridade normal, limite de Vale e marcação "abaixo do limite de vale"
     - Acrescentar à leitura dos candidatos o atraso de grupo residual entre as vias na sobreposição útil, com mediana, dispersão e pior caso em ms ou motivo de indisponibilidade. Usar a métrica no diagnóstico da T14, preservando a ordenação prevista.
     - _Requirements: 13.1, 13.2, 13.3, 13.4, 13.5, 13.6, 13.7, 13.8, 13.9, 13.10, 13.11, 13.16_
-  - [ ] 10.3 Implementar o `ChainSimulator`
+  - [x] 10.3 Implementar o `ChainSimulator`
     - Planta (Captura com a cadeia declarada descontada) × filtros na taxa do processador × polaridade × ganho × e^(−j2πfτ) × rotação pela `IPhaseRotationLaw`; a mesma função atende o motor e o ajuste fino
     - Representar no ChannelConfig e nos DTOs persistidos o banco PEQ ordenado por slot, com PeqBandType, Hz, dB, Q e convenção, bypass e origem da declaração. Propagar os estados desconhecido, vazio confirmado e conhecido por DeclaredChain.From, ChainResponse, ChainMagnitude e IsTransparent. Abrir projetos v1 com campo ausente como desconhecido.
     - Registrar por captura os estágios já compensados, taxa de realização e revisão do perfil/lei. Dividir somente pelos estágios residuais, inclusive quando NativeCaptureService já removeu o HPF. Usar a mesma IPhaseRotationLaw validada na T9 no desconto e na síntese de uma rotação.
     - _Requirements: 11.6, 13.1, 11.11, 11.12_
-  - [ ] 10.4 Implementar a triangulação de chegada do sub
+  - [x] 10.4 Implementar a triangulação de chegada do sub
     - `ArrivalTriangulation.Read`: 30–100 Hz, gate de 30 ms, pico, bordas de −20 e −30 dB e pico do envelope; dispersão de até 0,15 ms é "confiável", acima disso é "mal-posto" com os estimadores esvaziados
     - _Requirements: 14.3, 14.4_
-  - [ ] 10.5 Implementar o `SubIntegrationSolver`
+  - [x] 10.5 Implementar o `SubIntegrationSolver`
     - Busca conjunta de nível (−6 a +12 dB em passos de 2), polaridade e deslocamento do bloco frontal em ticks (grosso de 0,2 ms e fino de 0,01 ms) nos dois lados com pior caso; vazamento escalado; normalização com o sub em 0; descarte acima do teto; rótulos de Salto_de_Ciclo com sentido e confirmação; desvio da trena em σ (padrão 1,0 ms) com aviso acima de 3σ; rotação e all-pass pela `PhaseControlPolicy` com custo de group delay; top-3 distintos; aviso do subsônico; `POST /api/wizard/sub-candidates` em `backend/Resonalyze.Api/Endpoints/WizardEndpoints.cs`
     - _Requirements: 14.1, 14.2, 14.5, 14.6, 14.7, 14.8, 14.9, 14.10, 14.11, 14.12, 25.5_
-  - [ ] 10.6 Creditar os métodos de junção
+  - [x] 10.6 Creditar os métodos de junção
     - Seção em `THIRD-PARTY-NOTICES.md` para os métodos reimplementados do autosound-tuning-skill (código MIT © 2026 ayukhno; documentação CC BY-SA 4.0 parafraseada): Largura_30, Margem, quase-empate, Nulo_Robusto, vazamento, classes de junção, soma de potência e triangulação; nota de que nada do HOLMImpulse é usado
     - _Requirements: 26.7, 26.8_
-  - [ ] 10.7 Escrever os testes de exemplo do solucionador
+  - [x] 10.7 Escrever os testes de exemplo do solucionador
     - Ambiguidade de um ciclo resolvida (candidato verdadeiro em primeiro e o de ±1 ciclo rotulado); robustez com ±1 cm de jitter em 5 a 9 pontos (10 sorteios com semente, delay do sub dentro de 0,10 ms); caso de filtro esquecido detectado; veredito "mal-posto" para o sub; inviabilidade acima de 20 ms; aviso da trena; o pior lado decide; as janelas de leitura excluem uma reflexão em +600 ms
     - Cobrir v1 sem banco, vazio confirmado, notch ativo e bypass. Conferir a recuperação nos bins válidos e a mesma soma para IR intacta ou já compensada do HPF. Exercitar rotação conhecida/desconhecida, recusa de pontos distintos, MMM e fase mínima, e atraso residual conhecido ou indisponível.
     - _Requirements: 13.2, 13.12, 14.1, 14.2, 14.3, 14.4, 14.7, 14.9, 14.12, 25.1, 11.11, 11.12, 13.15, 13.16_
-  - [ ] 10.8 Escrever o teste de propriedade dos limites das métricas
+  - [x] 10.8 Escrever o teste de propriedade dos limites das métricas
     - **Property 23: Limites das métricas de junção**
     - **Validates: Requirements 13.1, 13.7, 13.10, 13.11, 13.13, 13.14**
-  - [ ] 10.9 Escrever o teste de propriedade da Margem
+  - [x] 10.9 Escrever o teste de propriedade da Margem
     - **Property 24: Definição da Margem**
     - **Validates: Requirements 13.3**
-  - [ ] 10.10 Escrever o teste de propriedade da ordenação
+  - [x] 10.10 Escrever o teste de propriedade da ordenação
     - **Property 25: Ordenação dos candidatos**
     - **Validates: Requirements 13.4, 13.5, 13.6, 13.8, 13.9**
-  - [ ] 10.11 Escrever o teste de propriedade dos candidatos do sub
+  - [x] 10.11 Escrever o teste de propriedade dos candidatos do sub
     - **Property 26: Candidatos do sub válidos e determinísticos**
     - **Validates: Requirements 2.4, 14.6, 14.7, 14.11, 14.13, 16.6, 25.4, 25.5**
-  - [ ] 10.12 Escrever o teste de propriedade dos rótulos de Salto_de_Ciclo
+  - [x] 10.12 Escrever o teste de propriedade dos rótulos de Salto_de_Ciclo
     - **Property 27: Rotulagem de Salto_de_Ciclo**
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 14.5**
