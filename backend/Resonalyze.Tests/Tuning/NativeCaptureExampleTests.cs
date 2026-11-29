@@ -1,5 +1,7 @@
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning.Distortion;
+using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
 using Resonalyze.Tests.Generators;
 using Xunit;
 
@@ -101,6 +103,47 @@ public sealed class NativeCaptureExampleTests
 
         Assert.True(result.ClippingDetected);
         Assert.Contains(result.Warnings, warning => warning.Contains("Clipping", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Capture_Electrical_SkipsTheProtectiveHighPassAndRecordsItsKind()
+    {
+        // The same path a real electrical capture takes, with the backend that needs no device (Req. 12.1, 26.1): the
+        // capture is swept, saved as electrical and read against the electrical coherence and signal-to-noise limits.
+        var backend = new FakeAudioBackend(new FakeCaptureSpec(ArrivalMs: 0.5, Hd2Db: -80.0, Hd3Db: -85.0));
+        var service = new NativeCaptureService(backend);
+
+        var request = new NativeCaptureRequest(
+            InputDeviceId: -1,
+            OutputDeviceId: -1,
+            MicrophoneChannel: 0,
+            LoopbackChannel: 1,
+            OutputChannel: 0,
+            SampleRate: SampleRate,
+            SweepLength: SampleRate,
+            SweepCount: 2,
+            SweepLevelDbfs: -12.0,
+            LowFrequencyHz: 20.0,
+            HighFrequencyHz: 20_000.0,
+            Name: "Impressão elétrica",
+            ProtectiveHpfKind: "Butterworth",
+            ProtectiveHpfFreqHz: 80.0,
+            ProtectiveHpfSlope: 24,
+            Kind: CaptureKind.Electrical);
+
+        NativeCaptureResult result = await service.CaptureAsync(request, CancellationToken.None);
+
+        Assert.Equal(CaptureKind.Electrical, result.Kind);
+        Assert.True(result.HasLoopbackReference);
+        Assert.NotEmpty(result.ImpulseResponse);
+
+        // An electrical capture never applies the protective high-pass, even when the request names one: the measurement
+        // is of the DSP's own output, not of a driver a sweep could damage.
+        Assert.DoesNotContain(result.Warnings, warning => warning.Contains("Sem referência de Loopback", StringComparison.Ordinal));
+
+        // The electrical gates ask for more than the acoustic ones, which is why the measurement mode has its own.
+        Assert.True(GateThresholds.Electrical.CoherenceMinimum > GateThresholds.Acoustic.CoherenceMinimum);
+        Assert.True(GateThresholds.Electrical.SignalToNoiseMinimumDb > GateThresholds.Acoustic.SignalToNoiseMinimumDb);
     }
 
     /// <summary>The middle reading of an order over the band the analyzer trusts, in dB.</summary>

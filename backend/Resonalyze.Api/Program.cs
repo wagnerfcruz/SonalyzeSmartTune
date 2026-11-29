@@ -49,6 +49,8 @@ app.MapProjectEndpoints();
 app.MapAnalysisEndpoints();
 app.MapImportEndpoints();
 app.MapQualityEndpoints();
+app.MapFingerprintEndpoints();
+app.MapWizardEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {
@@ -111,7 +113,9 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, Nat
         RoundId: req.Rodada,
         ProtectiveHpfKind: req.ProtectiveHpfKind,
         ProtectiveHpfFreqHz: req.ProtectiveHpfFreqHz,
-        ProtectiveHpfSlope: req.ProtectiveHpfSlope);
+        ProtectiveHpfSlope: req.ProtectiveHpfSlope,
+        ProfileRevision: $"preset:{session.GetSnapshot().Profile.PresetId}",
+        RotationLawRevision: Resonalyze.Tuning.Fingerprint.PhaseRotationLaws.RevisionOf(session.GetSnapshot().Profile));
 
     try
     {
@@ -164,7 +168,8 @@ app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, Nat
             pointId: req.Ponto,
             roundId: req.Rodada,
             distortion: captured.Distortion,
-            quality: verdict);
+            quality: verdict,
+            processing: captured.Processing);
 
         MeasurementDisplayDto display = MeasurementSessionStore.BuildDisplayDto(
             stored,

@@ -62,6 +62,9 @@ public enum ConfigKind
 /// <param name="AllPass">The active all-pass; null when off.</param>
 /// <param name="FiltersDeclared">The user declared this channel's active filters for the version, "no filter" included
 /// (Req. 11.4). Captures of a channel without declared filters fail the quality gate (Req. 11.5).</param>
+/// <param name="PeqBank">The channel's declared PEQ bank; null in a project written before the bank was recorded, which
+/// reads as <see cref="PeqDeclarationState.Unknown"/> and keeps a prediction that depends on it indeterminate
+/// (Req. 11.11).</param>
 public sealed record ChannelConfig(
     string ChannelId,
     double DelayMs,
@@ -71,7 +74,8 @@ public sealed record ChannelConfig(
     FilterSetting? LowPass,
     double? RotationDegrees,
     AllPassSetting? AllPass,
-    bool FiltersDeclared);
+    bool FiltersDeclared,
+    DeclaredPeqBank? PeqBank = null);
 
 /// <summary>An all-pass as dialled on the DSP.</summary>
 /// <param name="Order">The section order: 1 or 2.</param>

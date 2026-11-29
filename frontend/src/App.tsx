@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import './App.css';
 import './styles/tokens.css';
 import './areas/areas.css';
@@ -20,6 +20,7 @@ import { CAR_SPEAKER_SEQUENCE } from './measurement/speakerSequence';
 import { buildCaptureRequest, DEFAULT_SWEEP_SETTINGS } from './measurement/sweepSettings';
 import type { SweepSettings } from './measurement/sweepSettings';
 import { toMeasurementRecord } from './measurement/mapping';
+import type { FingerprintCapture, FingerprintFitResult, FingerprintPlan } from './features/fingerprint/types';
 import type { MeasurementDto } from './measurement/mapping';
 
 const API_BASE = 'http://127.0.0.1:5050';
@@ -77,6 +78,66 @@ function App() {
   const [showExcessPhase, setShowExcessPhase] = useState<boolean>(false);
   const [showCoherence, setShowCoherence] = useState<boolean>(true);
   const [smoothingCode, setSmoothingCode] = useState<number>(6);
+
+  // The electrical-fingerprint captures of this session, by sheet entry (Req. 12.1).
+  const [fingerprintCaptures, setFingerprintCaptures] = useState<FingerprintCapture[]>([]);
+  const [fingerprintPlan, setFingerprintPlan] = useState<FingerprintPlan | null>(null);
+
+  // The sheet the panel lists; read once when the app opens, from the open project's profile (Req. 12.1).
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API_BASE}/api/fingerprint/plan`, { method: 'POST', signal: controller.signal })
+      .then((response) => (response.ok ? (response.json() as Promise<FingerprintPlan>) : Promise.reject(response)))
+      .then((loaded) => setFingerprintPlan(loaded))
+      .catch(() => {
+        // The panel says it could not load the sheet; the rest of the Medir area is unaffected.
+      });
+    return () => controller.abort();
+  }, []);
+
+  /** Captures one configuration of the electrical-fingerprint sheet. */
+  const fingerprintMeasure = async (stepId: string) => {
+    const response = await fetch(`${API_BASE}/api/fingerprint/measure`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stepId,
+        inputDeviceId: inDevice,
+        outputDeviceId: outDevice,
+        outputChannel: outChan,
+        micChan,
+        loopbackChannel: loopChan
+      })
+    });
+    if (!response.ok) {
+      const problem = (await response.json().catch(() => null)) as { mensagem?: string; detail?: string } | null;
+      throw new Error(problem?.mensagem ?? problem?.detail ?? `A API respondeu com HTTP ${response.status}.`);
+    }
+    const capture = (await response.json()) as FingerprintCapture;
+    setFingerprintCaptures((prev) => [...prev.filter((entry) => entry.stepId !== capture.stepId), capture]);
+  };
+
+  /** Fits the electrical captures and verifies the profile's facts within the limits (Req. 12.2, 12.6). */
+  const fingerprintFit = async (): Promise<FingerprintFitResult> => {
+    const response = await fetch(`${API_BASE}/api/fingerprint/fit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        captures: fingerprintCaptures.map((capture) => ({ stepId: capture.stepId, captureId: capture.captureId }))
+      })
+    });
+    if (!response.ok) {
+      const problem = (await response.json().catch(() => null)) as { mensagem?: string; detail?: string } | null;
+      throw new Error(problem?.mensagem ?? problem?.detail ?? `A API respondeu com HTTP ${response.status}.`);
+    }
+    const result = (await response.json()) as FingerprintFitResult;
+    setMeasureStatus(
+      result.fits.some((fit) => fit.verified)
+        ? `Impressão elétrica: ${result.fits.filter((fit) => fit.verified).length} fato(s) verificado(s).`
+        : 'Impressão elétrica ajustada; nenhum fato ficou dentro do limite.'
+    );
+    return result;
+  };
 
   const changeSettings = (patch: Partial<SweepSettings>) =>
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -328,6 +389,7 @@ function App() {
               setOutChan,
               onSummaryChange: setAudioSummary
             }}
+            fingerprintApiBase={API_BASE}
             onSelectStep={selectSequenceStep}
             onCustomNameChange={setCustomChannelName}
             onAutoAdvanceChange={setAutoAdvanceSequence}
@@ -340,6 +402,10 @@ function App() {
             }
             onRename={(id, name) => setHistory((prev) => prev.map((h) => (h.id === id ? { ...h, name } : h)))}
             onRemove={(id) => setHistory((prev) => prev.filter((h) => h.id !== id))}
+            fingerprintPlan={fingerprintPlan}
+            fingerprintCaptures={fingerprintCaptures}
+            onFingerprintMeasure={fingerprintMeasure}
+            onFingerprintFit={fingerprintFit}
           />
         )}
 

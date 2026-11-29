@@ -33,6 +33,12 @@ namespace Resonalyze.Tuning.Projects;
 /// <param name="Distortion">The harmonic distortion of a native capture (Req. 8.2); null when not analyzed, as for REW
 /// imports (Req. 9.8).</param>
 /// <param name="CreatedUtc">When the capture was taken or imported, in UTC.</param>
+/// <param name="Processing">The electrical stages already removed from the impulse, and the profile and law revisions the
+/// removal used; null for a capture taken without such compensation (Req. 11.12).</param>
+/// <param name="Quantity">What the capture is a magnitude of, for a statistical or non-phase capture; null for a complex
+/// measurement.</param>
+/// <param name="GroupId">The channel or group the capture measured, when it is a sum; null for a single channel.</param>
+/// <param name="MemberChannelIds">The channels that played in the capture, for a sum; null for a single channel.</param>
 public sealed record CaptureDocument(
     string Id,
     string ChannelId,
@@ -55,7 +61,55 @@ public sealed record CaptureDocument(
     bool? Clipping,
     QualityVerdict? Quality,
     DistortionRecord? Distortion,
-    DateTimeOffset CreatedUtc);
+    DateTimeOffset CreatedUtc,
+    CaptureProcessing? Processing = null,
+    string? Quantity = null,
+    string? GroupId = null,
+    IReadOnlyList<string>? MemberChannelIds = null);
+
+/// <summary>
+/// The electrical stages already removed from a capture, and the revisions that describe the removal (Req. 11.12): what a
+/// later prediction must NOT divide out again. A capture taken through the native path with a protective high-pass
+/// compensated has that stage listed, so the deembedding removes only what is still in it.
+/// </summary>
+/// <param name="CompensatedStageIds">The stages already removed, by <see cref="StageIds"/>.</param>
+/// <param name="RealizationRateHz">The rate the electrical compensation was realized at, in Hz.</param>
+/// <param name="ProfileRevision">A stable string naming the profile the compensation was made with.</param>
+/// <param name="RotationLawRevision">A stable string naming the rotation law used, when a rotation was among the stages;
+/// null otherwise.</param>
+public sealed record CaptureProcessing(
+    IReadOnlyList<string> CompensatedStageIds,
+    int RealizationRateHz,
+    string ProfileRevision,
+    string? RotationLawRevision = null)
+{
+    /// <summary>No stage removed: the capture is whole.</summary>
+    public static CaptureProcessing None(int realizationRateHz) =>
+        new(Array.Empty<string>(), realizationRateHz, string.Empty);
+
+    /// <summary>True when <paramref name="stageId"/> was already removed from the capture.</summary>
+    public bool HasCompensated(string stageId) => CompensatedStageIds.Contains(stageId, StringComparer.Ordinal);
+}
+
+/// <summary>The ids of the stages a capture can record as already removed.</summary>
+public static class StageIds
+{
+    /// <summary>The protective high-pass <see cref="Resonalyze.Api.Services.NativeCaptureService"/> applies to a native
+    /// capture.</summary>
+    public const string ProtectiveHighPass = "protectiveHighPass";
+
+    /// <summary>The declared crossovers the capture was taken through.</summary>
+    public const string Crossover = "crossover";
+
+    /// <summary>The phase rotation the capture was taken through.</summary>
+    public const string Rotation = "rotation";
+
+    /// <summary>The dialled all-pass the capture was taken through.</summary>
+    public const string AllPass = "allPass";
+
+    /// <summary>The declared PEQ bank the capture was taken through.</summary>
+    public const string PeqBank = "peqBank";
+}
 
 /// <summary>Where a capture or a round comes from. Stored and exchanged as text.</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<CaptureSource>))]

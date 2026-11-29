@@ -39,6 +39,8 @@ public sealed class DeviceProfile
         AllPass = Resolve(DeviceFactKeys.AllPass, Unverified(catalog.AllPass));
         AllPassLaw = Resolve(DeviceFactKeys.AllPassLaw, catalog.AllPassLaw);
         OutputGain = Resolve(DeviceFactKeys.GainRange, catalog.OutputGain);
+        BesselCornerScale = Resolve(
+            DeviceFactKeys.BesselCornerScale, catalog.BesselCornerScale ?? Unverified(1.0));
 
         Facts = new ReadOnlyDictionary<string, DeviceFact<object?>>(
             new Dictionary<string, DeviceFact<object?>>(StringComparer.Ordinal)
@@ -54,7 +56,8 @@ public sealed class DeviceProfile
                 [DeviceFactKeys.RotationLaw] = Boxed(RotationLaw),
                 [DeviceFactKeys.AllPass] = Boxed(AllPass),
                 [DeviceFactKeys.AllPassLaw] = Boxed(AllPassLaw),
-                [DeviceFactKeys.GainRange] = Boxed(OutputGain)
+                [DeviceFactKeys.GainRange] = Boxed(OutputGain),
+                [DeviceFactKeys.BesselCornerScale] = Boxed(BesselCornerScale)
             });
 
         // Without a stated step the grid keeps the sample-period quantization the engine already uses (Req. 2.9).
@@ -111,6 +114,10 @@ public sealed class DeviceProfile
     public DeviceFact<AllPassLawFact?> AllPassLaw { get; }
 
     public DeviceFact<GainRange> OutputGain { get; }
+
+    /// <summary>The corner a Bessel filter really runs at over the dialled one; 1 until the fingerprint says otherwise
+    /// (Req. 12.2).</summary>
+    public DeviceFact<double> BesselCornerScale { get; }
 
     /// <summary>Every fact by <see cref="DeviceFactKeys"/>, in <see cref="DeviceFactKeys.All"/> order, for display and
     /// storage.</summary>
@@ -191,5 +198,6 @@ public sealed class DeviceProfile
         CrossoverFrequencyStepHz: Unverified(1.0),
         OutputGain: Unverified(GenericGain),
         RotationLaw: Unverified<RotationLawFact?>(null),
-        AllPassLaw: Unverified<AllPassLawFact?>(null));
+        AllPassLaw: Unverified<AllPassLawFact?>(null),
+        BesselCornerScale: Unverified(1.0));
 }

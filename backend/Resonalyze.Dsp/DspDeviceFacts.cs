@@ -62,6 +62,8 @@ public sealed record AllPassLawFact(int Order, double QDefault, double Frequency
 /// <param name="Polarity">0/180° per output.</param>
 /// <param name="PhaseRotation">Rotation over 0–360° per output, in <paramref name="RotationStepDegrees"/> steps.</param>
 /// <param name="AllPass">A dialled all-pass per output.</param>
+/// <param name="BesselCornerScale">The corner a Bessel filter really runs at over the dialled one; 1 assumed until the
+/// electrical fingerprint measures it (Req. 12.2).</param>
 public sealed record DspDeviceFacts(
     IReadOnlyList<(CrossoverFilterFamily Family, IReadOnlyList<int> Slopes)> FilterGrid,
     bool Polarity,
@@ -71,7 +73,8 @@ public sealed record DspDeviceFacts(
     FactDefault<double> CrossoverFrequencyStepHz,
     FactDefault<GainRange> OutputGain,
     FactDefault<RotationLawFact?> RotationLaw,
-    FactDefault<AllPassLawFact?> AllPassLaw)
+    FactDefault<AllPassLawFact?> AllPassLaw,
+    FactDefault<double>? BesselCornerScale = null)
 {
     private const int StegMinSlopeDbPerOctave = 6;
     private const int StegMaxSlopeDbPerOctave = 48;

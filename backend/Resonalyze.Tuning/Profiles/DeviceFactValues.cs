@@ -27,6 +27,10 @@ public static class DeviceFactValues
     private const double MaxLawQ = 20.0;
     private const double MaxAllPassFrequencyScale = 10.0;
 
+    // A Bessel corner a quarter off is already a different filter; the bound keeps a bad fit from stating nonsense.
+    private const double MinBesselCornerScale = 0.5;
+    private const double MaxBesselCornerScale = 2.0;
+
     private const string UnknownCode = "FACT_UNKNOWN";
     private const string MissingCode = "FACT_VALUE_MISSING";
     private const string InvalidCode = "FACT_VALUE_INVALID";
@@ -76,6 +80,10 @@ public static class DeviceFactValues
             DeviceFactKeys.RotationLaw => RotationLaw(value),
             DeviceFactKeys.AllPassLaw => AllPassLaw(value),
             DeviceFactKeys.GainRange => Gain(value),
+            DeviceFactKeys.BesselCornerScale => Bounded(
+                factKey, value, MinBesselCornerScale, MaxBesselCornerScale, lowerExclusive: false,
+                $"O fator de canto Bessel precisa ficar entre {PtBr.Number(MinBesselCornerScale, 2)} e " +
+                $"{PtBr.Number(MaxBesselCornerScale, 2)}."),
             _ => throw new UnreachableException($"No normalizer for fact '{factKey}'.")
         };
     }

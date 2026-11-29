@@ -73,7 +73,11 @@ public static class ProjectMapper
             Clipping: record.ClippingDetected,
             Quality: record.Quality,
             Distortion: record.Distortion,
-            CreatedUtc: ToUtcOffset(record.CreatedAtUtc));
+            CreatedUtc: ToUtcOffset(record.CreatedAtUtc),
+            Processing: record.Processing,
+            Quantity: record.Quantity,
+            GroupId: record.GroupId,
+            MemberChannelIds: record.MemberChannelIds);
     }
 
     /// <summary>Converts every capture in <paramref name="records"/> that carries project metadata into
@@ -150,7 +154,11 @@ public static class ProjectMapper
             Distortion: capture.Distortion,
             Quality: capture.Quality,
             Sum: capture.Sum,
-            CalibrationApplied: capture.CalibrationApplied);
+            CalibrationApplied: capture.CalibrationApplied,
+            Processing: capture.Processing,
+            Quantity: capture.Quantity,
+            GroupId: capture.GroupId,
+            MemberChannelIds: capture.MemberChannelIds);
     }
 
     /// <summary>Restores all <paramref name="captures"/> as session records.</summary>

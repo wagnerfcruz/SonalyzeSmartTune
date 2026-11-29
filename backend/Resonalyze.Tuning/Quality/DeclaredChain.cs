@@ -18,6 +18,8 @@ namespace Resonalyze.Tuning.Quality;
 /// <param name="RotationDegrees">The phase rotation, in degrees; null or zero when off.</param>
 /// <param name="RotationReferenceHz">The crossover the rotation is stated at; the channel's own crossover.</param>
 /// <param name="AllPass">The dialled all-pass; null for none.</param>
+/// <param name="PeqBank">The declared PEQ bank; an unknown bank is not transparent and its prediction is indeterminate
+/// (Req. 11.11).</param>
 public sealed record DeclaredChain(
     FilterSetting? HighPass = null,
     FilterSetting? LowPass = null,
@@ -26,8 +28,12 @@ public sealed record DeclaredChain(
     double DelayMs = 0.0,
     double? RotationDegrees = null,
     double RotationReferenceHz = 0.0,
-    AllPassSetting? AllPass = null)
+    AllPassSetting? AllPass = null,
+    DeclaredPeqBank? PeqBank = null)
 {
+    /// <summary>The bank as the chain reads it: an absent bank is unknown, never empty (Req. 11.11).</summary>
+    public DeclaredPeqBank ResolvedPeqBank => PeqBank ?? DeclaredPeqBank.Unknown;
+
     /// <summary>A channel with nothing dialled: unity gain, no delay, no filter.</summary>
     public static DeclaredChain Transparent { get; } = new();
 
@@ -49,13 +55,16 @@ public sealed record DeclaredChain(
                 ?? config.HighPass?.FrequencyHz
                 ?? config.LowPass?.FrequencyHz
                 ?? 0.0,
-            AllPass: config.AllPass);
+            AllPass: config.AllPass,
+            PeqBank: config.PeqBank);
     }
 
-    /// <summary>True when the chain does nothing: no filter, unity gain, no delay, normal polarity.</summary>
+    /// <summary>True when the chain does nothing: no filter, unity gain, no delay, normal polarity, and a bank that is
+    /// declared transparent. An unknown bank is never transparent — the prediction would be a guess (Req. 11.11).</summary>
     public bool IsTransparent =>
         HighPass is null && LowPass is null && !Invert && GainDb == 0.0 && DelayMs == 0.0 &&
-        (RotationDegrees is not { } degrees || !(degrees > 0.0)) && AllPass is null;
+        (RotationDegrees is not { } degrees || !(degrees > 0.0)) && AllPass is null &&
+        ResolvedPeqBank.IsDeclaredTransparent;
 
     /// <summary>True when a high-pass is declared for the channel; the subsonic detector reads this (Req. 11.7).</summary>
     public bool HasHighPass => HighPass is not null;
@@ -98,11 +107,41 @@ public static class ChainDeembedder
     /// <summary>Bins where the chain is this far down carry no information: |D| below −40 dB.</summary>
     public const double FloorDb = -40.0;
 
+    /// <summary>
+    /// The chain reduced to its residual stages (Req. 11.12): the stages a capture already recorded as removed are taken
+    /// out of it, so the division removes each electrical stage exactly once. A stage is dropped only when the capture
+    /// names it in <see cref="CaptureProcessing.CompensatedStageIds"/>.
+    /// </summary>
+    /// <param name="chain">The chain the round declared.</param>
+    /// <param name="processing">What the capture already had removed; null removes nothing.</param>
+    public static DeclaredChain Residual(DeclaredChain chain, CaptureProcessing? processing)
+    {
+        ArgumentNullException.ThrowIfNull(chain);
+        if (processing is null || processing.CompensatedStageIds.Count == 0)
+        {
+            return chain;
+        }
+
+        bool crossoverRemoved = processing.HasCompensated(StageIds.Crossover);
+        return chain with
+        {
+            HighPass = crossoverRemoved ? null : chain.HighPass,
+            LowPass = crossoverRemoved ? null : chain.LowPass,
+            RotationDegrees = processing.HasCompensated(StageIds.Rotation) ? null : chain.RotationDegrees,
+            AllPass = processing.HasCompensated(StageIds.AllPass) ? null : chain.AllPass,
+            PeqBank = processing.HasCompensated(StageIds.PeqBank) ? DeclaredPeqBank.ConfirmedEmpty : chain.PeqBank
+        };
+    }
+
     /// <summary>The chain's complex response on <paramref name="frequencies"/> at the processor's rate.</summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
     public static Complex[] ChainResponse(
-        IReadOnlyList<double> frequencies, DeclaredChain chain, int processorSampleRateHz)
+        IReadOnlyList<double> frequencies,
+        DeclaredChain chain,
+        int processorSampleRateHz,
+        double besselCornerScale = 1.0,
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw = null)
     {
         ArgumentNullException.ThrowIfNull(frequencies);
         ArgumentNullException.ThrowIfNull(chain);
@@ -112,8 +151,8 @@ public static class ChainDeembedder
                 nameof(processorSampleRateHz), processorSampleRateHz, "The processor sample rate must be positive.");
         }
 
-        CrossoverSpec spec = SpecOf(chain);
-        AllPassSpec? rotation = ResolveRotation(chain, processorSampleRateHz);
+        CrossoverSpec spec = SpecOf(chain, besselCornerScale);
+        AllPassSpec? rotation = ResolveRotation(chain, processorSampleRateHz, rotationLaw);
         AllPassSpec? allPass = chain.AllPass is { } setting
             ? new AllPassSpec(setting.Order == 1 ? AllPassType.FirstOrder : AllPassType.SecondOrder,
                 setting.FrequencyHz, setting.Order == 1 ? 1.0 : setting.Q)
@@ -121,6 +160,16 @@ public static class ChainDeembedder
 
         double gain = Math.Pow(10.0, chain.GainDb / 20.0);
         double sign = chain.Invert ? -1.0 : 1.0;
+
+        // The declared bank's active slots, already restated in the RBJ convention. Their coefficients are computed ONCE
+        // and the whole sweep is multiplied through them, so a bank of ten slots does not rebuild a biquad per bin. A bank
+        // whose state is unknown contributes nothing, because nothing was declared (Req. 11.11).
+        PeqBand[] peqBands = chain.ResolvedPeqBank.ActiveBands();
+        var peqSections = new BiquadCoefficients[peqBands.Length];
+        for (int i = 0; i < peqBands.Length; i++)
+        {
+            peqSections[i] = PeqBiquad.Compute(peqBands[i], processorSampleRateHz);
+        }
 
         var response = new Complex[frequencies.Count];
         for (int i = 0; i < frequencies.Count; i++)
@@ -131,7 +180,14 @@ public static class ChainDeembedder
             {
                 value *= CrossoverFilter.Response(spec, hz, processorSampleRateHz);
             }
-            if (rotation is { } rotationSpec)
+            if (rotationLaw is { } law && chain.RotationDegrees is { } rotatedDegrees &&
+                rotatedDegrees > 0.0 && chain.RotationReferenceHz > 0.0)
+            {
+                // The verified law is the one the division uses, so a constant-angle law applies its phasor exactly as the
+                // synthesis does, and an all-pass law realizes the same filter on both sides (Req. 11.12, 12.7).
+                value *= law.Response(rotatedDegrees, chain.RotationReferenceHz, hz, processorSampleRateHz);
+            }
+            else if (rotation is { } rotationSpec)
             {
                 value *= AllPassFilter.Response(rotationSpec, hz, processorSampleRateHz);
             }
@@ -142,6 +198,11 @@ public static class ChainDeembedder
             if (chain.DelayMs != 0.0)
             {
                 value *= Complex.FromPolarCoordinates(1.0, -2.0 * Math.PI * hz * chain.DelayMs / 1000.0);
+            }
+
+            for (int section = 0; section < peqSections.Length; section++)
+            {
+                value *= BiquadResponse.Evaluate(peqSections[section], hz, processorSampleRateHz);
             }
 
             response[i] = value;
@@ -160,7 +221,10 @@ public static class ChainDeembedder
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
     public static double[] ChainMagnitude(
-        IReadOnlyList<double> frequencies, DeclaredChain chain, int processorSampleRateHz)
+        IReadOnlyList<double> frequencies,
+        DeclaredChain chain,
+        int processorSampleRateHz,
+        double besselCornerScale = 1.0)
     {
         ArgumentNullException.ThrowIfNull(frequencies);
         ArgumentNullException.ThrowIfNull(chain);
@@ -170,18 +234,31 @@ public static class ChainDeembedder
                 nameof(processorSampleRateHz), processorSampleRateHz, "The processor sample rate must be positive.");
         }
 
-        CrossoverSpec spec = SpecOf(chain);
+        CrossoverSpec spec = SpecOf(chain, besselCornerScale);
 
         // Polarity and gain are applied with the same arithmetic as ChainResponse, then taken as a magnitude: |D| is what
         // the −40 dB decision reads, and the sign only ever rotates the phase.
         double magnitude = Math.Abs((chain.Invert ? -1.0 : 1.0) * Math.Pow(10.0, chain.GainDb / 20.0));
 
+        PeqBand[] peqBands = chain.ResolvedPeqBank.ActiveBands();
+        var peqSections = new BiquadCoefficients[peqBands.Length];
+        for (int i = 0; i < peqBands.Length; i++)
+        {
+            peqSections[i] = PeqBiquad.Compute(peqBands[i], processorSampleRateHz);
+        }
+
         var magnitudes = new double[frequencies.Count];
         for (int i = 0; i < frequencies.Count; i++)
         {
-            magnitudes[i] = spec.Kind == CrossoverKind.Off
+            double bin = spec.Kind == CrossoverKind.Off
                 ? magnitude
                 : magnitude * CrossoverFilter.Response(spec, frequencies[i], processorSampleRateHz).Magnitude;
+            for (int section = 0; section < peqSections.Length; section++)
+            {
+                bin *= BiquadResponse.Evaluate(peqSections[section], frequencies[i], processorSampleRateHz).Magnitude;
+            }
+
+            magnitudes[i] = bin;
         }
 
         return magnitudes;
@@ -198,7 +275,9 @@ public static class ChainDeembedder
         IReadOnlyList<Complex> spectrum,
         IReadOnlyList<double> frequencies,
         DeclaredChain chain,
-        int processorSampleRateHz)
+        int processorSampleRateHz,
+        double besselCornerScale = 1.0,
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw = null)
     {
         ArgumentNullException.ThrowIfNull(spectrum);
         ArgumentNullException.ThrowIfNull(frequencies);
@@ -209,8 +288,9 @@ public static class ChainDeembedder
                 "O espectro e a grade de frequências precisam ter o mesmo tamanho.", nameof(frequencies));
         }
 
-        Complex[] chainResponse = ChainResponse(frequencies, chain, processorSampleRateHz);
-        double[] floorDecisions = ChainMagnitude(frequencies, chain, processorSampleRateHz);
+        Complex[] chainResponse = ChainResponse(
+            frequencies, chain, processorSampleRateHz, besselCornerScale, rotationLaw);
+        double[] floorDecisions = ChainMagnitude(frequencies, chain, processorSampleRateHz, besselCornerScale);
         double floorAmplitude = Math.Pow(10.0, FloorDb / 20.0);
 
         var plant = new Complex?[spectrum.Count];
@@ -257,13 +337,20 @@ public static class ChainDeembedder
         return double.IsNaN(low) ? null : (low, high);
     }
 
-    private static CrossoverSpec SpecOf(DeclaredChain chain)
+    private static CrossoverSpec SpecOf(DeclaredChain chain, double besselCornerScale)
     {
+        double scale = double.IsFinite(besselCornerScale) && besselCornerScale > 0.0 ? besselCornerScale : 1.0;
+
+        // A Bessel edge runs at its dialled corner times the profile's verified corner scale, so the divisor is the filter
+        // the unit really plays (Req. 12.2, 11.12). The other families are realized exactly.
+        static double Corner(FilterSetting filter, double scale) =>
+            filter.Family == CrossoverFilterFamily.Bessel ? filter.FrequencyHz * scale : filter.FrequencyHz;
+
         CrossoverEdge? lowPass = chain.LowPass is { } lp
-            ? new CrossoverEdge(lp.Family, lp.FrequencyHz, lp.SlopeDbPerOctave)
+            ? new CrossoverEdge(lp.Family, Corner(lp, scale), lp.SlopeDbPerOctave)
             : null;
         CrossoverEdge? highPass = chain.HighPass is { } hp
-            ? new CrossoverEdge(hp.Family, hp.FrequencyHz, hp.SlopeDbPerOctave)
+            ? new CrossoverEdge(hp.Family, Corner(hp, scale), hp.SlopeDbPerOctave)
             : null;
 
         return (lowPass, highPass) switch
@@ -275,11 +362,21 @@ public static class ChainDeembedder
         };
     }
 
-    private static AllPassSpec? ResolveRotation(DeclaredChain chain, int processorSampleRateHz)
+    private static AllPassSpec? ResolveRotation(
+        DeclaredChain chain,
+        int processorSampleRateHz,
+        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw)
     {
         if (chain.RotationDegrees is not { } degrees || !(degrees > 0.0) || !(chain.RotationReferenceHz > 0.0))
         {
             return null;
+        }
+
+        // With a verified law, the rotation is whatever that law realizes; without one, the app's own model of the control
+        // (the Helix law) stands in, which is all a chain with no rotation can be divided by (Req. 12.7).
+        if (rotationLaw is { } law)
+        {
+            return law.Realize(degrees, chain.RotationReferenceHz, processorSampleRateHz);
         }
 
         var rotation = new PhaseRotationSpec(degrees, chain.RotationReferenceHz);

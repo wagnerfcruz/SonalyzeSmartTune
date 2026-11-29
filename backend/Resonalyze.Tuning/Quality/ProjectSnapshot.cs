@@ -62,6 +62,27 @@ public sealed record ProjectSnapshot(
         return config is null ? DeclaredChain.Transparent : DeclaredChain.From(config);
     }
 
+    /// <summary>
+    /// The residual chain of <paramref name="channelId"/> in <paramref name="roundId"/>: the declared chain with the
+    /// stages the capture <paramref name="captureId"/> already had removed taken out, so a division removes each
+    /// electrical stage once (Req. 11.12). Without a capture id it is the whole declared chain.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">A capture in <paramref name="captures"/> is null.</exception>
+    public DeclaredChain ResidualChainFor(string? roundId, string? channelId, string? captureId, IReadOnlyList<CaptureDocument> captures)
+    {
+        ArgumentNullException.ThrowIfNull(captures);
+
+        DeclaredChain chain = DeclaredChainFor(roundId, channelId);
+        if (string.IsNullOrWhiteSpace(captureId))
+        {
+            return chain;
+        }
+
+        CaptureDocument? capture = captures
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, captureId, StringComparison.Ordinal));
+        return ChainDeembedder.Residual(chain, capture?.Processing);
+    }
+
     /// <summary>The channel's setup by id; null when the car has none.</summary>
     public ChannelSetup? Channel(string? channelId) =>
         string.IsNullOrWhiteSpace(channelId)

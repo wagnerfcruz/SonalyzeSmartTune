@@ -44,7 +44,27 @@ public sealed record NativeCaptureRequest(
     string? RoundId = null,
     string ProtectiveHpfKind = "Off",
     double ProtectiveHpfFreqHz = 80.0,
-    int ProtectiveHpfSlope = 24);
+    int ProtectiveHpfSlope = 24,
+    CaptureKind Kind = CaptureKind.Acoustic,
+    string? ProfileRevision = null,
+    string? RotationLawRevision = null);
+
+/// <summary>What an electrical capture is: the DSP's output wired straight to the interface's input (Req. 12.1), so
+/// nothing acoustic sits between them.</summary>
+public static class ElectricalCaptureDefaults
+{
+    /// <summary>The electrical sweep runs over this band: enough either side of the 500 Hz–1 kHz test corners.</summary>
+    public const double LowFrequencyHz = 20.0;
+    public const double HighFrequencyHz = 20_000.0;
+
+    /// <summary>Coherence a cable connection is expected to hold: an electrical capture can be held to a stricter
+    /// minimum than a microphone one, because nothing in the car can decorrelate it.</summary>
+    public const double CoherenceMinimum = 0.95;
+
+    /// <summary>Signal-to-noise an electrical capture must hold: with no room noise the only floor is the converter's
+    /// own.</summary>
+    public const double SignalToNoiseMinimumDb = 40.0;
+}
 
 /// <summary>What one native capture produced: the impulse, its coherence, the levels and the distortion when it could be
 /// analyzed (Req. 8.2).</summary>
@@ -59,6 +79,9 @@ public sealed record NativeCaptureRequest(
 /// <param name="Warnings">Warnings in Portuguese for the user.</param>
 /// <param name="Distortion">The harmonic distortion, or null when the capture cannot carry one (no loopback-free sweep).</param>
 /// <param name="MicPeakSample">Largest absolute value of the microphone channel, for the level gates of Req. 10.</param>
+/// <param name="Kind">What the capture was of: an acoustic path or the DSP's own output (Req. 12.1).</param>
+/// <param name="Processing">The electrical stages already removed from the impulse — the protective high-pass, when one was
+/// compensated — so a later deembedding removes each stage once (Req. 11.12).</param>
 public sealed record NativeCaptureResult(
     double[] ImpulseResponse,
     int PeakIndex,
@@ -70,7 +93,9 @@ public sealed record NativeCaptureResult(
     bool ClippingDetected,
     IReadOnlyList<string> Warnings,
     DistortionRecord? Distortion,
-    double MicPeakSample);
+    double MicPeakSample,
+    CaptureKind Kind = CaptureKind.Acoustic,
+    CaptureProcessing? Processing = null);
 
 /// <summary>
 /// The native capture (Req. 8.1, 26.1): it owns the sweep, the runs and the deconvolution, and leaves the device to an
@@ -178,9 +203,13 @@ public sealed class NativeCaptureService(IAudioBackend backend)
                         loopbackPeakDbfs >= -0.1;
 
         var warnings = new List<string>();
+        bool electrical = request.Kind == CaptureKind.Electrical;
         if (!hasLoopback)
         {
-            warnings.Add("Sem referência de Loopback: o tempo de chegada reflete a latência do buffer de áudio, não o tempo de voo absoluto (t=0). Conecte o Loopback na Entrada 2 para alinhamento temporal entre vias.");
+            warnings.Add(electrical
+                ? "Sem referência de Loopback: a impressão elétrica precisa da saída do DSP na Entrada 1 e da referência " +
+                  "na Entrada 2 para tirar a latência do buffer da resposta medida."
+                : "Sem referência de Loopback: o tempo de chegada reflete a latência do buffer de áudio, não o tempo de voo absoluto (t=0). Conecte o Loopback na Entrada 2 para alinhamento temporal entre vias.");
         }
         else if (loopbackPeakDbfs is { } loopPeak && loopPeak < -45.0)
         {
@@ -191,7 +220,15 @@ public sealed class NativeCaptureService(IAudioBackend backend)
         {
             warnings.Add($"Clipping detectado na captura (Mic: {micPeakDbfs:0.0} dBFS{(loopbackPeakDbfs is { } lp ? $", Loopback: {lp:0.0} dBFS" : "")}). Reduza o ganho da interface de áudio e repita a medição.");
         }
-        else if (micPeakDbfs < -55.0)
+        else if (electrical && micPeakDbfs < -20.0)
+        {
+            // An electrical capture is a cable, not a microphone in a room: anything this far down is a routing mistake,
+            // not a quiet driver.
+            warnings.Add(
+                $"Sinal elétrico muito baixo ({micPeakDbfs:0.0} dBFS): confira se a saída do DSP está mesmo ligada à " +
+                "entrada da interface e se o crossover de teste está ativo.");
+        }
+        else if (!electrical && micPeakDbfs < -55.0)
         {
             warnings.Add($"Sinal do microfone muito baixo ({micPeakDbfs:0.0} dBFS): baixa relação sinal-ruído (SNR). Aumente o ganho do pré-amplificador ou o volume do sistema.");
         }
@@ -200,6 +237,7 @@ public sealed class NativeCaptureService(IAudioBackend backend)
         double[]? coherence;
         int peakIndex;
         DistortionRecord? distortion;
+        var compensatedStages = new List<string>(1);
 
         if (hasLoopback)
         {
@@ -217,7 +255,8 @@ public sealed class NativeCaptureService(IAudioBackend backend)
             coherence = transfer.Coherence;
             peakIndex = transfer.PeakIndex;
 
-            if (!string.IsNullOrEmpty(request.ProtectiveHpfKind) &&
+            if (!electrical &&
+                !string.IsNullOrEmpty(request.ProtectiveHpfKind) &&
                 !string.Equals(request.ProtectiveHpfKind, "Off", StringComparison.OrdinalIgnoreCase))
             {
                 var hpfEdge = new CrossoverEdge(
@@ -241,6 +280,10 @@ public sealed class NativeCaptureService(IAudioBackend backend)
                 }
 
                 peakIndex = VirtualCrossoverAnalysis.FindPeakIndex(compResult.ImpulseResponse);
+
+                // The protective high-pass was compensated off the impulse, so a later deembedding must not divide it out
+                // again: the stage is recorded with the rate it was realized at (Req. 11.12).
+                compensatedStages.Add(StageIds.ProtectiveHighPass);
             }
 
             distortion = TryAnalyzeDistortion(lastMic, sweep, sampleRate, preDeconvolved: null, warnings);
@@ -270,7 +313,13 @@ public sealed class NativeCaptureService(IAudioBackend backend)
             ClippingDetected: clipping,
             Warnings: warnings,
             Distortion: distortion,
-            MicPeakSample: micPeakSample);
+            MicPeakSample: micPeakSample,
+            Kind: request.Kind,
+            Processing: new CaptureProcessing(
+                Array.AsReadOnly(compensatedStages.ToArray()),
+                sampleRate,
+                ProfileRevision: ProfileRevision(request),
+                RotationLawRevision: request.RotationLawRevision));
     }
 
     /// <summary>
@@ -359,6 +408,14 @@ public sealed class NativeCaptureService(IAudioBackend backend)
 
         return new ExcitationBandGate(lowZero, lowFull, highFull, highZero);
     }
+
+    /// <summary>
+    /// A stable name for the processor profile the capture was taken under, so a later prediction can tell whether the
+    /// stages it removes were realized by the same profile (Req. 11.12). The request carries the device's own id and rate;
+    /// a capture without one names the profile it was realized with as unknown rather than empty.
+    /// </summary>
+    private static string ProfileRevision(NativeCaptureRequest request) =>
+        string.IsNullOrWhiteSpace(request.ProfileRevision) ? "unknown" : request.ProfileRevision;
 
     private static double[] ToDoubles(float[] samples)
     {

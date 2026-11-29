@@ -42,7 +42,11 @@ public sealed record StoredMeasurementRecord(
     DistortionRecord? Distortion = null,
     QualityVerdict? Quality = null,
     SumKind? Sum = null,
-    bool CalibrationApplied = false);
+    bool CalibrationApplied = false,
+    CaptureProcessing? Processing = null,
+    string? Quantity = null,
+    string? GroupId = null,
+    IReadOnlyList<string>? MemberChannelIds = null);
 
 public sealed record MeasurementDisplayDto(
     string Id,
@@ -122,7 +126,11 @@ public static class MeasurementSessionStore
         QualityVerdict? quality = null,
         SumKind? sum = null,
         bool calibrationApplied = false,
-        DateTime? createdAtUtc = null)
+        DateTime? createdAtUtc = null,
+        CaptureProcessing? processing = null,
+        string? quantity = null,
+        string? groupId = null,
+        IReadOnlyList<string>? memberChannelIds = null)
     {
         string recordId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id;
         Complex[] complexIr = ToComplexImpulseResponse(impulseResponse);
@@ -170,7 +178,11 @@ public static class MeasurementSessionStore
             Distortion: distortion,
             Quality: quality,
             Sum: sum,
-            CalibrationApplied: calibrationApplied);
+            CalibrationApplied: calibrationApplied,
+            Processing: processing,
+            Quantity: quantity,
+            GroupId: groupId,
+            MemberChannelIds: memberChannelIds);
 
         AddOrUpdate(record);
         return record;

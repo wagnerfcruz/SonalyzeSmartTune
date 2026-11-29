@@ -74,10 +74,13 @@ public sealed record CaptureEvidence(
 /// there is none, leaving the drift not evaluated.</param>
 /// <param name="FiltersDeclared">Whether the round's configuration version declares this channel's active filters;
 /// null when the project does not say, leaving the check not evaluated (Req. 11.4, 11.5).</param>
+/// <param name="Thresholds">The signal-to-noise and coherence limits the capture is held against; the acoustic ones of
+/// Req. 10.4–10.6 when null, and the electrical ones for an electrical capture (Req. 12.1).</param>
 public sealed record GateContext(
     DriverBand? Band = null,
     IReadOnlyList<double>? PreviousRepetition = null,
-    bool? FiltersDeclared = null)
+    bool? FiltersDeclared = null,
+    GateThresholds? Thresholds = null)
 {
     /// <summary>Nothing but the band of <paramref name="role"/>: no repetition and no declared filters.</summary>
     public static GateContext ForRole(string? role) => new(Band: DriverBand.ForRole(role));
