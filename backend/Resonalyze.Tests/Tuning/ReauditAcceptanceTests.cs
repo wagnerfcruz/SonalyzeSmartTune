@@ -578,6 +578,96 @@ public sealed class ReauditAcceptanceTests
     }
 
     [Fact]
+    public void APlateauTheSharpLeaderHidesBeyondTheWindow_IsStillCollapsedToItsCentre()
+    {
+        // A sharp leader can fill the first places with ticks that IsDistinct discards as near copies of ONE another, and
+        // the plateau that matters then starts BELOW them. A pass that only inspects the first `TopN + 2` entries of the
+        // order never reaches it, and the run delivers two of the Top for a single junction: 604 and 622 here are the two
+        // ends of one plateau, more than a reach apart, with the leader's own narrow peak ahead of both.
+        JunctionClass junction = JunctionClass.Bass;
+        SubSolveRequest request = CollapseRequest(junction, subLpHz: 110.0, midHpHz: 60.0, subSlope: 12, midSlope: 12,
+            subGainDb: -22.0, midGainDb: -6.0, subDelayMs: 0.08);
+
+        SubSolveResult result = SubIntegrationSolver.Solve(request);
+        Assert.Equal(3, result.Top.Count);
+        AssertNoSharedPlateau(result, request);
+    }
+
+    [Fact]
+    public void APlateauWhoseCentreIsNotEligible_KeepsOnlyItsBestRepresentative_AndTheNextPlateauIsStillCollapsed()
+    {
+        // The plateau [623..648] of level +12 dB has a centre that WORSENS the dip it already carries, so the centre cannot
+        // replace the leader. The plateau must still fall back to its best ranked representative — spending ONE place, not
+        // the two the old code gave it by aborting the whole pass at the first ineligible centre. The second plateau
+        // [649..687] must then be recentred as usual, so the delivered Top never carries two ticks of the same run.
+        JunctionClass junction = JunctionClass.Bass;
+        SubSolveRequest request = CollapseRequest(junction, subLpHz: 70.0, midHpHz: 100.0, subSlope: 12, midSlope: 18,
+            subGainDb: -26.0, midGainDb: 0.0, subDelayMs: 0.82);
+
+        SubSolveResult result = SubIntegrationSolver.Solve(request);
+        Assert.Equal(3, result.Top.Count);
+        AssertNoSharedPlateau(result, request);
+    }
+
+    // Every plateau of a delivered candidate is walked on the solver's own metric and tolerance: two places of one
+    // frontier whose delay sits inside the SAME contiguous run of equal Margin deliver the same junction and may not both
+    // be spent.
+    private static void AssertNoSharedPlateau(SubSolveResult result, SubSolveRequest request)
+    {
+        for (int i = 0; i < result.Top.Count; i++)
+        {
+            for (int j = i + 1; j < result.Top.Count; j++)
+            {
+                SubCandidate first = result.Top[i];
+                SubCandidate second = result.Top[j];
+                if (first.SubInvert != second.SubInvert ||
+                    Math.Abs(first.SubLevelDb - second.SubLevelDb) > 1e-9 ||
+                    Math.Abs(first.MarginOct - second.MarginOct) > 1e-9)
+                {
+                    continue;
+                }
+
+                int low = Math.Min(first.FrontShiftTicks, second.FrontShiftTicks);
+                int high = Math.Max(first.FrontShiftTicks, second.FrontShiftTicks);
+                bool samePlateau = true;
+                for (int tick = low + 1; tick < high && samePlateau; tick++)
+                {
+                    double margin = SubIntegrationSolver
+                        .EvaluateAt(request, tick, first.SubInvert, first.SubLevelDb, null).MarginOct;
+                    samePlateau = double.IsFinite(margin) && Math.Abs(margin - first.MarginOct) <= 1e-9;
+                }
+
+                Assert.False(samePlateau,
+                    $"places {i} and {j} are one plateau: ticks {first.FrontShiftTicks} and " +
+                    $"{second.FrontShiftTicks} of level {first.SubLevelDb}, margin {first.MarginOct}");
+            }
+        }
+    }
+
+    // A junction whose two ways are steep and badly level-matched: the pass-band of the sum is narrow and the dip is deep,
+    // which is what produces a wide plateau whose centre is not eligible and a narrow leader that hides it.
+    private static SubSolveRequest CollapseRequest(
+        JunctionClass junction, double subLpHz, double midHpHz, int subSlope, int midSlope,
+        double subGainDb, double midGainDb, double subDelayMs)
+    {
+        PointSpectrum sub = SyntheticJunction.LowPassPlant(
+            junction, subLpHz, subDelayMs, slope: subSlope, family: CrossoverFilterFamily.Butterworth,
+            gainDb: subGainDb);
+        PointSpectrum mid = SyntheticJunction.HighPassPlant(
+            junction, midHpHz, 0.0, slope: midSlope, family: CrossoverFilterFamily.Butterworth,
+            gainDb: midGainDb);
+        var point = new JunctionPoint("p1", new WayPlant("p1", 0.0, sub), new WayPlant("p1", 0.0, mid));
+        return new SubSolveRequest(
+            Left: new JunctionSide(Array.AsReadOnly(new[] { point })),
+            Right: JunctionSide.Empty,
+            Filters: new SubFilters(null, null, null, null, SubLevelHighDb: 12.0),
+            Profile: SyntheticJunction.Profile,
+            Front: new FrontBlock(0.0),
+            JunctionClass: junction,
+            TopN: 3);
+    }
+
+    [Fact]
     public void AfterCentringThePlateau_TheDeliveredTopIsStillInTheRankingsOrder()
     {
         // The recentred plateau is NOT forced to the front: it re-enters the junction's own ordering, so the delivered Top
