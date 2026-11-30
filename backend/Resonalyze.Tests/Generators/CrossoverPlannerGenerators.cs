@@ -31,6 +31,18 @@ public sealed record MinimaxCase(IReadOnlyList<SideScores> Candidates);
 public sealed record Lr24Case(double CrossingHz, int ProcessorSampleRateHz);
 
 /// <summary>
+/// One arrival per role and side, in ms, covering BOTH signs of the left/right difference — the left channel earlier than
+/// the right and later than it — so Property 30's offset rule is exercised on both.
+/// </summary>
+public sealed record BothSignsCase(
+    double MidbassLeft,
+    double MidbassRight,
+    double MidrangeLeft,
+    double MidrangeRight,
+    double TweeterLeft,
+    double TweeterRight);
+
+/// <summary>
 /// Generators of Properties 29–31 (Req. 15.1–15.8, 15.12, 15.13): synthetic junctions whose ways are analytic filters and
 /// delays, minimax score tables, and crossing/rate pairs for the ideal Linkwitz-Riley pair.
 /// </summary>
@@ -57,6 +69,24 @@ public static class CrossoverPlannerGenerators
             from count in Gen.Choose(1, 6)
             from rows in Gen.ArrayOf(count, Scores())
             select new MinimaxCase(rows.Select((row, index) => row with { Key = $"c{index}" }).ToArray()));
+
+    /// <summary>
+    /// Arrivals per role and side where the left/right difference takes BOTH signs: whether the left arrives before the
+    /// right and by how much is drawn, so a rule that only handled one sign would fail.
+    /// </summary>
+    public static Arbitrary<BothSignsCase> BothSigns() =>
+        Arb.From(
+            from midbassDelta in Gen.Choose(-60, 60)
+            from midrangeDelta in Gen.Choose(-60, 60)
+            from tweeterDelta in Gen.Choose(-60, 60)
+            from baseMs in Gen.Choose(0, 30)
+            select new BothSignsCase(
+                baseMs / 10.0,
+                (baseMs + midbassDelta) / 10.0,
+                baseMs / 10.0,
+                (baseMs + midrangeDelta) / 10.0,
+                baseMs / 10.0,
+                (baseMs + tweeterDelta) / 10.0));
 
     /// <summary>A crossing between 40 Hz and 5 kHz and one of the processor's rates.</summary>
     public static Arbitrary<Lr24Case> Lr24Pairs() =>

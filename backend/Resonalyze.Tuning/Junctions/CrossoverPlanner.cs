@@ -7,6 +7,26 @@ using Resonalyze.Tuning.Projects;
 
 namespace Resonalyze.Tuning.Junctions;
 
+/// <summary>How serious a <see cref="WizardMessage"/> is, as the design's badge vocabulary reads it (Req. 15.9, 15.10).</summary>
+public enum WizardMessageSeverity
+{
+    /// <summary>Information: the user should know it, nothing is wrong.</summary>
+    Info = 0,
+
+    /// <summary>A warning: the plan is usable but something should be looked at.</summary>
+    Warning = 1
+}
+
+/// <summary>
+/// One message the wizard shows the user (design C3): a stable English <paramref name="Code"/> for tests and the CLI, the
+/// severity the badge paints, the reason in Portuguese and the junction it belongs to when it belongs to one.
+/// </summary>
+/// <param name="Code">A stable code, e.g. <c>MIDBASS_CUT</c>.</param>
+/// <param name="Severity">How serious it is.</param>
+/// <param name="Message">The reason in Portuguese.</param>
+/// <param name="Junction">The junction the message is about; null for a message about the plan as a whole.</param>
+public sealed record WizardMessage(string Code, WizardMessageSeverity Severity, string Message, string? Junction = null);
+
 /// <summary>The measured harmonic distortion of one channel, in percent, over frequency (Req. 15.10).</summary>
 /// <param name="ChannelId">The channel the distortion belongs to.</param>
 /// <param name="PercentOnHz">The THD in percent at each frequency, ascending.</param>
@@ -30,12 +50,17 @@ public sealed record UpperJunctionPoint(WayPlant Lower, WayPlant Upper);
 /// <param name="Junction">Which junction this is.</param>
 /// <param name="Left">The left side's points.</param>
 /// <param name="Right">The right side's points.</param>
+/// <param name="LowerChannelIds">The channel ids of the lower way, so the THD lookup reads only the drivers in the
+/// junction (Req. 15.10).</param>
+/// <param name="UpperChannelIds">The channel ids of the upper way.</param>
 /// <param name="TuneSides">The tuner's own view, when the caller wants the junction tuner to propose the candidate set;
 /// null proposes it from the device's lattice instead.</param>
 public sealed record UpperJunctionInputs(
     JunctionClass Junction,
     IReadOnlyList<UpperJunctionPoint> Left,
     IReadOnlyList<UpperJunctionPoint> Right,
+    IReadOnlyList<string>? LowerChannelIds = null,
+    IReadOnlyList<string>? UpperChannelIds = null,
     IReadOnlyList<JunctionTuneSide>? TuneSides = null);
 
 /// <summary>What the crossover planner reads (Req. 15.1–15.13).</summary>
@@ -49,6 +74,9 @@ public sealed record UpperJunctionInputs(
 /// <param name="TargetDb">The target curve on the bass decision grid; null reads a flat one. It only feeds the 130–250 Hz
 /// warning (Req. 15.9).</param>
 /// <param name="FrontLargestInternalDelayMs">The largest delay already dialled on the front block, in ms.</param>
+/// <param name="SubChannelIds">The subwoofer's channel ids, so the bass junction's THD lookup reads only its own drivers
+/// (Req. 15.10).</param>
+/// <param name="MidbassChannelIds">The midbasses' channel ids.</param>
 public sealed record PlannerInputs(
     JunctionSide BassLeft,
     JunctionSide BassRight,
@@ -57,14 +85,18 @@ public sealed record PlannerInputs(
     IReadOnlyList<RoleArrivals>? Arrivals = null,
     IReadOnlyList<ChannelThd>? Thd = null,
     IReadOnlyList<double?>? TargetDb = null,
-    double FrontLargestInternalDelayMs = 0.0);
+    double FrontLargestInternalDelayMs = 0.0,
+    IReadOnlyList<string>? SubChannelIds = null,
+    IReadOnlyList<string>? MidbassChannelIds = null);
 
 /// <summary>The planner's knobs, all of them the design's numbers (Req. 15).</summary>
 /// <param name="TopN">How many candidates each junction delivers (Req. 15.11).</param>
 /// <param name="ShortlistPerBand">How many bass pairs survive the short list per crossing band (Req. 15.2).</param>
 /// <param name="ShortlistBandOct">The width of one crossing band of the short list, in octaves (Req. 15.2).</param>
-/// <param name="BassFullEvaluations">How many short-listed pairs get the full solver run (Req. 15.2). The short list is what
-/// bounds the search; this budget bounds how many of its leaders the expensive solver actually reads.</param>
+/// <param name="BassFullEvaluations">How many short-listed pairs get the full solver run (Req. 15.2); null reads EVERY
+/// survivor of the short list, which is the design's own bound — the short list, not an extra cap on top of it. A positive
+/// value caps the run for a caller that wants a cheaper plan, and zero disables it: the plan then reports that it could not
+/// certify the bass junction rather than pretending it did.</param>
 /// <param name="RefineShortlist">Widen each short-listed pair with the ±1/12-octave refinement before the full run
 /// (Req. 15.1).</param>
 /// <param name="UpperSeparationDb">How far below the other way each driver must sit one octave out (Req. 15.8).</param>
@@ -79,7 +111,7 @@ public sealed record PlannerOptions(
     int TopN = 3,
     int ShortlistPerBand = 40,
     double ShortlistBandOct = 0.25,
-    int BassFullEvaluations = 2,
+    int? BassFullEvaluations = null,
     bool RefineShortlist = true,
     double UpperSeparationDb = 24.0,
     double BassMarginDropOct = 0.1,
@@ -124,12 +156,14 @@ public sealed record PlannerPorts(
 /// <param name="PowerSumDb">The worst ear group's coherent power sum, in dB; null below 1 kHz.</param>
 /// <param name="ThdWarning">A driver passed the THD limit in the junction's band (Req. 15.10).</param>
 /// <param name="ThdPercent">The worst THD read in the junction's band, in percent; null without distortion data.</param>
-/// <param name="BassMarginDropOct">How much of the bass junction's Margin this candidate costs, in octaves (Req. 15.4).</param>
+/// <param name="BassMarginDropOct">How much of the bass junction's Margin this candidate costs, in octaves (Req. 15.4);
+/// NaN when the bass junction could not be re-read and the protection is therefore uncertified.</param>
 /// <param name="LeftMinusRightDelayTicks">The pair's left/right delay difference, delay_L − delay_R, in device ticks; the
 /// design's rule is <c>delay_L − delay_R = −(arrival_L − arrival_R) ± 0.10 ms</c> (Req. 15.6).</param>
 /// <param name="LeftMinusRightDelayMs">The same, in ms (Req. 15.6).</param>
 /// <param name="Bass">For the bass junction, the sub solver's own candidate; null elsewhere.</param>
-/// <param name="PredictedSum">The predicted summed response on the Grade_Log (Req. 15.11).</param>
+/// <param name="PredictedSum">The predicted summed response on the Grade_Log (Req. 15.11), from the FULL chain the junction
+/// hands over — the bass edges chosen below and this junction's own edges.</param>
 public sealed record CrossoverCandidate(
     int Rank,
     string Junction,
@@ -155,11 +189,24 @@ public sealed record CrossoverCandidate(
 /// <param name="Top">The candidates, best first, at most <see cref="PlannerOptions.TopN"/>.</param>
 public sealed record JunctionCandidates(string Junction, string Name, IReadOnlyList<CrossoverCandidate> Top);
 
-/// <summary>The planner's answer (Req. 15.11).</summary>
+/// <summary>The left/right delay difference one role's pair takes, in ticks and ms (Req. 15.6). NaN when the role's
+/// arrivals are unavailable, so the caller knows the offset was not certified.</summary>
+/// <param name="Role">The role whose pair the offset belongs to.</param>
+/// <param name="LeftMinusRightDelayTicks">delay_L − delay_R, in device ticks.</param>
+/// <param name="LeftMinusRightDelayMs">The same, in ms.</param>
+public sealed record RoleOffset(ChannelRole Role, int LeftMinusRightDelayTicks, double LeftMinusRightDelayMs);
+
+/// <summary>The planner's answer (Req. 15.11, design C3).</summary>
 /// <param name="Junctions">One entry per junction the plan has, in the resolution order of Req. 15.2.</param>
-/// <param name="Warnings">What the user should know, in Portuguese.</param>
+/// <param name="Warnings">What the user should know, in Portuguese, as typed messages.</param>
 /// <param name="Log">The decision log, in Portuguese.</param>
-public sealed record CrossoverPlan(IReadOnlyList<JunctionCandidates> Junctions, IReadOnlyList<string> Warnings, string Log)
+/// <param name="Offsets">The left/right offset of each front role the plan covers — midbass, midrange and tweeter — so the
+/// orchestration of Req. 16 does not have to re-derive it and the tweeter's is never lost (Req. 15.6).</param>
+public sealed record CrossoverPlan(
+    IReadOnlyList<JunctionCandidates> Junctions,
+    IReadOnlyList<WizardMessage> Warnings,
+    string Log,
+    IReadOnlyList<RoleOffset> Offsets)
 {
     /// <summary>The junctions' ids in the order the plan resolved them (Property 29, Req. 15.2).</summary>
     public IReadOnlyList<string> Order
@@ -175,6 +222,20 @@ public sealed record CrossoverPlan(IReadOnlyList<JunctionCandidates> Junctions, 
             return Array.AsReadOnly(ids);
         }
     }
+
+    /// <summary>The offset a role's pair takes, or null when the plan did not cover that role.</summary>
+    public RoleOffset? OffsetOf(ChannelRole role)
+    {
+        foreach (RoleOffset offset in Offsets)
+        {
+            if (offset.Role == role)
+            {
+                return offset;
+            }
+        }
+
+        return null;
+    }
 }
 
 /// <summary>One candidate's two sides' scores, as the minimax choice reads them (Property 30).</summary>
@@ -188,11 +249,12 @@ public sealed record SymmetricChoice(string Key, double WorstSideScore);
 /// <summary>
 /// The crossover planner (Req. 15.1–15.13): it resolves the junctions bottom-up — sub↔midbass, then midbass↔midrange, then
 /// midrange↔tweeter — so the bass junction is never sacrificed to the ones above it. The bass junction searches the
-/// device's own lattice, short-lists by the filters' own shape and then at p5, and hands the survivors to the real
+/// device's own lattice, short-lists it at p5 by crossing band and hands the survivors to the real
 /// <see cref="SubIntegrationSolver.Solve"/> on every point and both sides; each upper junction takes the tuner's candidate
-/// set (or the device's lattice), filters it by the one-octave separation rule and by the change it makes to the bass
-/// junction, and reclassifies it by the Margin of the Largura_30 (midbass↔mid) or by the worst ear group's coherent power
-/// sum (mid↔tweeter). Every emitted filter is on the <see cref="DeviceGrid"/>.
+/// set (or the device's lattice), keeps the combinations the device really offers, filters it by the ACOUSTIC separation of
+/// Req. 15.8 and by the change it makes to the bass junction, and reclassifies it with the minimax of the design's own
+/// ruler — the Margin of the Largura_30 below 1 kHz, the worst ear group's coherent power sum above it. Every emitted
+/// filter is on the <see cref="DeviceGrid"/>.
 /// </summary>
 public static class CrossoverPlanner
 {
@@ -209,8 +271,24 @@ public static class CrossoverPlanner
     /// <summary>The warning the midbass's response raises when it falls too far below the target (Req. 15.9).</summary>
     public const string MidbassCutWarning = "Midbass cortado demais entre 130 e 250 Hz.";
 
+    /// <summary>The stable code of the 130–250 Hz warning (Req. 15.9).</summary>
+    public const string MidbassCutCode = "MIDBASS_CUT";
+
     /// <summary>The label a candidate carries when a driver's THD passes the limit (Req. 15.10).</summary>
     public const string ThdWarningLabel = "Distorção acima de 10 % na banda da junção.";
+
+    /// <summary>The stable code of the THD demotion (Req. 15.10).</summary>
+    public const string ThdWarningCode = "THD_DEMOTED";
+
+    /// <summary>The code of a junction that lost every candidate (Req. 15.11).</summary>
+    public const string NoCandidatesCode = "NO_CANDIDATES";
+
+    /// <summary>The code of an upper junction whose bass protection could not be certified (Req. 15.4).</summary>
+    public const string BassProtectionUncertifiedCode = "BASS_PROTECTION_UNCERTIFIED";
+
+    /// <summary>How many of the device's corners the lattice fallback scores for an upper junction, evenly spread across the
+    /// window: enough to cover the handover, few enough that the fallback stays cheaper than the tuner it replaces.</summary>
+    public const int UpperLatticeSample = 24;
 
     /// <summary>The points the left/right difference is read from (Req. 15.6).</summary>
     public static IReadOnlyList<string> ArrivalPoints { get; } = Array.AsReadOnly(new[] { "p1", "p5", "p9" });
@@ -285,33 +363,50 @@ public static class CrossoverPlanner
         options ??= new PlannerOptions();
         ports ??= PlannerPorts.Default;
 
-        var warnings = new List<string>();
+        var warnings = new List<WizardMessage>();
         var log = new List<string>();
         var junctions = new List<JunctionCandidates>();
+
+        // Every front role the arrivals table carries gets its offset, in the protocol's order — including the tweeter, whose
+        // pair belongs to the top junction and would otherwise be lost when that junction delivered nothing (Req. 15.6).
+        var offsets = new List<RoleOffset>();
+        foreach (ChannelRole role in new[] { ChannelRole.Midbass, ChannelRole.Midrange, ChannelRole.Tweeter })
+        {
+            if ((inputs.Arrivals ?? []).Any(entry => entry is not null && entry.Role == role))
+            {
+                offsets.Add(OffsetOf(inputs, role, profile));
+            }
+        }
 
         // 1. sub↔midbass, alone and unconstrained: everything above it is judged by what it costs here (Req. 15.2).
         BassResolution bass = ResolveBass(inputs, profile, options, ports, warnings, log);
         junctions.Add(bass.Candidates);
 
-        // 2. midbass↔midrange: every candidate is re-read against the bass junction with its own midbass low-pass.
-        double midbassLowPassHz = double.NaN;
+        // 2. midbass↔midrange: every candidate is re-read against the bass junction with its own midbass low-pass. The
+        // midbass's own HIGH-PASS — chosen by the bass junction a moment ago — is carried into every simulation below, so
+        // the sum predicted here is the chain the sheet will really run (Req. 15.11).
+        FilterSetting? midbassHighPass = bass.Candidates.Top.Count > 0 ? bass.Candidates.Top[0].UpperHighPass : null;
+        FilterSetting? midbassLowPass = null;
+        FilterSetting? midrangeHighPass = null;
         if (inputs.MidbassMid is { } midbassMid)
         {
             UpperResolution upper = ResolveUpper(
-                midbassMid, JunctionClass.MidbassMid, MidbassMidrange, ChannelRole.Midbass,
+                midbassMid, JunctionClass.MidbassMid, MidbassMidrange, ChannelRole.Midbass, midbassHighPass,
                 inputs, bass, profile, options, ports, warnings, log);
             if (upper.Candidates.Top.Count > 0)
             {
                 junctions.Add(upper.Candidates);
-                midbassLowPassHz = upper.Candidates.Top[0].LowerLowPass.FrequencyHz;
+                midbassLowPass = upper.Candidates.Top[0].LowerLowPass;
+                midrangeHighPass = upper.Candidates.Top[0].UpperHighPass;
             }
         }
 
-        // 3. midrange↔tweeter, judged against the same bass junction.
+        // 3. midrange↔tweeter: the midrange now carries BOTH the high-pass the junction above gave it and its own new
+        // low-pass, so the predicted sum is the whole front chain.
         if (inputs.MidTweeter is { } midTweeter)
         {
             UpperResolution upper = ResolveUpper(
-                midTweeter, JunctionClass.MidTweeter, MidrangeTweeter, ChannelRole.Midrange,
+                midTweeter, JunctionClass.MidTweeter, MidrangeTweeter, ChannelRole.Midrange, midrangeHighPass,
                 inputs, bass, profile, options, ports, warnings, log);
             if (upper.Candidates.Top.Count > 0)
             {
@@ -320,13 +415,14 @@ public static class CrossoverPlanner
         }
 
         // The warning of Req. 15.9 reads the midbass through the high-pass the bass junction chose and the low-pass the
-        // midbass↔mid junction chose: with no upper junction there is no low-pass to cut it with, and the check is idle.
-        if (double.IsFinite(midbassLowPassHz) && bass.Candidates.Top.Count > 0)
+        // midbass↔mid junction chose. With no upper junction there is no low-pass of its own, and the midbass runs only
+        // its high-pass — so the check still runs, on the chain the plan really gives it, rather than being skipped.
+        if (bass.Candidates.Top.Count > 0)
         {
             CrossoverCandidate best = bass.Candidates.Top[0];
-            if (MidbassTooCut(best.UpperHighPass, midbassLowPassHz, inputs, profile, options))
+            if (MidbassTooCut(best.UpperHighPass, midbassLowPass, inputs, profile, options))
             {
-                warnings.Add(MidbassCutWarning);
+                warnings.Add(new WizardMessage(MidbassCutCode, WizardMessageSeverity.Warning, MidbassCutWarning, SubMidbass));
                 log.Add($"Aviso: {MidbassCutWarning}");
             }
         }
@@ -334,7 +430,8 @@ public static class CrossoverPlanner
         return new CrossoverPlan(
             Array.AsReadOnly(junctions.ToArray()),
             Array.AsReadOnly(warnings.ToArray()),
-            string.Join(Environment.NewLine, log));
+            string.Join(Environment.NewLine, log),
+            Array.AsReadOnly(offsets.ToArray()));
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -351,33 +448,44 @@ public static class CrossoverPlanner
     }
 
     /// <summary>
-    /// True when each way sits at least <paramref name="db"/> below the other one octave either side of the handover
-    /// (Req. 15.8): at <c>fc/2</c> the lower way is the strong one and the upper must be that far below it; at <c>2·fc</c>
-    /// the roles swap, and the lower must be that far below the upper. The handover is the two corners' geometric middle,
-    /// so a split-corner pair is still judged around the frequency the user dials.
+    /// True when each ACOUSTIC way sits at least <paramref name="db"/> below the other one octave either side of their
+    /// measured crossing (Req. 15.8). The reading is on the plants times the candidate edges, never on the edges alone:
+    /// a measured driver that carries +6 dB of elevation makes the electrical edges 24 dB apart yet the acoustic ways only
+    /// 18 dB, and it is the acoustic pair the user hears. A pair without a plant (a synthetic test) reads its own edges,
+    /// which is the same rule with a flat plant.
     /// </summary>
     /// <param name="lowerLowPass">The lower way's low-pass.</param>
     /// <param name="upperHighPass">The upper way's high-pass.</param>
     /// <param name="processorSampleRateHz">The rate the device realizes the filters at.</param>
     /// <param name="db">How far below the other way each must sit; 24 dB by default.</param>
-    /// <param name="octaves">How far from the handover the reading is taken; one octave by default.</param>
+    /// <param name="octaves">How far from the crossing the reading is taken; one octave by default.</param>
+    /// <param name="left">The left side's points; empty reads the bare edges.</param>
+    /// <param name="right">The right side's points; empty reads the bare edges.</param>
     /// <exception cref="ArgumentNullException">An edge is null.</exception>
     public static bool MeetsSeparation(
         FilterSetting lowerLowPass,
         FilterSetting upperHighPass,
         int processorSampleRateHz,
         double db = 24.0,
-        double octaves = SeparationOctaves)
+        double octaves = SeparationOctaves,
+        IReadOnlyList<UpperJunctionPoint>? left = null,
+        IReadOnlyList<UpperJunctionPoint>? right = null)
     {
         ArgumentNullException.ThrowIfNull(lowerLowPass);
         ArgumentNullException.ThrowIfNull(upperHighPass);
 
+        // The acoustic crossing, from the ways really measured, then the difference at ±octaves around it.
+        if (AcousticSeparation(left, right, lowerLowPass, upperHighPass, processorSampleRateHz, db, octaves) is { } acoustic)
+        {
+            return acoustic;
+        }
+
+        // No plant at all: the rule reads the electrical edges, around their own geometric middle.
         double center = Math.Sqrt(lowerLowPass.FrequencyHz * upperHighPass.FrequencyHz);
         double span = Math.Pow(2.0, octaves);
         var lowPass = new CrossoverSpec(CrossoverKind.LowPass, LowPassEdge: EdgeOf(lowerLowPass));
         var highPass = new CrossoverSpec(CrossoverKind.HighPass, HighPassEdge: EdgeOf(upperHighPass));
 
-        // Below the handover the lower way is the strong one: the upper must be at least `db` under it.
         double below = center / span;
         if (MagnitudeDbOf(lowPass, below, processorSampleRateHz) -
             MagnitudeDbOf(highPass, below, processorSampleRateHz) < db)
@@ -385,10 +493,76 @@ public static class CrossoverPlanner
             return false;
         }
 
-        // Above it the roles swap.
         double above = center * span;
         return MagnitudeDbOf(highPass, above, processorSampleRateHz) -
                MagnitudeDbOf(lowPass, above, processorSampleRateHz) >= db;
+    }
+
+    // The acoustic separation: null when neither side has plants, otherwise whether EVERY point of both sides meets the
+    // rule around the pair's common acoustic crossing. A side without points does not by itself fail the rule; a side with
+    // points must meet it, because the junction is heard on both seats (Req. 15.5, 15.8).
+    private static bool? AcousticSeparation(
+        IReadOnlyList<UpperJunctionPoint>? left,
+        IReadOnlyList<UpperJunctionPoint>? right,
+        FilterSetting lowerLowPass,
+        FilterSetting upperHighPass,
+        int processorSampleRateHz,
+        double db,
+        double octaves)
+    {
+        bool hasLeft = left is { Count: > 0 };
+        bool hasRight = right is { Count: > 0 };
+        if (!hasLeft && !hasRight)
+        {
+            return null;
+        }
+
+        var lowerChain = new ChannelChain(LowPass: lowerLowPass);
+        var upperChain = new ChannelChain(HighPass: upperHighPass);
+        var simulated = new List<(PointSpectrum Lower, PointSpectrum Upper)>();
+        foreach (IReadOnlyList<UpperJunctionPoint> points in new[] { left ?? [], right ?? [] })
+        {
+            foreach (UpperJunctionPoint point in points)
+            {
+                simulated.Add((
+                    ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, processorSampleRateHz),
+                    ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, processorSampleRateHz)));
+            }
+        }
+
+        int column = CrossingColumnOf(simulated, LowerMidCrossingWindow(lowerLowPass, upperHighPass));
+        if (column < 0)
+        {
+            // The filtered ways do not cross: there is no handover to separate, and the pair is refused.
+            return false;
+        }
+
+        double crossing = simulated[0].Lower.FrequenciesHz[column];
+        double span = Math.Pow(2.0, octaves);
+        foreach (double hz in new[] { crossing / span, crossing * span })
+        {
+            double worst = double.PositiveInfinity;
+            foreach ((PointSpectrum lower, PointSpectrum upper) in simulated)
+            {
+                double lowerDb = MagnitudeAt(lower, hz);
+                double upperDb = MagnitudeAt(upper, hz);
+                if (!double.IsFinite(lowerDb) || !double.IsFinite(upperDb))
+                {
+                    continue;
+                }
+
+                // At fx/2 the lower way is the strong one; at 2·fx the roles swap. Both readings must clear the limit.
+                double difference = hz < crossing ? lowerDb - upperDb : upperDb - lowerDb;
+                worst = Math.Min(worst, difference);
+            }
+
+            if (double.IsFinite(worst) && worst < db)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -538,62 +712,96 @@ public static class CrossoverPlanner
         DeviceProfile profile,
         PlannerOptions options,
         PlannerPorts ports,
-        List<string> warnings,
+        List<WizardMessage> warnings,
         List<string> log)
     {
-        int rate = profile.Grid.ProcessorSampleRateHz;
         IReadOnlyList<(FilterSetting SubLp, FilterSetting MbHp)> pairs = CrossoverCandidateSpace.BassPairs(profile);
         log.Add($"Junção do grave: {pairs.Count} par(es) de filtros na grade do perfil.");
 
-        // The first cut reads the FILTERS' own shape — inexpensive, no measured plant — and keeps the best of every
-        // 0.25-octave crossing BAND, not the best of the whole lattice: the bass junction's real crossing is what the
-        // measured ways decide, and the short list must span the bands so a pair whose crossing is one octave off the
-        // filter's nominal corner still reaches the solver (Req. 15.2).
-        var shaped = new List<(Pair Pair, double Crossing, double Deviation, double Isolation)>(pairs.Count);
+        // The pre-cut is on the FILTERS' own shape alone — no plant, no isolation — and only to bound how many pairs pay for
+        // the p5 read: the best 40 per 0.25-octave band of the filters' own crossing. The ORDER of this pre-cut matters
+        // nothing to what survives; the band list is re-read at p5 below, which is where the ranking really happens.
+        var preBanded = new List<Pair>();
+        var preKeys = new HashSet<string>(StringComparer.Ordinal);
+        var preCut = new List<(Pair Pair, double Crossing, double Deviation)>(pairs.Count);
         foreach ((FilterSetting subLp, FilterSetting mbHp) in pairs)
         {
-            if (ShapeScore(subLp, mbHp, rate) is { } shape)
+            if (ShapeScoreFor(subLp, mbHp, profile.Grid.ProcessorSampleRateHz) is { } shape)
             {
-                shaped.Add((new Pair(subLp, mbHp), shape.CrossingHz, shape.DeviationDb, shape.IsolationDb));
+                preCut.Add((new Pair(subLp, mbHp), shape.CrossingHz, shape.DeviationDb));
             }
         }
 
-        // ISOLATION leads, its shape breaks a tie. A coincident first-order pair sums exactly flat and would win on shape
-        // alone, but it hands over across two octaves and the sub reaches the midbass's band — the very leak Req. 15.7
-        // refuses. Ordering by the steeper pair first puts the pairs the measured junction can actually accept at the head
-        // of every band; the shape then picks the best behaved among them.
-        shaped.Sort((left, right) =>
+        foreach (IGrouping<long, (Pair Pair, double Crossing, double Deviation)> band in preCut
+                     .GroupBy(entry => (long)Math.Floor(Math.Log2(entry.Crossing) / options.ShortlistBandOct)))
         {
-            int byIsolation = right.Isolation.CompareTo(left.Isolation);
-            if (byIsolation != 0)
+            int taken = 0;
+            foreach ((Pair pair, _, _) in band
+                         .OrderBy(entry => entry.Deviation)
+                         .ThenBy(entry => KeyOf(entry.Pair), StringComparer.Ordinal))
             {
-                return byIsolation;
+                if (taken >= options.ShortlistPerBand)
+                {
+                    break;
+                }
+
+                if (preKeys.Add(KeyOf(pair)))
+                {
+                    preBanded.Add(pair);
+                    taken++;
+                }
             }
+        }
 
-            int byDeviation = left.Deviation.CompareTo(right.Deviation);
-            return byDeviation != 0 ? byDeviation : string.CompareOrdinal(KeyOf(left.Pair), KeyOf(right.Pair));
-        });
+        // The mandatory seeds are always in, even when the pre-cut put them last (Req. 15.3).
+        foreach ((FilterSetting subLp, FilterSetting mbHp) in CrossoverCandidateSpace.BassSeeds(profile))
+        {
+            var seed = new Pair(subLp, mbHp);
+            if (preKeys.Add(KeyOf(seed)))
+            {
+                preBanded.Add(seed);
+            }
+        }
 
+        // The short list reads each surviving pair AT p5 with the real plants, band by band (Req. 15.2): the best 40 per
+        // 0.25-octave band of the MEASURED crossing. A pair whose filtered ways do not cross at p5 is UNREADABLE there, not
+        // a zero that would beat a real −0.1 dB reading, so it is dropped instead of ranked.
+        var atP5 = new List<(Pair Pair, double Crossing, double Score)>(preBanded.Count);
+        foreach (Pair pair in preBanded)
+        {
+            if (P5Reading(pair, inputs, profile) is { } reading)
+            {
+                atP5.Add((pair, reading.CrossingHz, reading.Score));
+            }
+        }
+
+        // Per band of 0.25 octave, the best ShortlistPerBand pairs by p5 score; the bands are then walked in order of their
+        // own best reading, so a strong band contributes before a weaker one.
         var banded = new List<Pair>();
-        var perBand = new Dictionary<long, int>();
         var bandKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach ((Pair pair, double crossing, _, _) in shaped)
+        foreach (IGrouping<long, (Pair Pair, double Crossing, double Score)> band in atP5
+                     .GroupBy(entry => (long)Math.Floor(Math.Log2(entry.Crossing) / options.ShortlistBandOct))
+                     .OrderByDescending(group => group.Max(entry => entry.Score)))
         {
-            long band = (long)Math.Floor(Math.Log2(crossing) / options.ShortlistBandOct);
-            perBand.TryGetValue(band, out int count);
-            if (count >= options.ShortlistPerBand)
+            int taken = 0;
+            foreach ((Pair pair, _, _) in band
+                         .OrderByDescending(entry => entry.Score)
+                         .ThenBy(entry => KeyOf(entry.Pair), StringComparer.Ordinal))
             {
-                continue;
-            }
+                if (taken >= options.ShortlistPerBand)
+                {
+                    break;
+                }
 
-            perBand[band] = count + 1;
-            if (bandKeys.Add(KeyOf(pair)))
-            {
-                banded.Add(pair);
+                if (bandKeys.Add(KeyOf(pair)))
+                {
+                    banded.Add(pair);
+                    taken++;
+                }
             }
         }
 
-        // The mandatory seeds are always among the short list, even when their shape put them last (Req. 15.3).
+        // The mandatory seeds are always among the short list, even when their reading put them last (Req. 15.3).
         foreach ((FilterSetting subLp, FilterSetting mbHp) in CrossoverCandidateSpace.BassSeeds(profile))
         {
             var seed = new Pair(subLp, mbHp);
@@ -603,102 +811,68 @@ public static class CrossoverPlanner
             }
         }
 
-        // The second cut reads each banded pair AT p5 with the real plants, then keeps the leaders (Req. 15.2).
-        var atP5 = new List<(Pair Pair, double Score)>(banded.Count);
-        foreach (Pair pair in banded)
+        // The leaders are refined by ±1/12 octave (Req. 15.1); the refinement widens the short list and never replaces the
+        // point it refines.
+        var shortlisted = new List<Pair>(banded);
+        if (options.RefineShortlist)
         {
-            if (P5Score(pair, inputs, profile) is { } score)
+            var refined = new List<Pair>(banded);
+            var refinedKeys = new HashSet<string>(bandKeys, StringComparer.Ordinal);
+            foreach (Pair leader in banded)
             {
-                atP5.Add((pair, score));
-            }
-        }
-
-        atP5.Sort((left, right) =>
-        {
-            int byScore = right.Score.CompareTo(left.Score);
-            return byScore != 0 ? byScore : string.CompareOrdinal(KeyOf(left.Pair), KeyOf(right.Pair));
-        });
-
-        // The refinement of Req. 15.1 changes WHICH pairs reach the solver, never how many: each leader is offered its own
-        // ±1/12-octave neighbours first, then the next leader, and the list is cut at the full-evaluation budget. Letting
-        // the refinement ADD pairs would multiply the solver's own search by five.
-        var shortlisted = new List<Pair>(options.BassFullEvaluations);
-        var shortlistedKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach ((Pair leader, _) in atP5)
-        {
-            if (shortlisted.Count >= options.BassFullEvaluations)
-            {
-                break;
-            }
-
-            // The leader itself always goes: the refinement only ADDS its neighbours when the budget has room, and never
-            // displaces the pair the short list actually chose.
-            if (shortlistedKeys.Add(KeyOf(leader)))
-            {
-                shortlisted.Add(leader);
-            }
-
-            if (!options.RefineShortlist)
-            {
-                continue;
-            }
-
-            foreach ((FilterSetting subLp, FilterSetting mbHp) in
-                     CrossoverCandidateSpace.Refine(profile, (leader.SubLp, leader.MbHp)))
-            {
-                var candidate = new Pair(subLp, mbHp);
-                if (shortlisted.Count < options.BassFullEvaluations && shortlistedKeys.Add(KeyOf(candidate)))
+                foreach ((FilterSetting subLp, FilterSetting mbHp) in CrossoverCandidateSpace.Refine(
+                             profile, (leader.SubLp, leader.MbHp), BassBounds()))
                 {
-                    shortlisted.Add(candidate);
+                    var candidate = new Pair(subLp, mbHp);
+                    if (refinedKeys.Add(KeyOf(candidate)))
+                    {
+                        refined.Add(candidate);
+                    }
                 }
             }
+
+            shortlisted = refined;
         }
 
-        // The final, most expensive stage: the real solver on every point and both sides (Req. 15.2).
+        // The full run is the most expensive stage and is bounded by the design's budget (Req. 15.2). Zero disables it, and
+        // the plan then says so instead of certifying a bass junction it never read.
         var candidates = new List<BassCandidate>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         int evaluated = 0;
-        foreach (Pair pair in shortlisted)
+        int budget = options.BassFullEvaluations ?? shortlisted.Count;
+        if (budget > 0)
         {
-            if (!IsOnGrid(profile, pair.SubLp) || !IsOnGrid(profile, pair.MbHp))
+            foreach (Pair pair in shortlisted)
             {
-                continue;
-            }
-
-            evaluated++;
-            var request = new SubSolveRequest(
-                Left: inputs.BassLeft,
-                Right: inputs.BassRight,
-                Filters: new SubFilters(
-                    SubHighPass: null,
-                    SubLowPass: pair.SubLp,
-                    MidbassHighPass: pair.MbHp,
-                    MidbassLowPass: null,
-                    SubLevelHighDb: profile.Grid.Gain.MaxDb),
-                Profile: profile,
-                Front: new FrontBlock(inputs.FrontLargestInternalDelayMs),
-                JunctionClass: JunctionClass.Bass,
-                TargetDb: inputs.TargetDb,
-                TopN: options.TopN);
-
-            SubSolveResult solved = ports.BassSolve(request);
-            foreach (SubCandidate candidate in solved.Top)
-            {
-                // A candidate whose sub reaches into the midbass's band is not a candidate (Req. 15.7).
-                if (candidate.Leak is { Leaks: true })
+                if (evaluated >= budget)
                 {
-                    continue;
+                    break;
                 }
 
-                string key = $"{KeyOf(pair)}|{candidate.FrontShiftTicks}|{candidate.SubInvert}|{candidate.SubLevelDb:F3}";
-                if (seen.Add(key))
+                evaluated++;
+                var request = BassRequest(pair, inputs, profile, options);
+
+                SubSolveResult solved = ports.BassSolve(request);
+                foreach (SubCandidate candidate in solved.Top)
                 {
-                    candidates.Add(new BassCandidate(pair, candidate, key));
+                    // A candidate whose sub reaches into the midbass's band is not a candidate (Req. 15.7).
+                    if (candidate.Leak is { Leaks: true })
+                    {
+                        continue;
+                    }
+
+                    string key = $"{KeyOf(pair)}|{candidate.FrontShiftTicks}|{candidate.SubInvert}|{candidate.SubLevelDb:F3}";
+                    if (seen.Add(key))
+                    {
+                        candidates.Add(new BassCandidate(pair, candidate, key));
+                    }
                 }
             }
         }
 
-        log.Add($"Solver completo sobre {evaluated} par(es); {candidates.Count} candidato(s) sem vazamento.");
+        log.Add(budget > 0
+            ? $"Solver completo sobre {evaluated} par(es); {candidates.Count} candidato(s) sem vazamento."
+            : "Orçamento do solver completo zerado: a junção do grave não foi avaliada.");
 
         // Ranked by the junction's own rules, so the planner cannot disagree with the solver (Req. 13.4–13.9).
         var byKey = new Dictionary<string, BassCandidate>(StringComparer.Ordinal);
@@ -722,14 +896,13 @@ public static class CrossoverPlanner
         int differenceTicks = LeftRightDifferenceTicks(leftMs, rightMs, profile.Grid);
         double differenceMs = profile.Grid.DelayMs(differenceTicks);
 
-        // The THD demotion applies to the bass junction too (Req. 15.10): a pair whose driver passes 10 % in the band is
-        // listed after every clean one, however good its own Margin. The order is otherwise the junction's own ranking.
+        // The THD demotion applies to the bass junction too (Req. 15.10), read only on the sub's and the midbass's own
+        // channels: a rear channel's 12 % must never demote a clean bass pair.
         IReadOnlyList<RankedEntry> rankedBass = CandidateRanking.Rank(ranked);
         var orderedBass = new List<RankedEntry>(rankedBass.Count);
         foreach (RankedEntry entry in rankedBass)
         {
-            double? thd = JunctionThdAt(inputs.Thd, CrossingOf(byKey[entry.Candidate.Key].Pair), JunctionClass.Bass);
-            if (thd is not { } value || value <= options.ThdWarnPercent)
+            if (!IsBassDistorted(inputs, byKey[entry.Candidate.Key], options))
             {
                 orderedBass.Add(entry);
             }
@@ -737,8 +910,7 @@ public static class CrossoverPlanner
 
         foreach (RankedEntry entry in rankedBass)
         {
-            double? thd = JunctionThdAt(inputs.Thd, CrossingOf(byKey[entry.Candidate.Key].Pair), JunctionClass.Bass);
-            if (thd is { } value && value > options.ThdWarnPercent)
+            if (IsBassDistorted(inputs, byKey[entry.Candidate.Key], options))
             {
                 orderedBass.Add(entry);
             }
@@ -753,7 +925,8 @@ public static class CrossoverPlanner
             }
 
             BassCandidate bass = byKey[entry.Candidate.Key];
-            double? thd = JunctionThdAt(inputs.Thd, CrossingOf(bass.Pair), JunctionClass.Bass);
+            double? thd = JunctionThdAt(
+                inputs.Thd, BassChannels(inputs), bass.Planned.CrossingHz, JunctionClass.Bass);
             top.Add(new CrossoverCandidate(
                 Rank: top.Count + 1,
                 Junction: SubMidbass,
@@ -776,7 +949,12 @@ public static class CrossoverPlanner
 
         if (top.Count == 0)
         {
-            warnings.Add("Nenhum candidato do grave passou pelos limites de vazamento e pela grade do perfil.");
+            warnings.Add(new WizardMessage(
+                NoCandidatesCode, WizardMessageSeverity.Warning,
+                budget > 0
+                    ? "Nenhum candidato do grave passou pelos limites de vazamento e pela grade do perfil."
+                    : "A junção do grave não foi avaliada: o orçamento do solver completo está zerado.",
+                SubMidbass));
         }
 
         // The junction the upper candidates are re-read against is the one the plan delivers: its request carries the
@@ -793,20 +971,7 @@ public static class CrossoverPlanner
                     continue;
                 }
 
-                bestJunctionRequest = new SubSolveRequest(
-                    Left: inputs.BassLeft,
-                    Right: inputs.BassRight,
-                    Filters: new SubFilters(
-                        SubHighPass: null,
-                        SubLowPass: candidate.Pair.SubLp,
-                        MidbassHighPass: candidate.Pair.MbHp,
-                        MidbassLowPass: null,
-                        SubLevelHighDb: profile.Grid.Gain.MaxDb),
-                    Profile: profile,
-                    Front: new FrontBlock(inputs.FrontLargestInternalDelayMs),
-                    JunctionClass: JunctionClass.Bass,
-                    TargetDb: inputs.TargetDb,
-                    TopN: options.TopN);
+                bestJunctionRequest = BassRequest(candidate.Pair, inputs, profile, options);
                 break;
             }
         }
@@ -817,45 +982,44 @@ public static class CrossoverPlanner
             best);
     }
 
-    // The filters' own shape, no plant: the summed magnitude's worst deviation from flat across the handover, and where
-    // the two corners cross. Cheap enough to sweep the whole lattice.
-    // The filters' own handover, no plant: where the two corners cross, the worst deviation of their sum from flat within
-    // ±1 octave of it, and the isolation the pair reaches two octaves out. The ISOLATION is what separates a steep pair
-    // from a gentle one: a first-order Butterworth pair sums exactly flat and would win on shape alone, yet it lets the sub
-    // reach the midbass's band — precisely what Req. 15.7 refuses. The shape is only the tie-break.
-    private static (double CrossingHz, double DeviationDb, double IsolationDb)? ShapeScore(
+    private static (double Lo, double Hi) BassBounds() =>
+        (JunctionClass.Bass.LowPassBounds.Lo, JunctionClass.Bass.HighPassBounds.Hi);
+
+    private static SubSolveRequest BassRequest(
+        Pair pair, PlannerInputs inputs, DeviceProfile profile, PlannerOptions options) =>
+        new(
+            Left: inputs.BassLeft,
+            Right: inputs.BassRight,
+            Filters: new SubFilters(
+                SubHighPass: null,
+                SubLowPass: pair.SubLp,
+                MidbassHighPass: pair.MbHp,
+                MidbassLowPass: null,
+                SubLevelHighDb: profile.Grid.Gain.MaxDb),
+            Profile: profile,
+            Front: new FrontBlock(inputs.FrontLargestInternalDelayMs),
+            JunctionClass: JunctionClass.Bass,
+            TargetDb: inputs.TargetDb,
+            TopN: options.TopN);
+
+    // The cheap pre-cut, on the FILTERS' own shape and nothing else: a closed-form estimate of where the two corners cross
+    // and how far their electrical sum falls from flat there. No plant, no isolation, no sweep over the lattice — the cut
+    // exists only to bound how many pairs pay for the p5 read below, so a cheap estimate is exactly what it wants.
+    private static (double CrossingHz, double DeviationDb)? ShapeScoreFor(
         FilterSetting subLowPass, FilterSetting midbassHighPass, int rate)
     {
+        _ = rate;
+
+        // The corners' geometric middle is where two identical slopes meet; two different ones shift it by half the log
+        // ratio of their frequencies. That is the estimate, and it is enough to band the pair.
+        double crossing = Math.Sqrt(subLowPass.FrequencyHz * midbassHighPass.FrequencyHz);
+
+        // The sum's worst deviation read at the estimate: the same test the full ranking uses, on three points only.
         var lowPass = new CrossoverSpec(CrossoverKind.LowPass, LowPassEdge: EdgeOf(subLowPass));
         var highPass = new CrossoverSpec(CrossoverKind.HighPass, HighPassEdge: EdgeOf(midbassHighPass));
-
-        // The coarse sweep finds the crossing (the filters' own, before any measured plant), then the shape is read one
-        // octave either side of it.
-        double coarseLow = Math.Min(subLowPass.FrequencyHz, midbassHighPass.FrequencyHz) / 4.0;
-        double coarseHigh = Math.Max(subLowPass.FrequencyHz, midbassHighPass.FrequencyHz) * 4.0;
-        double step = Math.Pow(2.0, 1.0 / 24.0);
-        double previous = double.NaN;
-        double crossing = double.NaN;
-        for (double hz = coarseLow; hz <= coarseHigh; hz *= step)
-        {
-            double difference = MagnitudeDbOf(lowPass, hz, rate) - MagnitudeDbOf(highPass, hz, rate);
-            if (double.IsNaN(crossing) && double.IsFinite(previous) && previous >= 0.0 && difference < 0.0)
-            {
-                crossing = hz;
-            }
-
-            previous = difference;
-        }
-
-        if (double.IsNaN(crossing))
-        {
-            return null;
-        }
-
         double worst = 0.0;
-        for (int i = 0; i <= 96; i++)
+        foreach (double hz in new[] { crossing / Math.Sqrt(2.0), crossing, crossing * Math.Sqrt(2.0) })
         {
-            double hz = crossing * Math.Pow(2.0, 2.0 * i / 96 - 1.0);
             double magnitude = (CrossoverFilter.Response(lowPass, hz, rate) +
                                 CrossoverFilter.Response(highPass, hz, rate)).Magnitude;
             if (magnitude > 0.0 && double.IsFinite(magnitude))
@@ -864,67 +1028,48 @@ public static class CrossoverPlanner
             }
         }
 
-        // The two ways' magnitudes two octaves out, as POSITIVE attenuation: how far the sub sits under the midbass below
-        // the crossing and the midbass under the sub above it. The pair's isolation is the WEAKER of the two — a pair is
-        // only as separated as its worse side — so a gentler filter reads a smaller number and sorts below a steeper one.
-        double belowDb = MagnitudeDbOf(lowPass, crossing / 4.0, rate) - MagnitudeDbOf(highPass, crossing / 4.0, rate);
-        double aboveDb = MagnitudeDbOf(highPass, crossing * 4.0, rate) - MagnitudeDbOf(lowPass, crossing * 4.0, rate);
-        double isolation = Math.Min(belowDb, aboveDb);
-
-        return (crossing, worst, double.IsFinite(isolation) ? isolation : double.NegativeInfinity);
+        return (crossing, worst);
     }
 
-    // The points the short list reads: p5 on both sides, as the design has it (Req. 15.2). A project whose captures do not
-    // name p5 — a test's synthetic pair, or one taken under another protocol — is read at every point it does have, so the
-    // short list never comes back empty for lack of one name.
-    private static IEnumerable<JunctionPoint> ShortlistPoints(JunctionSide left, JunctionSide right)
-    {
-        var atP5 = left.Points.Concat(right.Points)
-            .Where(point => string.Equals(point.PointId, "p5", StringComparison.Ordinal))
-            .ToArray();
-        return atP5.Length > 0 ? atP5 : left.Points.Concat(right.Points).ToArray();
-    }
-
-    // The best alignment of the pair on the short list's points, both sides, on the solver's coarse delay league: the score is the worst
-    // Largura_30 the pair reaches, so a pair that cannot be aligned reads badly whichever delay the solver would pick
-    // (Req. 15.2).
-    private static double? P5Score(Pair pair, PlannerInputs inputs, DeviceProfile profile)
+    // The short list's reading of one pair AT p5: where the filtered ways really cross and the pair's best summed loss
+    // over the alignment league. Null when p5 holds no crossing — an unreadable pair, never a zero that wins.
+    private static (double CrossingHz, double Score)? P5Reading(Pair pair, PlannerInputs inputs, DeviceProfile profile)
     {
         int rate = profile.Grid.ProcessorSampleRateHz;
         var lowPassChain = new ChannelChain(LowPass: pair.SubLp);
         var highPassChain = new ChannelChain(HighPass: pair.MbHp);
 
-        var pairs = new List<(PointSpectrum Sub, PointSpectrum Mid)>(
+        var points = new List<(PointSpectrum Sub, PointSpectrum Mid)>(
             ShortlistPoints(inputs.BassLeft, inputs.BassRight).Select(point => (
                 ChainSimulator.Simulate(point.Sub.Spectrum, lowPassChain, rate),
                 ChainSimulator.Simulate(point.Midbass.Spectrum, highPassChain, rate))));
-        if (pairs.Count == 0)
+        if (points.Count == 0)
         {
             return null;
         }
 
-        IReadOnlyList<double> frequencies = pairs[0].Sub.FrequenciesHz;
-        int column = CrossingColumnOf(pairs, JunctionClass.Bass);
+        int column = CrossingColumnOf(points, JunctionClass.Bass);
         if (column < 0)
         {
-            return 0.0;
+            return null;
         }
 
-        var lower = new Complex[pairs.Count][];
-        var upper = new Complex[pairs.Count][];
-        for (int i = 0; i < pairs.Count; i++)
+        IReadOnlyList<double> frequencies = points[0].Sub.FrequenciesHz;
+        double crossingHz = frequencies[column];
+
+        var lower = new Complex[points.Count][];
+        var upper = new Complex[points.Count][];
+        for (int i = 0; i < points.Count; i++)
         {
-            lower[i] = ValuesOf(pairs[i].Sub);
-            upper[i] = ValuesOf(pairs[i].Mid);
+            lower[i] = ValuesOf(points[i].Sub);
+            upper[i] = ValuesOf(points[i].Mid);
         }
 
         // The score is the pair's WORST SUMMED LOSS over the alignment league, not the phase width. A width alone rewards
-        // any coincident pair whose phase just happens to hold (a first-order pair is in phase across the whole band) while
-        // the real junction — a steep pair whose corners meet — is what actually sums. The loss is the junction's own
-        // criterion (Req. 13.7), so a pair that cannot sum reads badly however wide its phase window is.
+        // any coincident pair whose phase happens to hold while the real junction — a pair whose corners meet — is what
+        // actually sums. The loss is the junction's own criterion (Req. 13.7).
         double best = double.NegativeInfinity;
         int coarseTicks = Math.Max(1, profile.Grid.ToDelayTicks(SubIntegrationSolver.CoarseStepMs));
-        double crossingHz = frequencies[column];
         for (int ticks = 0; ticks <= profile.Grid.MaxDelayTicks; ticks += coarseTicks)
         {
             double delayMs = profile.Grid.DelayMs(ticks);
@@ -933,7 +1078,7 @@ public static class CrossoverPlanner
                 double worst = double.PositiveInfinity;
                 double total = 0.0;
                 int counted = 0;
-                for (int i = 0; i < pairs.Count; i++)
+                for (int i = 0; i < points.Count; i++)
                 {
                     Complex[] shifted = Shift(upper[i], frequencies, delayMs);
                     if (invert)
@@ -955,17 +1100,27 @@ public static class CrossoverPlanner
 
                 if (counted > 0)
                 {
-                    double score = 0.5 * (worst + total / counted);
-                    best = Math.Max(best, score);
+                    best = Math.Max(best, 0.5 * (worst + total / counted));
                 }
             }
         }
 
-        return double.IsNegativeInfinity(best) ? null : best;
+        return double.IsNegativeInfinity(best) ? null : (crossingHz, best);
+    }
+
+    // The points the short list reads: p5 on both sides, as the design has it (Req. 15.2). A project whose captures do not
+    // name p5 — a test's synthetic pair, or one taken under another protocol — is read at every point it does have, so the
+    // short list never comes back empty for lack of one name.
+    private static IEnumerable<JunctionPoint> ShortlistPoints(JunctionSide left, JunctionSide right)
+    {
+        var atP5 = left.Points.Concat(right.Points)
+            .Where(point => string.Equals(point.PointId, "p5", StringComparison.Ordinal))
+            .ToArray();
+        return atP5.Length > 0 ? atP5 : left.Points.Concat(right.Points).ToArray();
     }
 
     // ---------------------------------------------------------------------------------------------------------------
-    // Upper junctions (Req. 15.4, 15.8, 15.10; Property 29)
+    // Upper junctions (Req. 15.4, 15.5, 15.8, 15.10; Property 29)
     // ---------------------------------------------------------------------------------------------------------------
 
     private sealed record UpperScored(
@@ -980,7 +1135,10 @@ public static class CrossoverPlanner
         double BassDropOct,
         double LeftScore,
         double RightScore,
-        IReadOnlyList<CurveValue> PredictedSum);
+        IReadOnlyList<CurveValue> PredictedSum)
+    {
+        public string Key => $"{KeyOf(LowerLowPass)}|{KeyOf(UpperHighPass)}";
+    }
 
     private sealed record UpperResolution(JunctionCandidates Candidates);
 
@@ -989,53 +1147,80 @@ public static class CrossoverPlanner
         JunctionClass junction,
         string id,
         ChannelRole lowerRole,
+        FilterSetting? carriedLowerEdge,
         PlannerInputs plannerInputs,
         BassResolution bass,
         DeviceProfile profile,
         PlannerOptions options,
         PlannerPorts ports,
-        List<string> warnings,
+        List<WizardMessage> warnings,
         List<string> log)
     {
         int rate = profile.Grid.ProcessorSampleRateHz;
         (double lowHz, double highHz) = JunctionWindow(inputs, junction, profile, ports, log);
         if (!(highHz > lowHz))
         {
-            warnings.Add($"A janela da junção {junction.Name} ficou vazia: nenhuma frequência da grade do perfil serve.");
-            return new UpperResolution(
-                new JunctionCandidates(id, JunctionName(junction), Array.Empty<CrossoverCandidate>()));
+            warnings.Add(new WizardMessage(
+                NoCandidatesCode, WizardMessageSeverity.Warning,
+                $"A janela da junção {junction.Name} ficou vazia: nenhuma frequência da grade do perfil serve.", id));
+            return new UpperResolution(new JunctionCandidates(id, JunctionName(junction), []));
         }
 
         IReadOnlyList<(FilterSetting LowPass, FilterSetting HighPass)> proposed =
             ProposeUpper(inputs, profile, lowHz, highHz, ports, log);
 
+        // Whether the bass protection can be certified at all: it needs the delivered bass candidate and its request. When
+        // either is missing the drop is NaN, never a silent zero, and the candidate is reported as uncertified (Req. 15.4).
+        bool canCertifyBass = bass.Best is not null && bass.BestRequest is not null;
+
         var accepted = new List<UpperScored>();
         var keys = new HashSet<string>(StringComparer.Ordinal);
+        int uncertified = 0;
         foreach ((FilterSetting lowPass, FilterSetting highPass) in proposed)
         {
-            if (!IsOnGrid(profile, lowPass) || !IsOnGrid(profile, highPass))
+            // The device must offer BOTH combinations, family and slope together — the tuner's two flat lists cannot
+            // promise that (Req. 15.1).
+            if (!IsOnGrid(profile, lowPass) || !IsOnGrid(profile, highPass) ||
+                !CrossoverCandidateSpace.IsOfferedBy(profile, lowPass) ||
+                !CrossoverCandidateSpace.IsOfferedBy(profile, highPass))
             {
                 continue;
             }
 
-            // One octave either way each driver must be at least 24 dB below the other (Req. 15.8).
-            if (!MeetsSeparation(lowPass, highPass, rate, options.UpperSeparationDb))
+            // One octave either way each ACOUSTIC way must be 24 dB below the other, on both sides (Req. 15.8).
+            if (!MeetsSeparation(
+                    lowPass, highPass, rate, options.UpperSeparationDb, SeparationOctaves, inputs.Left, inputs.Right))
             {
                 continue;
             }
 
             string key = $"{KeyOf(lowPass)}|{KeyOf(highPass)}";
-            if (!keys.Add(key) || ScoreUpper(inputs, junction, lowPass, highPass, rate) is not { } reading)
+            if (!keys.Add(key) ||
+                ScoreUpper(inputs, junction, lowPass, highPass, carriedLowerEdge, rate) is not { } reading)
             {
                 continue;
             }
 
             // The bass junction is recomputed with this candidate's own midbass low-pass; a candidate that costs it more
-            // than 0.1 octave of Margin, in the worst case or in the median, is refused (Req. 15.4).
-            double drop = 0.0;
-            if (junction == JunctionClass.MidbassMid && bass.Best is { } best && bass.BestRequest is { } bestRequest)
+            // than 0.1 octave of Margin, in the worst case or in the median, is refused (Req. 15.4). A candidate whose cost
+            // cannot be CERTIFIED — no delivered bass reference, or a re-read that came back not finite — is refused too:
+            // emitting it with an uncertified drop would claim a protection nobody checked.
+            double drop = double.NaN;
+            if (junction == JunctionClass.MidbassMid)
             {
-                drop = BassMarginDrop(bestRequest, best, lowPass, ports);
+                if (!canCertifyBass)
+                {
+                    uncertified++;
+                    continue;
+                }
+
+                drop = BassMarginDrop(bass.BestRequest!, bass.Best!, lowPass, ports);
+                if (!double.IsFinite(drop))
+                {
+                    uncertified++;
+                    continue;
+                }
+
                 if (drop > options.BassMarginDropOct)
                 {
                     log.Add($"Candidato {lowPass.FrequencyHz:F0} Hz rejeitado: custa {drop:F3} oct da margem do grave.");
@@ -1049,75 +1234,26 @@ public static class CrossoverPlanner
                 reading.LeftScore, reading.RightScore, reading.PredictedSum));
         }
 
-        // MINIMAX first (Req. 15.5): the candidate whose WORSE side is best leads, so a candidate that is excellent on one
-        // seat and poor on the other cannot win. One filter is written to both sides, so the choice carries no per-side
-        // filter. Inside the minimax order the design's own ruler breaks ties — the Margin of the Largura_30 below 1 kHz,
-        // the power sum above it (Req. 15.2).
-        bool byPowerSum = junction.PowerSum;
-        var worstSideByKey = new Dictionary<string, double>(StringComparer.Ordinal);
-        var minimaxKeys = new List<string>(accepted.Count);
-        foreach (UpperScored candidate in accepted)
+        if (junction == JunctionClass.MidbassMid && uncertified > 0)
         {
-            string key = $"{KeyOf(candidate.LowerLowPass)}|{KeyOf(candidate.UpperHighPass)}";
-            worstSideByKey[key] = Math.Min(candidate.LeftScore, candidate.RightScore);
-            minimaxKeys.Add(key);
+            warnings.Add(new WizardMessage(
+                BassProtectionUncertifiedCode, WizardMessageSeverity.Warning,
+                $"A proteção de 0,1 oitava da junção do grave não pôde ser conferida em {uncertified} candidato(s): " +
+                "o grave não foi avaliado e a margem ficou indeterminada.", id));
         }
 
-        if (accepted.Count > 0)
+        // ONE order for both the log and the Top-3, on the junction's own channels: the minimax of the design's ruler
+        // first — the Margin of the Largura_30 for midbass↔mid, the worst ear group's coherent power sum for mid↔tweeter —
+        // then the THD demotion (Req. 15.2, 15.5, 15.10).
+        ChannelRole upperRole = lowerRole == ChannelRole.Midbass ? ChannelRole.Midrange : ChannelRole.Tweeter;
+        IReadOnlyList<string> junctionChannels = JunctionChannels(inputs);
+        List<UpperScored> ordered = OrderUpper(accepted, plannerInputs, junction, junctionChannels, options);
+
+        if (ordered.Count > 0)
         {
-            var scores = accepted.Select(candidate => new SideScores(
-                $"{KeyOf(candidate.LowerLowPass)}|{KeyOf(candidate.UpperHighPass)}",
-                candidate.LeftScore,
-                candidate.RightScore));
-            SymmetricChoice leader = ChooseMinimax(scores);
+            SymmetricChoice leader = ChooseMinimax(ordered.Select(candidate => new SideScores(
+                candidate.Key, candidate.LeftScore, candidate.RightScore)));
             log.Add($"Junção {junction.Name}: o candidato minimax é {leader.Key} (pior lado {leader.WorstSideScore:F3}).");
-        }
-
-        accepted.Sort((left, right) =>
-        {
-            double leftWorst = worstSideByKey[$"{KeyOf(left.LowerLowPass)}|{KeyOf(left.UpperHighPass)}"];
-            double rightWorst = worstSideByKey[$"{KeyOf(right.LowerLowPass)}|{KeyOf(right.UpperHighPass)}"];
-            int byWorst = rightWorst.CompareTo(leftWorst);
-            if (byWorst != 0)
-            {
-                return byWorst;
-            }
-
-            if (byPowerSum)
-            {
-                int byPower = CompareDescending(left.PowerSumDb, right.PowerSumDb);
-                if (byPower != 0)
-                {
-                    return byPower;
-                }
-            }
-
-            int byMargin = right.MarginOct.CompareTo(left.MarginOct);
-            if (byMargin != 0)
-            {
-                return byMargin;
-            }
-
-            int byWidth = right.MedianWidthOct.CompareTo(left.MedianWidthOct);
-            return byWidth != 0 ? byWidth : string.CompareOrdinal(KeyOf(left.LowerLowPass), KeyOf(right.LowerLowPass));
-        });
-
-        // A candidate whose driver passes 10 % of THD is demoted below every clean one (Req. 15.10).
-        var ordered = new List<UpperScored>(accepted.Count);
-        foreach (UpperScored candidate in accepted)
-        {
-            if (!IsDistorted(plannerInputs.Thd, candidate, junction, options))
-            {
-                ordered.Add(candidate);
-            }
-        }
-
-        foreach (UpperScored candidate in accepted)
-        {
-            if (IsDistorted(plannerInputs.Thd, candidate, junction, options))
-            {
-                ordered.Add(candidate);
-            }
         }
 
         (double leftMs, double rightMs) = MedianArrivals(plannerInputs.Arrivals ?? [], lowerRole);
@@ -1132,7 +1268,8 @@ public static class CrossoverPlanner
                 break;
             }
 
-            double? thd = JunctionThdAt(plannerInputs.Thd, CrossingOf(candidate.LowerLowPass, candidate.UpperHighPass), junction);
+            double? thd = JunctionThdAt(
+                plannerInputs.Thd, junctionChannels, candidate.CrossingHz, junction);
             top.Add(new CrossoverCandidate(
                 Rank: top.Count + 1,
                 Junction: id,
@@ -1143,7 +1280,7 @@ public static class CrossoverPlanner
                 MedianWidthOct: candidate.MedianWidthOct,
                 WorstLossDb: candidate.WorstLossDb,
                 MedianLossDb: candidate.MedianLossDb,
-                PowerSumDb: byPowerSum && double.IsFinite(candidate.PowerSumDb) ? candidate.PowerSumDb : null,
+                PowerSumDb: junction.PowerSum && double.IsFinite(candidate.PowerSumDb) ? candidate.PowerSumDb : null,
                 ThdWarning: thd is { } value && value > options.ThdWarnPercent,
                 ThdPercent: thd,
                 BassMarginDropOct: candidate.BassDropOct,
@@ -1155,20 +1292,73 @@ public static class CrossoverPlanner
 
         if (top.Count == 0)
         {
-            warnings.Add(
-                $"Nenhum candidato da junção {junction.Name} passou pela separação de uma oitava e pela proteção do grave.");
+            warnings.Add(new WizardMessage(
+                NoCandidatesCode, WizardMessageSeverity.Warning,
+                $"Nenhum candidato da junção {junction.Name} passou pela separação acústica de uma oitava e pela proteção do grave.",
+                id));
         }
 
         log.Add($"Junção {junction.Name}: {proposed.Count} proposto(s), {accepted.Count} aceito(s) pelas regras.");
         return new UpperResolution(new JunctionCandidates(id, JunctionName(junction), Array.AsReadOnly(top.ToArray())));
     }
 
-    private static bool IsDistorted(
-        IReadOnlyList<ChannelThd>? thd, UpperScored candidate, JunctionClass junction, PlannerOptions options)
+    // The design's single ruler for an upper junction and the THD demotion, as ONE deterministic sequence: the minimax of
+    // the junction's own score (the Margin of the Largura_30 for midbass↔mid, the worst ear group's power sum for
+    // mid↔tweeter), then every candidate whose driver passes the THD limit demoted below the clean ones, then the exact
+    // key. The SAME list orders the Top-3 and the log (Req. 15.2, 15.5, 15.10).
+    private static List<UpperScored> OrderUpper(
+        IReadOnlyList<UpperScored> accepted,
+        PlannerInputs plannerInputs,
+        JunctionClass junction,
+        IReadOnlyList<string> channelIds,
+        PlannerOptions options)
     {
-        double? value = JunctionThdAt(
-            thd, CrossingOf(candidate.LowerLowPass, candidate.UpperHighPass), junction);
-        return value is { } percent && percent > options.ThdWarnPercent;
+        if (accepted.Count == 0)
+        {
+            return [];
+        }
+
+        bool byPowerSum = junction.PowerSum;
+
+        var clean = new List<UpperScored>(accepted.Count);
+        var distorted = new List<UpperScored>(accepted.Count);
+        foreach (UpperScored candidate in accepted)
+        {
+            // The reading is taken on the junction's OWN channels and at its own crossing: a rear channel's THD never
+            // reaches here (Req. 15.10).
+            double? thd = JunctionThdAt(plannerInputs.Thd, channelIds, candidate.CrossingHz, junction);
+            (thd is { } value && value > options.ThdWarnPercent ? distorted : clean).Add(candidate);
+        }
+
+        int Compare(UpperScored left, UpperScored right)
+        {
+            // Minimax: the better WORST side first. For a power-sum junction the worst side IS the power sum (one number
+            // for the pair); for a width junction it is the smaller of the two sides' Margins (Req. 15.5).
+            double leftWorst = byPowerSum && double.IsFinite(left.PowerSumDb)
+                ? left.PowerSumDb
+                : Math.Min(left.LeftScore, left.RightScore);
+            double rightWorst = byPowerSum && double.IsFinite(right.PowerSumDb)
+                ? right.PowerSumDb
+                : Math.Min(right.LeftScore, right.RightScore);
+            int byWorst = CompareScores(rightWorst, leftWorst);
+            if (byWorst != 0)
+            {
+                return byWorst;
+            }
+
+            int byMargin = right.MarginOct.CompareTo(left.MarginOct);
+            if (byMargin != 0)
+            {
+                return byMargin;
+            }
+
+            int byWidth = right.MedianWidthOct.CompareTo(left.MedianWidthOct);
+            return byWidth != 0 ? byWidth : string.CompareOrdinal(left.Key, right.Key);
+        }
+
+        clean.Sort(Compare);
+        distorted.Sort(Compare);
+        return [.. clean, .. distorted];
     }
 
     private static (double LowHz, double HighHz) JunctionWindow(
@@ -1177,18 +1367,19 @@ public static class CrossoverPlanner
         double low = junction.LowPassBounds.Lo;
         double high = junction.LowPassBounds.Hi;
 
-        // The auto-setup only refines the window when it can read both ways' magnitudes.
+        // The auto-setup only refines the window when it can read both ways' magnitudes, and it is handed the REAL roles of
+        // the junction: a tweeter's window is not a midrange's (Req. 15.1).
         try
         {
             if (inputs.TuneSides is { Count: > 0 } sides &&
-                sides[0].LowerMagnitude is { Count: > 1 } upperMagnitude &&
-                sides[0].UpperMagnitude is { Count: > 1 } lowerMagnitude)
+                sides[0].LowerMagnitude is { Count: > 1 } lowerMagnitude &&
+                sides[0].UpperMagnitude is { Count: > 1 } upperMagnitude)
             {
                 CrossoverAutoSetupOptions setup = CrossoverCandidateSpace.AutoSetupOptions(profile, sides[0].SampleRate);
                 JunctionWindowResolution resolved = ports.ResolveWindow(
                     [
-                        new AutoSetupSource(upperMagnitude, DriverType.Midbass),
-                        new AutoSetupSource(lowerMagnitude, DriverType.Midrange)
+                        new AutoSetupSource(lowerMagnitude, DriverTypeOf(inputs.Junction, upper: false)),
+                        new AutoSetupSource(upperMagnitude, DriverTypeOf(inputs.Junction, upper: true))
                     ],
                     0,
                     setup);
@@ -1209,6 +1400,18 @@ public static class CrossoverPlanner
         return (low, high);
     }
 
+    // The real role of each way of a junction, for the auto-setup's window: midbass↔mid is midbass/midrange, mid↔tweeter
+    // is midrange/tweeter.
+    private static DriverType DriverTypeOf(JunctionClass junction, bool upper)
+    {
+        if (junction == JunctionClass.MidbassMid)
+        {
+            return upper ? DriverType.Midrange : DriverType.Midbass;
+        }
+
+        return upper ? DriverType.Tweeter : DriverType.Midrange;
+    }
+
     private static IReadOnlyList<(FilterSetting LowPass, FilterSetting HighPass)> ProposeUpper(
         UpperJunctionInputs inputs, DeviceProfile profile, double lowHz, double highHz, PlannerPorts ports, List<string> log)
     {
@@ -1227,8 +1430,8 @@ public static class CrossoverPlanner
                         continue;
                     }
 
-                    var lower = new FilterSetting(lowPass.Family, lowPass.SlopeDbPerOctave, lowPass.FrequencyHz);
-                    var upper = new FilterSetting(highPass.Family, highPass.SlopeDbPerOctave, highPass.FrequencyHz);
+                    FilterSetting lower = Canonical(profile, lowPass);
+                    FilterSetting upper = Canonical(profile, highPass);
                     string key = $"{KeyOf(lower)}|{KeyOf(upper)}";
                     if (seen.Add(key))
                     {
@@ -1245,16 +1448,32 @@ public static class CrossoverPlanner
             }
         }
 
-        // No tuner view: the device's own lattice is the candidate set, both corners alike.
+        // No tuner view: the device's own lattice is the candidate set, both corners alike — sampled evenly so a wide window
+        // stays bounded. Scoring one candidate costs two simulated chains per point, so sweeping every corner of a 198-point
+        // lattice would make the fallback the most expensive path in the planner.
         IReadOnlyList<FilterSetting> corners = CrossoverCandidateSpace.Lattice(profile, (lowHz, highHz));
-        var lattice = new List<(FilterSetting, FilterSetting)>(corners.Count);
-        foreach (FilterSetting corner in corners)
+        int stride = Math.Max(1, (int)Math.Ceiling(corners.Count / (double)UpperLatticeSample));
+        var lattice = new List<(FilterSetting, FilterSetting)>(UpperLatticeSample);
+        for (int i = 0; i < corners.Count; i += stride)
         {
-            lattice.Add((corner, corner));
+            lattice.Add((corners[i], corners[i]));
         }
 
-        log.Add($"Reticulado do perfil: {lattice.Count} par(es) de cantos.");
+        if (lattice.Count == 0 && corners.Count > 0)
+        {
+            lattice.Add((corners[0], corners[0]));
+        }
+
+        log.Add($"Reticulado do perfil: {lattice.Count} par(es) de cantos (de {corners.Count}).");
         return lattice;
+    }
+
+    // The value the DEVICE really dials for an edge the tuner proposed: its frequency on the profile's step and its family
+    // and slope as the profile states them, never a hand-built copy (Req. 15.1, 15.13).
+    private static FilterSetting Canonical(DeviceProfile profile, CrossoverEdge edge)
+    {
+        FilterSetting setting = new(edge.Family, edge.SlopeDbPerOctave, edge.FrequencyHz);
+        return profile.Grid.CheckFilter(setting) is { IsAccepted: true } accepted ? accepted.Value : setting;
     }
 
     private sealed record UpperReading(
@@ -1268,18 +1487,23 @@ public static class CrossoverPlanner
         double RightScore,
         IReadOnlyList<CurveValue> PredictedSum);
 
-    // Scores one candidate on the plants themselves: the ways through their own candidate edges, the crossing column, the
-    // Largura_30 and its Margin over the reach, and the worst ear group's power sum above 1 kHz (Req. 15.2, 13.3, 13.11).
+    // Scores one candidate on the plants themselves, through the FULL chain the junction hands over: the lower way runs
+    // the edges the junctions below already chose and its own new low-pass, the upper way its new high-pass. The two
+    // sides' scores are the junction's own ruler — the Margin of the Largura_30 below 1 kHz, the worst ear group's power
+    // sum above it — never the nominal width for both (Req. 15.2, 15.5, 13.3, 13.11).
     private static UpperReading? ScoreUpper(
-        UpperJunctionInputs inputs, JunctionClass junction, FilterSetting lowPass, FilterSetting highPass, int rate)
+        UpperJunctionInputs inputs,
+        JunctionClass junction,
+        FilterSetting lowPass,
+        FilterSetting highPass,
+        FilterSetting? carriedLowerEdge,
+        int rate)
     {
         IPhaseRotationLaw law = HelixLaw.Instance;
-        var lowerChain = new ChannelChain(LowPass: lowPass);
+        var lowerChain = new ChannelChain(HighPass: carriedLowerEdge, LowPass: lowPass);
         var upperChain = new ChannelChain(HighPass: highPass);
 
-        // Every point of both sides, simulated once through the candidate's own edges; the ONE crossing column every point
-        // reads is taken from their RMS difference, exactly as the solver does (Req. 13.1).
-        var pairs = new List<(PointSpectrum Sub, PointSpectrum Mid)>();
+        var pairs = new List<(PointSpectrum Lower, PointSpectrum Upper)>();
         var earGroups = new List<PowerSumGroup>();
         var sideCounts = new int[2];
         int side = 0;
@@ -1288,7 +1512,7 @@ public static class CrossoverPlanner
                      (inputs.Left, "esquerdo"), (inputs.Right, "direito")
                  })
         {
-            var sidePairs = new List<(PointSpectrum Sub, PointSpectrum Mid)>(points.Count);
+            var sidePairs = new List<(PointSpectrum Lower, PointSpectrum Upper)>(points.Count);
             foreach (UpperJunctionPoint point in points)
             {
                 sidePairs.Add((
@@ -1300,8 +1524,8 @@ public static class CrossoverPlanner
             {
                 earGroups.Add(new PowerSumGroup(
                     name,
-                    Array.AsReadOnly(sidePairs.Select(pair => ArrayOf(pair.Sub)).ToArray()),
-                    Array.AsReadOnly(sidePairs.Select(pair => ArrayOf(pair.Mid)).ToArray())));
+                    Array.AsReadOnly(sidePairs.Select(pair => ArrayOf(pair.Lower)).ToArray()),
+                    Array.AsReadOnly(sidePairs.Select(pair => ArrayOf(pair.Upper)).ToArray())));
             }
 
             sideCounts[side++] = sidePairs.Count;
@@ -1319,37 +1543,26 @@ public static class CrossoverPlanner
             return null;
         }
 
-        IReadOnlyList<double> frequencies = pairs[0].Sub.FrequenciesHz;
+        IReadOnlyList<double> frequencies = pairs[0].Lower.FrequenciesHz;
         double crossing = frequencies[column];
         var widths = new List<double>(pairs.Count);
         var losses = new List<double>(pairs.Count);
-
-        // Per SIDE, not only as a whole: the candidate is chosen on its WORST side (Req. 15.5), so the two readings are
-        // kept apart and the minimax choice below compares them. A side that was not measured keeps the other's worst.
         var leftWidths = new List<double>(sideCounts[0]);
         var rightWidths = new List<double>(sideCounts[1]);
         int cursor = 0;
-        foreach ((PointSpectrum sub, PointSpectrum mid) in pairs)
+        foreach ((PointSpectrum lowerSpectrum, PointSpectrum upperSpectrum) in pairs)
         {
-            Complex[] lower = ValuesOf(sub);
-            Complex[] upper = ValuesOf(mid);
+            Complex[] lower = ValuesOf(lowerSpectrum);
+            Complex[] upper = ValuesOf(upperSpectrum);
             double width = JunctionMetrics.Width30Oct(lower, upper, column);
             widths.Add(width);
             losses.Add(JunctionMetrics.SumLossDb(lower, upper, frequencies, crossing));
-            if (cursor < sideCounts[0])
-            {
-                leftWidths.Add(width);
-            }
-            else
-            {
-                rightWidths.Add(width);
-            }
-
+            (cursor < sideCounts[0] ? leftWidths : rightWidths).Add(width);
             cursor++;
         }
 
-        // The Margin (Req. 13.3): the smallest worst-case width a delay within the reach reaches, never above this
-        // candidate's own width. The ways are already aligned by their measured arrival, so the league is read around zero.
+        // THE MARGIN of the Largura_30 over the junction's own reach (Req. 13.3), and the worst ear group's coherent power
+        // sum at the SAME reach above 1 kHz (Req. 13.11).
         double margin = MarginOf(inputs, junction, lowerChain, upperChain, rate, column);
 
         double powerSum = double.NaN;
@@ -1358,19 +1571,49 @@ public static class CrossoverPlanner
             powerSum = JunctionMetrics.WorstGroupPowerSumDb(earGroups, frequencies, 0.0, crossing);
         }
 
-        // Below 1 kHz the junction is scored by the Largura_30's Margin; above it, by the coherent power sum (Req. 13.11).
-        double overall = junction.PowerSum && double.IsFinite(powerSum) ? powerSum : margin;
-        double leftScore = leftWidths.Count > 0 ? Minimum(leftWidths) : overall;
-        double rightScore = rightWidths.Count > 0 ? Minimum(rightWidths) : overall;
+        // The per-side score is the junction's own measure: the Margin on both seats below 1 kHz, the power sum above it.
+        // The power sum is one number for the pair, so a power-sum junction scores both sides with it.
+        double leftScore = junction.PowerSum && double.IsFinite(powerSum)
+            ? powerSum
+            : sideCounts[0] > 0 ? MarginOfSide(inputs.Left, junction, lowerChain, upperChain, rate, column) : margin;
+        double rightScore = junction.PowerSum && double.IsFinite(powerSum)
+            ? powerSum
+            : sideCounts[1] > 0 ? MarginOfSide(inputs.Right, junction, lowerChain, upperChain, rate, column) : margin;
 
-        IReadOnlyList<CurveValue> sum = DisplayOf(JunctionReader.Sum(pairs[0].Sub, pairs[0].Mid));
+        // The predicted sum from that same full chain, on the decision grid; it is resampled to the Grade_Log by the caller.
+        IReadOnlyList<CurveValue> sum = DisplayOf(JunctionReader.Sum(pairs[0].Lower, pairs[0].Upper));
         return new UpperReading(
             crossing, margin, Median(widths), Minimum(losses), Median(losses), powerSum, leftScore, rightScore, sum);
     }
 
-
     private static double MarginOf(
         UpperJunctionInputs inputs,
+        JunctionClass junction,
+        ChannelChain lowerChain,
+        ChannelChain upperChain,
+        int rate,
+        int column)
+    {
+        double margin = double.PositiveInfinity;
+        foreach ((IReadOnlyList<UpperJunctionPoint> points, _) in new[]
+                 {
+                     (inputs.Left, "esquerdo"), (inputs.Right, "direito")
+                 })
+        {
+            if (points.Count == 0)
+            {
+                continue;
+            }
+
+            margin = Math.Min(margin, MarginOfSide(points, junction, lowerChain, upperChain, rate, column));
+        }
+
+        return double.IsInfinity(margin) ? 0.0 : margin;
+    }
+
+    // The Margin of a single side: the smallest worst-case Largura_30 a delay within the reach reaches (Req. 13.3).
+    private static double MarginOfSide(
+        IReadOnlyList<UpperJunctionPoint> points,
         JunctionClass junction,
         ChannelChain lowerChain,
         ChannelChain upperChain,
@@ -1384,23 +1627,12 @@ public static class CrossoverPlanner
         {
             double delayMs = ticks * 0.01;
             double worst = double.PositiveInfinity;
-            foreach ((IReadOnlyList<UpperJunctionPoint> points, _) in new[]
-                     {
-                         (inputs.Left, "esquerdo"), (inputs.Right, "direito")
-                     })
+            foreach (UpperJunctionPoint point in points)
             {
-                foreach (UpperJunctionPoint point in points)
-                {
-                    PointSpectrum lower = ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, rate);
-                    PointSpectrum upper = ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, rate);
-                    Complex[] shifted = Shift(ValuesOf(upper), lower.FrequenciesHz, delayMs);
-                    worst = Math.Min(worst, JunctionMetrics.Width30Oct(ValuesOf(lower), shifted, column));
-                    if (worst == 0.0)
-                    {
-                        break;
-                    }
-                }
-
+                PointSpectrum lower = ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, rate);
+                PointSpectrum upper = ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, rate);
+                Complex[] shifted = Shift(ValuesOf(upper), lower.FrequenciesHz, delayMs);
+                worst = Math.Min(worst, JunctionMetrics.Width30Oct(ValuesOf(lower), shifted, column));
                 if (worst == 0.0)
                 {
                     break;
@@ -1416,9 +1648,16 @@ public static class CrossoverPlanner
         return double.IsInfinity(margin) ? 0.0 : margin;
     }
 
+    // How much of the bass junction's Margin one midbass low-pass costs, in octaves, at the worst case AND the median. NaN
+    // when the reference is missing or the re-read is not finite: the protection is then uncertified, never silently zero.
     private static double BassMarginDrop(
         SubSolveRequest request, SubCandidate before, FilterSetting midbassLowPass, PlannerPorts ports)
     {
+        if (!double.IsFinite(before.MarginOct) || !double.IsFinite(before.MedianWidthOct))
+        {
+            return double.NaN;
+        }
+
         try
         {
             SubSolveRequest withLowPass = request with
@@ -1427,14 +1666,19 @@ public static class CrossoverPlanner
             };
             JunctionScore after = ports.BassEvaluate(
                 withLowPass, before.FrontShiftTicks, before.SubInvert, before.SubLevelDb, null);
+            if (!double.IsFinite(after.MarginOct) || !double.IsFinite(after.MedianWidthOct))
+            {
+                return double.NaN;
+            }
+
             double worstDrop = before.MarginOct - after.MarginOct;
             double medianDrop = before.MedianWidthOct - after.MedianWidthOct;
             return Math.Max(0.0, Math.Max(worstDrop, medianDrop));
         }
         catch (ArgumentOutOfRangeException)
         {
-            // A shift the grid refuses cannot be re-read: the candidate is treated as costing the whole drop.
-            return double.PositiveInfinity;
+            // A shift the grid refuses cannot be re-read: the protection is uncertified.
+            return double.NaN;
         }
     }
 
@@ -1443,14 +1687,16 @@ public static class CrossoverPlanner
     // ---------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// True when the midbass, filtered by the two edges the plan gives it, falls more than the limit below the target's own
-    /// shape in some third-octave band between the warning edges (Req. 15.9). The target is levelled against the midbass's
-    /// passband above the warning band, so a uniformly loud or quiet car is not "cut too much" and only the shape counts.
+    /// True when the midbass, filtered by its HIGH-PASS and — when the plan gives it one — its full LOW-PASS, falls more
+    /// than the limit below the target's own shape in some third-octave band across the warning band (Req. 15.9). The
+    /// target is levelled against the midbass's passband above the warning band, so a uniformly loud or quiet car is not
+    /// "cut too much" and only the shape counts. A low-pass whose family, slope or corner the device would not dial is not
+    /// applied: the check then reads the midbass as the plan really leaves it, on its high-pass alone.
     /// </summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     public static bool MidbassTooCut(
         FilterSetting midbassHighPass,
-        double midbassLowPassHz,
+        FilterSetting? midbassLowPass,
         PlannerInputs inputs,
         DeviceProfile profile,
         PlannerOptions? options = null)
@@ -1460,27 +1706,29 @@ public static class CrossoverPlanner
         ArgumentNullException.ThrowIfNull(profile);
         options ??= new PlannerOptions();
 
-        GridResult<FilterSetting> lowPassCheck = profile.Grid.CheckFilter(new FilterSetting(
-            midbassHighPass.Family, midbassHighPass.SlopeDbPerOctave, midbassLowPassHz));
-        if (!lowPassCheck.IsAccepted)
+        FilterSetting? appliedLowPass = null;
+        if (midbassLowPass is { } requested)
         {
-            return false;
+            GridResult<FilterSetting> check = profile.Grid.CheckFilter(requested);
+            if (check.IsAccepted)
+            {
+                appliedLowPass = check.Value;
+            }
         }
 
         IReadOnlyList<double?>? response = MidbassResponseOn(
-            new ChannelChain(HighPass: midbassHighPass, LowPass: lowPassCheck.Value), inputs, profile);
+            new ChannelChain(HighPass: midbassHighPass, LowPass: appliedLowPass), inputs, profile);
         if (response is null)
         {
             return false;
         }
 
-        IReadOnlyList<double> grid = inputs.BassLeft.Points.Count > 0
-            ? inputs.BassLeft.Points[0].Midbass.Spectrum.FrequenciesHz
-            : JunctionReader.GridOf(JunctionClass.Bass);
-
         // The offset between the response and the target over the passband above the warning band: the comparison is of
         // shape, never of how loud the car happens to be.
         var reference = new List<double>();
+        IReadOnlyList<double> grid = inputs.BassLeft.Points.Count > 0
+            ? inputs.BassLeft.Points[0].Midbass.Spectrum.FrequenciesHz
+            : JunctionReader.GridOf(JunctionClass.Bass);
         for (int i = 0; i < grid.Count && i < response.Count; i++)
         {
             if (grid[i] < options.MidbassReferenceLowHz || grid[i] > options.MidbassReferenceHighHz ||
@@ -1498,11 +1746,11 @@ public static class CrossoverPlanner
         }
 
         double offset = Median(reference);
-        double ratio = Math.Pow(2.0, 1.0 / 3.0);
-        for (double center = options.MidbassWarnLowHz; center <= options.MidbassWarnHighHz + 1e-9; center *= ratio)
+
+        // Every third-octave band whose CENTRE lies in the warning band, PLUS a band ending at its top edge: the centres of a
+        // 1/3-octave ladder beginning at 130 Hz stop at 231.63 Hz, so 250 Hz itself would never be compared (Req. 15.9).
+        foreach ((double low, double high) in ThirdOctaveBands(options.MidbassWarnLowHz, options.MidbassWarnHighHz))
         {
-            double low = center / Math.Sqrt(ratio);
-            double high = center * Math.Sqrt(ratio);
             var deviations = new List<double>();
             for (int i = 0; i < grid.Count && i < response.Count; i++)
             {
@@ -1521,6 +1769,30 @@ public static class CrossoverPlanner
         }
 
         return false;
+    }
+
+    // The third-octave bands covering [lowHz, highHz] completely: a ladder of centre frequencies a third of an octave
+    // apart, each band centred on its own, and one final band clipped to the top edge when the ladder would stop short of
+    // it. With 130–250 Hz the ladder gives 130.0, 163.8, 206.3 and a closing band up to 250 Hz.
+    private static IEnumerable<(double Low, double High)> ThirdOctaveBands(double lowHz, double highHz)
+    {
+        double ratio = Math.Pow(2.0, 1.0 / 3.0);
+        double center = lowHz;
+        double lastHigh = lowHz;
+        while (center < highHz)
+        {
+            double low = center / Math.Sqrt(ratio);
+            double high = Math.Min(center * Math.Sqrt(ratio), highHz);
+            yield return (low, high);
+            lastHigh = high;
+            center *= ratio;
+        }
+
+        // The ladder's last band may stop below the requested top edge; a closing band covers the rest.
+        if (lastHigh < highHz - 1e-9)
+        {
+            yield return (lastHigh, highHz);
+        }
     }
 
     // The midbass filtered by the given chain, as the spatial median across the points of both sides, on the bass grid.
@@ -1573,27 +1845,139 @@ public static class CrossoverPlanner
         target is not null && index < target.Count && target[index] is { } value && double.IsFinite(value) ? value : 0.0;
 
     // ---------------------------------------------------------------------------------------------------------------
+    // The left/right offsets (Req. 15.6)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private static RoleOffset OffsetOf(PlannerInputs inputs, ChannelRole role, DeviceProfile profile)
+    {
+        (double leftMs, double rightMs) = MedianArrivals(inputs.Arrivals ?? [], role);
+        int ticks = LeftRightDifferenceTicks(leftMs, rightMs, profile.Grid);
+        // A role whose arrivals are unavailable keeps ticks at zero but reports NaN in ms, so the caller knows the offset
+        // was not certified rather than reading a zero it cannot trust.
+        return double.IsFinite(leftMs) && double.IsFinite(rightMs)
+            ? new RoleOffset(role, ticks, profile.Grid.DelayMs(ticks))
+            : new RoleOffset(role, 0, double.NaN);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // THD, restricted to the junction's own channels (Req. 15.10)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private static IReadOnlyList<string> BassChannels(PlannerInputs inputs)
+    {
+        var ids = new List<string>();
+        if (inputs.SubChannelIds is { } sub)
+        {
+            ids.AddRange(sub);
+        }
+
+        if (inputs.MidbassChannelIds is { } midbass)
+        {
+            ids.AddRange(midbass);
+        }
+
+        return ids;
+    }
+
+    private static IReadOnlyList<string> JunctionChannels(UpperJunctionInputs inputs)
+    {
+        var ids = new List<string>();
+        if (inputs.LowerChannelIds is { } lower)
+        {
+            ids.AddRange(lower);
+        }
+
+        if (inputs.UpperChannelIds is { } upper)
+        {
+            ids.AddRange(upper);
+        }
+
+        return ids;
+    }
+
+    private static bool IsBassDistorted(PlannerInputs inputs, BassCandidate candidate, PlannerOptions options)
+    {
+        double? value = JunctionThdAt(
+            inputs.Thd, BassChannels(inputs), candidate.Planned.CrossingHz, JunctionClass.Bass);
+        return value is { } percent && percent > options.ThdWarnPercent;
+    }
+
+    // The worst THD, in percent, over the junction's band and ONLY the junction's own channels: a rear channel's 12 %
+    // must never demote a clean junction (Req. 15.10). The band is centred on the candidate's own ACOUSTIC crossing. An
+    // empty channel list falls back to every channel — the caller must then pass none only when it really means "any".
+    private static double? JunctionThdAt(
+        IReadOnlyList<ChannelThd>? thd,
+        IReadOnlyList<string> channelIds,
+        double crossingHz,
+        JunctionClass junction)
+    {
+        if (thd is null || thd.Count == 0 || !double.IsFinite(crossingHz))
+        {
+            return null;
+        }
+
+        bool anyChannel = channelIds.Count > 0;
+        double low = Math.Max(junction.CrossingWindow.Lo, crossingHz / Math.Sqrt(2.0));
+        double high = Math.Min(junction.CrossingWindow.Hi, crossingHz * Math.Sqrt(2.0));
+        double worst = double.NaN;
+        foreach (ChannelThd channel in thd)
+        {
+            // Only a channel that really takes part in the junction is read; a channel id the caller did not name is the
+            // rear door or another junction's driver and cannot demote this one.
+            if (anyChannel && !channelIds.Contains(channel.ChannelId, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            foreach (SignalPoint point in channel.PercentOnHz)
+            {
+                if (point.X < low || point.X > high || !double.IsFinite(point.Y))
+                {
+                    continue;
+                }
+
+                worst = double.IsNaN(worst) ? point.Y : Math.Max(worst, point.Y);
+            }
+        }
+
+        return double.IsNaN(worst) ? null : worst;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
     // Small shared helpers
     // ---------------------------------------------------------------------------------------------------------------
 
     private static int CrossingColumnOf(
-        IReadOnlyList<(PointSpectrum Sub, PointSpectrum Mid)> pairs, JunctionClass junction)
+        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs, JunctionClass junction)
     {
-        if (pairs.Count == 0 || pairs[0].Sub.Count == 0)
+        if (pairs.Count == 0 || pairs[0].Lower.Count == 0)
         {
             return -1;
         }
 
-        IReadOnlyList<double> frequencies = pairs[0].Sub.FrequenciesHz;
+        return CrossingColumnOf(pairs, (junction.CrossingWindow.Lo, junction.CrossingWindow.Hi));
+    }
+
+    // The ONE crossing column every point reads: the RMS difference of the ways' magnitudes across the points, descending
+    // through zero inside the window. −1 when the ways do not cross there.
+    private static int CrossingColumnOf(
+        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs, (double Lo, double Hi) window)
+    {
+        if (pairs.Count == 0 || pairs[0].Lower.Count == 0)
+        {
+            return -1;
+        }
+
+        IReadOnlyList<double> frequencies = pairs[0].Lower.FrequenciesHz;
         int count = frequencies.Count;
         var differences = new double[count];
         var seen = new int[count];
-        foreach ((PointSpectrum sub, PointSpectrum mid) in pairs)
+        foreach ((PointSpectrum lower, PointSpectrum upper) in pairs)
         {
-            for (int i = 0; i < count && i < sub.Count && i < mid.Count; i++)
+            for (int i = 0; i < count && i < lower.Count && i < upper.Count; i++)
             {
-                double a = sub.Values[i]?.Magnitude ?? double.NaN;
-                double b = mid.Values[i]?.Magnitude ?? double.NaN;
+                double a = lower.Values[i]?.Magnitude ?? double.NaN;
+                double b = upper.Values[i]?.Magnitude ?? double.NaN;
                 if (!(a > 0.0) || !(b > 0.0))
                 {
                     continue;
@@ -1604,17 +1988,41 @@ public static class CrossoverPlanner
             }
         }
 
-        var lower = new double[count];
-        var upper = new double[count];
+        var lowerDb = new double[count];
+        var upperDb = new double[count];
         for (int i = 0; i < count; i++)
         {
-            lower[i] = seen[i] > 0 ? differences[i] / seen[i] : double.NaN;
-            upper[i] = 0.0;
+            lowerDb[i] = seen[i] > 0 ? differences[i] / seen[i] : double.NaN;
+            upperDb[i] = 0.0;
         }
 
-        int first = FirstAtOrAbove(frequencies, junction.CrossingWindow.Lo);
-        int last = LastAtOrBelow(frequencies, junction.CrossingWindow.Hi);
-        return JunctionMetrics.CrossingIndex(lower, upper, Math.Max(0, first), Math.Min(count - 1, last)) ?? -1;
+        int first = FirstAtOrAbove(frequencies, window.Lo);
+        int last = LastAtOrBelow(frequencies, window.Hi);
+        return JunctionMetrics.CrossingIndex(lowerDb, upperDb, Math.Max(0, first), Math.Min(count - 1, last)) ?? -1;
+    }
+
+    private static (double Lo, double Hi) LowerMidCrossingWindow(FilterSetting lowerLowPass, FilterSetting upperHighPass)
+    {
+        double center = Math.Sqrt(lowerLowPass.FrequencyHz * upperHighPass.FrequencyHz);
+        // Two octaves around the edges' middle: enough for the measured crossing to sit anywhere near the electrical one.
+        return (center / 4.0, Math.Min(center * 4.0, 20_000.0));
+    }
+
+    private static double MagnitudeAt(PointSpectrum spectrum, double hz)
+    {
+        int best = -1;
+        double bestDistance = double.PositiveInfinity;
+        for (int i = 0; i < spectrum.Count; i++)
+        {
+            double distance = Math.Abs(Math.Log(spectrum.FrequenciesHz[i] / hz));
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = i;
+            }
+        }
+
+        return best < 0 ? double.NaN : spectrum[best].MagnitudeDb;
     }
 
     private static Complex[] Shift(IReadOnlyList<Complex> values, IReadOnlyList<double> frequencies, double delayMs)
@@ -1657,37 +2065,6 @@ public static class CrossoverPlanner
     {
         double magnitude = CrossoverFilter.Response(spec, frequencyHz, processorSampleRateHz).Magnitude;
         return magnitude > 0.0 ? 20.0 * Math.Log10(magnitude) : double.NegativeInfinity;
-    }
-
-    private static double CrossingOf(Pair pair) => Math.Sqrt(pair.SubLp.FrequencyHz * pair.MbHp.FrequencyHz);
-
-    private static double CrossingOf(FilterSetting lowPass, FilterSetting highPass) =>
-        Math.Sqrt(lowPass.FrequencyHz * highPass.FrequencyHz);
-
-    private static double? JunctionThdAt(IReadOnlyList<ChannelThd>? thd, double crossingHz, JunctionClass junction)
-    {
-        if (thd is null || thd.Count == 0 || !double.IsFinite(crossingHz))
-        {
-            return null;
-        }
-
-        double low = Math.Max(junction.CrossingWindow.Lo, crossingHz / Math.Sqrt(2.0));
-        double high = Math.Min(junction.CrossingWindow.Hi, crossingHz * Math.Sqrt(2.0));
-        double worst = double.NaN;
-        foreach (ChannelThd channel in thd)
-        {
-            foreach (SignalPoint point in channel.PercentOnHz)
-            {
-                if (point.X < low || point.X > high || !double.IsFinite(point.Y))
-                {
-                    continue;
-                }
-
-                worst = double.IsNaN(worst) ? point.Y : Math.Max(worst, point.Y);
-            }
-        }
-
-        return double.IsNaN(worst) ? null : worst;
     }
 
     private static string KeyOf(Pair pair) => $"{KeyOf(pair.SubLp)}|{KeyOf(pair.MbHp)}";
@@ -1743,8 +2120,7 @@ public static class CrossoverPlanner
         return min;
     }
 
-    // Descending order with an unavailable reading (NaN) always last, so a candidate with no power sum never leads.
-    private static int CompareDescending(double left, double right)
+    private static int CompareScores(double left, double right)
     {
         bool leftHas = double.IsFinite(left);
         bool rightHas = double.IsFinite(right);

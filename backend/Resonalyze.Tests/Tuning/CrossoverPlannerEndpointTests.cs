@@ -24,14 +24,19 @@ public sealed class CrossoverPlannerEndpointTests
     private const string RoundId = "r1";
 
     [Fact]
-    public void TheEndpoint_RefusesAProjectWithoutASubwoofer()
+    public void TheEndpoint_RefusesAProjectWithoutASubwoofer_EvenWhenEveryOtherChannelIsMeasured()
     {
+        // The round is otherwise complete and valid — both midbasses at every mandatory point, a real crossing — so the
+        // 400 can only come from the missing subwoofer, not from a round that failed some other gate first.
         var state = new WizardSessionState(new InMemoryCaptureSession());
+        state.LoadDocument(Project(includeSubwoofer: false));
 
         var result = WizardEndpoints.Crossovers(new CrossoversRequest(), state);
 
         var problem = Assert.IsType<ProblemHttpResult>(result.Result);
         Assert.Equal(StatusCodes.Status400BadRequest, problem.StatusCode);
+        Assert.Contains("subwoofer", System.Text.Json.JsonSerializer.Serialize(problem.ProblemDetails),
+            StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -63,10 +68,9 @@ public sealed class CrossoverPlannerEndpointTests
         // first (Req. 15.2) and delivers the top candidates with the predicted sum on the display grid (Req. 15.11).
         WizardSessionState state = BaselineProject();
 
-        // The endpoint's subject is its wiring, not the solver's own search: the planner runs with a bass port that
-        // evaluates ONE candidate exactly (SubIntegrationSolver.EvaluateAt, the same metrics the solver reads) instead of
-        // searching every delay of the short-listed pairs.
-        var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 3), state, CheapBassPorts());
+        // The endpoint's subject is its wiring: the bass junction is ONE full solver run on the real engines — no fabricated
+        // leak, no substituted candidate — and the upper junctions run the real tuner over the admissible plants.
+        var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 3, BassPairs: 1), state);
 
         var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
         CrossoversDto value = success.Value!;
@@ -80,108 +84,154 @@ public sealed class CrossoverPlannerEndpointTests
         Assert.NotEmpty(best.PredictedSum);
         Assert.True(best.LowerLowPass.FrequencyHz > 0.0);
         Assert.True(best.UpperHighPass.FrequencyHz > 0.0);
+
+        // The project measures all three front drivers, so the UPPER junctions are present and their candidates are valid:
+        // on the device's grid, genuinely separated acoustically and inside the bass protection (Req. 15.4, 15.8, 15.13).
+        Assert.Contains(value.Junctions, entry => entry.Junction == CrossoverPlanner.MidbassMidrange);
+        foreach (JunctionCandidatesDto junction in value.Junctions)
+        {
+            foreach (CrossoverCandidateDto candidate in junction.Top)
+            {
+                Assert.True(SyntheticJunction.Profile.Grid.CheckFilter(
+                    new FilterSetting(
+                        Enum.Parse<CrossoverFilterFamily>(candidate.LowerLowPass.Family),
+                        candidate.LowerLowPass.SlopeDbPerOctave,
+                        candidate.LowerLowPass.FrequencyHz)).IsAccepted);
+                Assert.True(SyntheticJunction.Profile.Grid.CheckFilter(
+                    new FilterSetting(
+                        Enum.Parse<CrossoverFilterFamily>(candidate.UpperHighPass.Family),
+                        candidate.UpperHighPass.SlopeDbPerOctave,
+                        candidate.UpperHighPass.FrequencyHz)).IsAccepted);
+                // The 0.1-octave protection belongs to the midbass↔midrange junction, the one whose midbass low-pass is
+                // what can cost the bass junction; the mid↔tweeter candidates carry it as null (Req. 15.4).
+                if (junction.Junction == CrossoverPlanner.MidbassMidrange)
+                {
+                    Assert.NotNull(candidate.BassMarginDropOct);
+                    Assert.InRange(candidate.BassMarginDropOct!.Value, 0.0, 0.1 + 1e-9);
+                }
+            }
+        }
     }
 
     [Fact]
-    public void TheEndpoint_ListsAtMostTheRequestedTopN()
+    public void TheEndpoint_RefusesAZeroBassBudget_InsteadOfCertifyingNothing()
     {
+        // Req. 15.4: a plan that never evaluated the bass junction cannot certify the 0.1-octave protection, so the route
+        // refuses the request instead of returning a 200 whose BassMarginDropOct means nothing.
+        var result = WizardEndpoints.Crossovers(new CrossoversRequest(BassPairs: 0), BaselineProject());
+
+        var problem = Assert.IsType<ProblemHttpResult>(result.Result);
+        Assert.Equal(StatusCodes.Status400BadRequest, problem.StatusCode);
+        Assert.Contains("0,1 oitava", System.Text.Json.JsonSerializer.Serialize(problem.ProblemDetails),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TheEndpoint_ListsAtMostTheRequestedTopN_AndReportsEveryRoleOffset()
+    {
+        // One real run covers both: no junction may exceed the requested TopN, and every front role the round measured
+        // carries an offset — the tweeter's included — on the device's delay grid (Req. 15.6, 15.11).
         WizardSessionState state = BaselineProject();
 
-        var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 2), state, CheapBassPorts());
+        var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 2, BassPairs: 1), state);
 
         var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
-        Assert.All(success.Value!.Junctions, junction => Assert.True(junction.Top.Count <= 2));
-    }
+        CrossoversDto value = success.Value!;
+        Assert.All(value.Junctions, junction => Assert.True(junction.Top.Count <= 2));
 
-    // The real planner with a bass port that returns ONE candidate per pair, evaluated exactly by the solver's own
-    // EvaluateAt at the zero shift. Everything else — the lattice, the seeds, the leak filter, the ranking, the display
-    // sum — is the production code.
-    private static PlannerPorts CheapBassPorts()
-    {
-        return PlannerPorts.Default with
+        Assert.Equal(
+            new[] { "Midbass", "Midrange", "Tweeter" },
+            value.Offsets.Select(offset => offset.Role).ToArray());
+        foreach (RoleOffsetDto offset in value.Offsets)
         {
-            BassSolve = request =>
-            {
-                JunctionScore score = SubIntegrationSolver.EvaluateAt(request, 0, subInvert: false, subLevelDb: 0.0, null);
-                var candidate = new SubCandidate(
-                    FrontShiftTicks: 0,
-                    FrontShiftMs: 0.0,
-                    FrontShiftCm: 0.0,
-                    SubInvert: false,
-                    SubLevelDb: 0.0,
-                    SubGainDb: 0.0,
-                    FrontGainDb: 0.0,
-                    MarginOct: score.MarginOct,
-                    WorstWidthOct: score.WorstWidthOct,
-                    MedianWidthOct: score.MedianWidthOct,
-                    WorstLossDb: score.WorstLossDb,
-                    MedianLossDb: score.MedianLossDb,
-                    MedianDipDb: score.MedianDipDb,
-                    MeetsDipLimit: score.MeetsDipLimit,
-                    RobustNullDb: score.RobustNullDb,
-                    CrossingHz: score.CrossingHz,
-                    ResidualGroupDelayMs: double.NaN,
-                    ResidualGroupDelayDispersionMs: double.NaN,
-                    ResidualGroupDelayWorstMs: double.NaN,
-                    ResidualGroupDelayReason: "não lido neste teste",
-                    ResidualGroupDelays: Array.AsReadOnly(Array.Empty<SideGroupDelay>()),
-                    PowerSumDb: double.NaN,
-                    Leak: null,
-                    CycleSkips: Array.AsReadOnly(Array.Empty<CycleSkip>()),
-                    TapeSigmas: double.NaN,
-                    TapeDeltaCm: double.NaN,
-                    RotationDegrees: null,
-                    RotationCostMs: 0.0,
-                    AllPass: null,
-                    AllPassCostMs: 0.0,
-                    PredictedSumDb: score.PredictedSumDb);
-                return new SubSolveResult(
-                    Array.AsReadOnly(new[] { candidate }),
-                    Array.Empty<string>(),
-                    ArrivalReading.Unavailable("não lido neste teste"),
-                    string.Empty);
-            }
-        };
+            Assert.InRange(
+                offset.LeftMinusRightDelayTicks,
+                -SyntheticJunction.Profile.Grid.MaxDelayTicks,
+                SyntheticJunction.Profile.Grid.MaxDelayTicks);
+        }
     }
 
-    private static WizardSessionState BaselineProject()
-    {
-        // The sub rolls off above 80 Hz and the midbass below 80 Hz, so the pair has a real crossing and the sub does not
-        // leak into the midbass's band — a pair of flat impulses would read 0 dB of leak and rightly be refused.
-        double[] subIr = BandImpulse(3_000, lowPassHz: 80.0, highPassHz: 20.0);
-        double[] midIr = BandImpulse(3_500, lowPassHz: 1_200.0, highPassHz: 80.0);
+    // A fully measured project: the sub (unless suppressed), both midbasses at every mandatory point, and — so the upper
+    // junctions are built too — both midranges and both tweeters. Each way is a real band-limited impulse, so the pairs
+    // have real crossings and the sub does not leak into the midbass's band.
+    private static WizardSessionState BaselineProject() => State(Project(includeSubwoofer: true));
 
-        var subwoofer = new ChannelSetup("sub", "Sub", 4, ChannelRole.Subwoofer, ChannelSide.Mono, 250.0);
-        var midbass = new ChannelSetup("mb-l", "Midbass L", 2, ChannelRole.Midbass, ChannelSide.Left, 95.0);
-        var midbassRight = new ChannelSetup("mb-r", "Midbass R", 3, ChannelRole.Midbass, ChannelSide.Right, 95.0);
+    private static WizardSessionState State(ProjectDocument document)
+    {
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        state.LoadDocument(document);
+        return state;
+    }
+
+    private static ProjectDocument Project(bool includeSubwoofer, bool everyPoint = true)
+    {
+        double[] subIr = BandImpulse(3_000, lowPassHz: 80.0, highPassHz: 20.0);
+        double[] midbassIr = BandImpulse(3_500, lowPassHz: 1_200.0, highPassHz: 80.0);
+        double[] midrangeIr = BandImpulse(3_500, lowPassHz: 6_000.0, highPassHz: 300.0);
+        double[] tweeterIr = BandImpulse(3_500, lowPassHz: 20_000.0, highPassHz: 2_500.0);
+
+        var channels = new List<ChannelSetup>
+        {
+            new("mb-l", "Midbass L", 2, ChannelRole.Midbass, ChannelSide.Left, 95.0),
+            new("mb-r", "Midbass R", 3, ChannelRole.Midbass, ChannelSide.Right, 95.0),
+            new("mid-l", "Midrange L", 5, ChannelRole.Midrange, ChannelSide.Left, 95.0),
+            new("mid-r", "Midrange R", 6, ChannelRole.Midrange, ChannelSide.Right, 95.0),
+            new("tw-l", "Tweeter L", 7, ChannelRole.Tweeter, ChannelSide.Left, 95.0),
+            new("tw-r", "Tweeter R", 8, ChannelRole.Tweeter, ChannelSide.Right, 95.0)
+        };
+
+        var configs = new List<ChannelConfig>
+        {
+            new("mb-l", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
+            new("mb-r", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
+            new("mid-l", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
+            new("mid-r", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
+            new("tw-l", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
+            new("tw-r", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
+        };
+
+        if (includeSubwoofer)
+        {
+            channels.Insert(0, new ChannelSetup("sub", "Sub", 4, ChannelRole.Subwoofer, ChannelSide.Mono, 250.0));
+            configs.Insert(0, new ChannelConfig("sub", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty));
+        }
+
         var car = new CarSetup(
             Resonalyze.Tuning.ListeningPosition.Driver,
             SteeringSide.Lhd,
-            Array.AsReadOnly(new[] { subwoofer, midbass, midbassRight }));
+            Array.AsReadOnly(channels.ToArray()));
 
         var version = new ConfigVersion(
             "v0", 0, ConfigKind.Raw, DateTimeOffset.UtcNow, "v0", null,
-            Array.AsReadOnly(new[]
-            {
-                new ChannelConfig("sub", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
-                new ChannelConfig("mb-l", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
-                new ChannelConfig("mb-r", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
-            }));
+            Array.AsReadOnly(configs.ToArray()));
 
         var round = new RoundDocument(RoundId, "v0", Rate, CaptureSource.Native, DateTimeOffset.UtcNow);
         var captures = new List<CaptureDocument>();
+
         foreach (string point in CaptureProtocol.DriverPoints)
         {
-            if (point is "p1" or "p5" or "p9")
+            // The subwoofer keeps its protocol minimum of three points and the midbasses keep all nine, because the
+            // junction's mandatory gate requires them. The upper drivers, whose points the protocol never requires, read
+            // p1/p5/p9 in a full round and p5 alone in the small one — the three shared points a junction needs, and the
+            // smallest set that keeps the real solver's search from dominating the test.
+            if (includeSubwoofer && point is "p1" or "p5" or "p9")
             {
                 captures.Add(Capture($"sub-{point}", "sub", point, subIr, 3_000));
             }
 
-            captures.Add(Capture($"ml-{point}", "mb-l", point, midIr, 3_500));
-            captures.Add(Capture($"mr-{point}", "mb-r", point, midIr, 3_500));
+            captures.Add(Capture($"ml-{point}", "mb-l", point, midbassIr, 3_500));
+            captures.Add(Capture($"mr-{point}", "mb-r", point, midbassIr, 3_500));
+
+            if (everyPoint ? point is "p1" or "p5" or "p9" : point is "p5")
+            {
+                captures.Add(Capture($"il-{point}", "mid-l", point, midrangeIr, 3_500));
+                captures.Add(Capture($"ir-{point}", "mid-r", point, midrangeIr, 3_500));
+                captures.Add(Capture($"tl-{point}", "tw-l", point, tweeterIr, 3_500));
+                captures.Add(Capture($"tr-{point}", "tw-r", point, tweeterIr, 3_500));
+            }
         }
 
-        var document = new ProjectDocument(
+        return new ProjectDocument(
             FormatVersion: ProjectDocument.CurrentFormatVersion,
             ProjectId: "crossovers-endpoint",
             Name: "Crossovers do endpoint",
@@ -194,10 +244,6 @@ public sealed class CrossoverPlannerEndpointTests
             Rounds: Array.AsReadOnly(new[] { round }),
             Captures: Array.AsReadOnly(captures.ToArray()),
             Variants: Array.Empty<VariantDocument>());
-
-        var state = new WizardSessionState(new InMemoryCaptureSession());
-        state.LoadDocument(document);
-        return state;
     }
 
     private static CaptureDocument Capture(string id, string channelId, string pointId, double[] impulse, int peakIndex) =>

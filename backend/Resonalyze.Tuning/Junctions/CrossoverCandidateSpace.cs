@@ -186,26 +186,36 @@ public static class CrossoverCandidateSpace
     }
 
     /// <summary>
-    /// The refinement around <paramref name="pair"/>: the same families and slopes with each corner moved by
-    /// ±1/12 octave, snapped to the device and deduplicated against the pair itself (Req. 15.1).
+    /// The refinement around <paramref name="pair"/> (Req. 15.1): the same families and slopes with each corner moved by
+    /// exactly ±1/12 octave — 80 Hz gives 75.51 Hz and 84.76 Hz, the neighbours the design asks for — snapped to the
+    /// device's step and kept inside the class's own bounds. The pair itself comes back too, so the result always holds
+    /// the point it refines.
     /// </summary>
     /// <param name="profile">The device whose grid the refinement lands on.</param>
     /// <param name="pair">The lattice pair to refine.</param>
+    /// <param name="bounds">The class's corner window, in Hz; a neighbour outside it is dropped. The bass class by
+    /// default.</param>
     /// <exception cref="ArgumentNullException"><paramref name="profile"/> is null.</exception>
     public static IReadOnlyList<(FilterSetting SubLp, FilterSetting MbHp)> Refine(
-        DeviceProfile profile, (FilterSetting SubLp, FilterSetting MbHp) pair)
+        DeviceProfile profile,
+        (FilterSetting SubLp, FilterSetting MbHp) pair,
+        (double Lo, double Hi)? bounds = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        double span = Math.Pow(2.0, RefineOctaves / 2.0);
+        (double lo, double hi) = bounds ?? (JunctionClass.Bass.LowPassBounds.Lo, JunctionClass.Bass.HighPassBounds.Hi);
+
+        // Exactly ±1/12 octave: one step of the refinement, not half of it. Dividing by two here was the defect the audit
+        // found — it produced ±1/24 octave neighbours (77.72 and 82.34 Hz from 80 Hz) instead of the design's pair.
+        double span = Math.Pow(2.0, RefineOctaves);
         var refined = new List<(FilterSetting SubLp, FilterSetting MbHp)>();
         var seen = new HashSet<(CrossoverFilterFamily, int, double, CrossoverFilterFamily, int, double)>();
         foreach (double subScale in new[] { 1.0, span, 1.0 / span })
         {
             foreach (double midScale in new[] { 1.0, span, 1.0 / span })
             {
-                FilterSetting? sub = Move(profile, pair.SubLp, subScale);
-                FilterSetting? mid = Move(profile, pair.MbHp, midScale);
+                FilterSetting? sub = Move(profile, pair.SubLp, subScale, lo, hi);
+                FilterSetting? mid = Move(profile, pair.MbHp, midScale, lo, hi);
                 if (sub is null || mid is null)
                 {
                     continue;
@@ -224,6 +234,29 @@ public static class CrossoverCandidateSpace
     }
 
     /// <summary>
+    /// True when <paramref name="filter"/>'s family and slope are offered together by the profile (Req. 15.1). The tuner
+    /// receives families and slopes as two separate lists, so it can propose a combination the device does not have — a
+    /// profile with Butterworth 12/24 and Linkwitz-Riley 24 must never let Linkwitz-Riley 12 through. This is the check
+    /// that keeps the association the two lists lose.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static bool IsOfferedBy(DeviceProfile profile, FilterSetting filter)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(filter);
+
+        foreach (FilterFamilySlopes entry in profile.Grid.Filters)
+        {
+            if (entry.Family == filter.Family)
+            {
+                return entry.Slopes.Contains(filter.SlopeDbPerOctave);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// The options the junction tuner runs with for this device (Req. 15.1): the profile's families, its slopes and 192 kHz.
     /// The tuner writes one crossover for every side, so the sides are kept alike.
     /// </summary>
@@ -239,11 +272,28 @@ public static class CrossoverCandidateSpace
             .Select(entry => entry.Family)
             .Distinct()
             .ToArray();
+
+        // The tuner reads families and slopes as TWO independent lists, so it may combine a family with a slope the device
+        // does not offer for it (Linkwitz-Riley 12 on a profile whose LR list is 24 only). The lists are therefore built to
+        // make every combination realizable: the slope list holds only what EVERY listed family offers. Anything wider is
+        // filtered again by `IsOfferedBy` on the way out, so a combination the tuner invents can never reach the plan.
         int[] slopes = profile.Grid.Filters
-            .SelectMany(entry => entry.Slopes)
+            .Select(entry => entry.Slopes)
+            .Aggregate((left, right) => left.Intersect(right).ToArray())
             .Distinct()
             .Order()
             .ToArray();
+
+        if (slopes.Length == 0)
+        {
+            // No slope is shared by every family: the tuner would find nothing, so it must be given the whole union and the
+            // caller filters the offered combinations afterwards.
+            slopes = profile.Grid.Filters
+                .SelectMany(entry => entry.Slopes)
+                .Distinct()
+                .Order()
+                .ToArray();
+        }
 
         return new JunctionTuneOptions(
             Families: families,
@@ -252,6 +302,27 @@ public static class CrossoverCandidateSpace
             MaxCrossoverHz: highHz,
             IndependentSlopes: true,
             ProcessorSampleRateHz: ProcessorSampleRateHz);
+    }
+
+    /// <summary>
+    /// The slopes the profile offers for one family, ascending; empty when the family is not on the device at all
+    /// (Req. 15.1). A caller that needs a real pair of edges — the auto-setup's window, the tuner's proposal — reads this
+    /// instead of the flat union of every slope, which loses the family it belongs to.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="profile"/> is null.</exception>
+    public static IReadOnlyList<int> SlopesOf(DeviceProfile profile, CrossoverFilterFamily family)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+
+        foreach (FilterFamilySlopes entry in profile.Grid.Filters)
+        {
+            if (entry.Family == family)
+            {
+                return Array.AsReadOnly(entry.Slopes.ToArray());
+            }
+        }
+
+        return Array.Empty<int>();
     }
 
     /// <summary>
@@ -279,18 +350,24 @@ public static class CrossoverCandidateSpace
             ProcessorSampleRateHz: ProcessorSampleRateHz);
     }
 
-    // A refined corner is re-checked against the device, so a neighbour of the lattice lands on the profile's step rather
-    // than on a fractional frequency the DSP cannot dial (Req. 15.1, 15.13).
-    private static FilterSetting? Move(DeviceProfile profile, FilterSetting filter, double scale)
+    // A refined corner is re-checked against the device AND the class's window, so a neighbour of the lattice lands on the
+    // profile's step rather than on a fractional frequency the DSP cannot dial, and never wanders out of the junction it
+    // belongs to (Req. 15.1, 15.13). The canonical value CheckFilter returns is what comes back.
+    private static FilterSetting? Move(
+        DeviceProfile profile, FilterSetting filter, double scale, double lowHz, double highHz)
     {
-        if (scale == 1.0)
+        FilterSetting candidate = scale == 1.0
+            ? filter
+            : filter with { FrequencyHz = filter.FrequencyHz * scale };
+
+        GridResult<FilterSetting> moved = profile.Grid.CheckFilter(candidate);
+        if (!moved.IsAccepted)
         {
-            return profile.Grid.CheckFilter(filter).IsAccepted ? filter : null;
+            return null;
         }
 
-        GridResult<FilterSetting> moved = profile.Grid.CheckFilter(
-            filter with { FrequencyHz = filter.FrequencyHz * scale });
-        return moved.IsAccepted ? moved.Value : null;
+        double movedHz = moved.Value.FrequencyHz;
+        return movedHz >= lowHz - 1e-9 && movedHz <= highHz + 1e-9 ? moved.Value : null;
     }
 
     private static FilterSetting? Accept(
