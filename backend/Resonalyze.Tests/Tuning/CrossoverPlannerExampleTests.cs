@@ -331,22 +331,43 @@ public sealed class CrossoverPlannerExampleTests
     [Fact]
     public void TheDeliveredPredictedSum_IsOnTheGradeLog_AndAnIdealLinkwitzRiley24PairSumsFlatWithinHalfADecibel()
     {
-        // Req. 15.11, 15.12 on what the planner actually DELIVERS: a PredictedSum built from two ideal Linkwitz-Riley
-        // 24 dB/oct edges at the same corner, delivered through the planner's own resampling, carries the Grade_Log's
-        // points and stays inside ±0.5 dB one octave either side of the shared corner. Its level is the pair's, not the
-        // plants' — which is what makes a +6 dB injected into the delivered curve fail this immediately.
+        // Req. 15.11, 15.12 on what the planner actually DELIVERS, through the real plan: a profile whose only offered
+        // edge is the ideal Linkwitz-Riley 24 dB/oct at one corner, unit plants on both ways, and nothing else left for the
+        // pipeline to choose. The candidate's own PredictedSum must carry the Grade_Log's points and stay inside ±0.5 dB
+        // one octave either side of the crossing. Injecting +6 dB anywhere in the delivered path fails this immediately —
+        // which a check on freshly built filters never could.
         const double cornerHz = 3_000.0;
-        var edge = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, cornerHz);
-        IReadOnlyList<CurveValue> delivered = CrossoverPlanner.PredictedSumOf(
-            edge, edge, CrossoverCandidateSpace.ProcessorSampleRateHz, isBassJunction: false);
-        Assert.Equal(LogGrid.Default.Count, delivered.Count);
+        int rate = 192_000;
+        DeviceProfile narrow = NarrowProfile(cornerHz, rate);
+        UpperJunctionInputs junction = CrossoverPlannerGenerators
+            .BuildUpper(JunctionClass.MidTweeter, cornerHz, cornerHz, 0.0, 0.0, 3).ToInputs() with
+            {
+                Left = UnitPlants(0.0, rate),
+                Right = UnitPlants(0.0, rate),
+                TuneSides = Array.AsReadOnly(new[]
+                {
+                    new JunctionTuneSide("esquerdo", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate),
+                    new JunctionTuneSide("direito", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate)
+                })
+            };
+
+        CrossoverPlan plan = CrossoverPlanner.Plan(
+            MinimalInputs() with { MidTweeter = junction },
+            narrow,
+            new PlannerOptions(BassFullEvaluations: 1, UpperSeparationDb: 0.0),
+            PinnedProposal(cornerHz));
+        CrossoverCandidate candidate = Assert.Single(
+            Junction(plan, CrossoverPlanner.MidrangeTweeter).Take(1));
+
+        Assert.Equal(LogGrid.Default.Count, candidate.PredictedSum.Count);
+        Assert.InRange(candidate.CrossingHz, 1_200.0, 7_000.0);
 
         // The delivered curve is the Grade_Log's own: one point per grid frequency, the grid's exact frequencies, and a
         // finite level around the crossing (Req. 15.11).
         var readings = new List<(double Hz, double Db)>();
-        for (int i = 0; i < delivered.Count; i++)
+        for (int i = 0; i < candidate.PredictedSum.Count; i++)
         {
-            CurveValue point = delivered[i];
+            CurveValue point = candidate.PredictedSum[i];
             Assert.Equal(LogGrid.Default[i], point.X, 9);
             if (point.Y is { } y && double.IsFinite(y) &&
                 point.X >= cornerHz / 2.0 && point.X <= cornerHz * 2.0)
@@ -363,21 +384,77 @@ public sealed class CrossoverPlannerExampleTests
                 Math.Abs(db) <= 0.5,
                 $"the delivered sum reads {db:F3} dB at {hz:F1} Hz, corner {cornerHz:F1} Hz");
         }
+    }
 
-        // The same check on a MEASURED junction: the plan's own candidate delivers the Grade_Log and a finite sum around
-        // its crossing. Its magnitude is a measurement, so only finiteness is asserted there.
-        CrossoverCandidate candidate = Assert.Single(Junction(
-            CrossoverPlanner.Plan(
-                MinimalInputs() with
-                {
-                    MidTweeter = CrossoverPlannerGenerators
-                        .BuildUpper(JunctionClass.MidTweeter, 3_000, 3_000, 0.0, 0.0, 3).ToInputs()
-                },
-                Profile,
-                new PlannerOptions(BassFullEvaluations: 1)),
-            CrossoverPlanner.MidrangeTweeter).Take(1));
-        Assert.Equal(LogGrid.Default.Count, candidate.PredictedSum.Count);
-        Assert.InRange(candidate.CrossingHz, 1_200.0, 7_000.0);
+    // The STEG reduced to a single offered edge — Linkwitz-Riley 24 dB/oct at one corner, at one rate — so the real plan
+    // runs its whole pipeline over a candidate space of one instead of thousands.
+    // The STEG with its filter grid reduced to ONE family/slope — Linkwitz-Riley 24 dB/oct — so the real plan runs its
+    // whole pipeline over a handful of lattice corners instead of thousands. The step stays the catalog's 1 Hz, which is
+    // what puts the requested corner on the grid.
+    private static DeviceProfile NarrowProfile(double cornerHz, int rate) =>
+        DeviceProfile.FromPreset(
+            "steg-ss-dsp12",
+            ProfileOverrides.Empty
+                .With(DeviceFactKeys.FilterGrid,
+                    new[] { new FilterFamilySlopes(CrossoverFilterFamily.LinkwitzRiley, [24]) },
+                    FactStatus.UserProvided)
+                .With(DeviceFactKeys.SampleRateHz, rate, FactStatus.UserProvided));
+
+    // The tuner's view narrowed to the ONE pair this example is about — the ideal coincident Linkwitz-Riley 24 dB/oct at
+    // the corner — while everything else the plan does stays real: the separation gate, the acoustic score, the spatial
+    // aggregation and the resampling. The bass junction is read exactly at the zero shift rather than by the solver's
+    // delay search, which is Property 26's subject and would only make this example slow.
+    private static PlannerPorts PinnedProposal(double cornerHz) => PlannerPorts.Default with
+    {
+        BassSolve = request =>
+        {
+            JunctionScore score = SubIntegrationSolver.EvaluateAt(request, 0, subInvert: false, subLevelDb: 0.0, null);
+            var candidate = new SubCandidate(
+                FrontShiftTicks: 0, FrontShiftMs: 0.0, FrontShiftCm: 0.0, SubInvert: false, SubLevelDb: 0.0,
+                SubGainDb: 0.0, FrontGainDb: 0.0, MarginOct: score.MarginOct, WorstWidthOct: score.WorstWidthOct,
+                MedianWidthOct: score.MedianWidthOct, WorstLossDb: score.WorstLossDb, MedianLossDb: score.MedianLossDb,
+                MedianDipDb: score.MedianDipDb, MeetsDipLimit: score.MeetsDipLimit, RobustNullDb: score.RobustNullDb,
+                CrossingHz: score.CrossingHz, ResidualGroupDelayMs: double.NaN, ResidualGroupDelayDispersionMs: double.NaN,
+                ResidualGroupDelayWorstMs: double.NaN, ResidualGroupDelayReason: "não lido",
+                ResidualGroupDelays: Array.AsReadOnly(Array.Empty<SideGroupDelay>()), PowerSumDb: double.NaN, Leak: null,
+                CycleSkips: Array.AsReadOnly(Array.Empty<CycleSkip>()), TapeSigmas: double.NaN, TapeDeltaCm: double.NaN,
+                RotationDegrees: null, RotationCostMs: 0.0, AllPass: null, AllPassCostMs: 0.0,
+                PredictedSumDb: score.PredictedSumDb);
+            return new SubSolveResult(
+                Array.AsReadOnly(new[] { candidate }), Array.Empty<string>(),
+                ArrivalReading.Unavailable("não lido"), string.Empty);
+        },
+        UpperTune = (sides, options) =>
+        {
+            var edge = new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, cornerHz, 24);
+            var candidate = new JunctionTuneCandidate(
+                edge, edge, Array.AsReadOnly(Array.Empty<JunctionTuneReading>()),
+                Array.AsReadOnly(Array.Empty<JunctionTuneReading>()), cornerHz / Math.Sqrt(2.0), cornerHz * Math.Sqrt(2.0));
+            return new JunctionTuneResult(
+                candidate, candidate, Changed: false,
+                Array.AsReadOnly(Array.Empty<JunctionTuneCandidate>()),
+                Array.AsReadOnly(Array.Empty<JunctionTuneAlignment>()),
+                Array.AsReadOnly(Array.Empty<JunctionTuneAlignment>()),
+                CandidatesEvaluated: 1, RankingBandLowHz: cornerHz / Math.Sqrt(2.0),
+                RankingBandHighHz: cornerHz * Math.Sqrt(2.0),
+                DriverSlopes: Array.AsReadOnly(Array.Empty<JunctionDriverSlopes>()));
+        }
+    };
+
+    // Two unit plants on the mid↔tweeter grid: the delivered sum then carries only the pair of edges.
+    private static IReadOnlyList<UpperJunctionPoint> UnitPlants(double delayMs, int rate)
+    {
+        double[] grid = JunctionReader.GridOf(JunctionClass.MidTweeter);
+        var values = new System.Numerics.Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            values[i] = System.Numerics.Complex.FromPolarCoordinates(
+                1.0, -Math.Tau * grid[i] * delayMs / 1000.0);
+        }
+
+        WayPlant plant = new("p1", delayMs, new PointSpectrum(
+            Array.AsReadOnly(grid), Array.AsReadOnly(values), rate));
+        return Array.AsReadOnly(new[] { new UpperJunctionPoint(plant, plant) });
     }
 
     [Fact]
