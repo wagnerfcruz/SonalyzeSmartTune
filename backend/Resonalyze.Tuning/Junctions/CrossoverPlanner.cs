@@ -283,6 +283,12 @@ public static class CrossoverPlanner
     /// <summary>The code of a junction that lost every candidate (Req. 15.11).</summary>
     public const string NoCandidatesCode = "NO_CANDIDATES";
 
+    /// <summary>The role's left/right delay difference cannot be realized on the device's delay range (Req. 15.6).</summary>
+    public const string OffsetInfeasibleCode = "OFFSET_INFEASIBLE";
+
+    /// <summary>An upper junction was withheld because the junction below it did not resolve the chain (design C3).</summary>
+    public const string ChainDependencyCode = "CHAIN_DEPENDENCY_UNRESOLVED";
+
     /// <summary>The code of an upper junction whose bass protection could not be certified (Req. 15.4).</summary>
     public const string BassProtectionUncertifiedCode = "BASS_PROTECTION_UNCERTIFIED";
 
@@ -375,9 +381,25 @@ public static class CrossoverPlanner
         var offsets = new List<RoleOffset>();
         foreach (ChannelRole role in new[] { ChannelRole.Midbass, ChannelRole.Midrange, ChannelRole.Tweeter })
         {
-            if ((inputs.Arrivals ?? []).Any(entry => entry is not null && entry.Role == role))
+            if (!(inputs.Arrivals ?? []).Any(entry => entry is not null && entry.Role == role))
             {
-                offsets.Add(OffsetOf(inputs, role, profile));
+                continue;
+            }
+
+            if (OffsetOf(inputs, role, profile) is { } offset)
+            {
+                offsets.Add(offset);
+            }
+            else
+            {
+                // The pair cannot be dialled on this device: the difference exceeds its delay ceiling, so there is no
+                // (delay_L, delay_R) at all. The offset is withheld and the reason is stated, never a number the sheet
+                // could not realize.
+                warnings.Add(new WizardMessage(
+                    OffsetInfeasibleCode, WizardMessageSeverity.Warning,
+                    $"A diferença de atraso entre esquerda e direita d{OffsetLabel(role)} passa do teto de " +
+                    $"{PtBr.Number(profile.Grid.MaxDelayMs, 2)} ms do perfil e não pode ser aplicada.",
+                    SubMidbass));
             }
         }
 
@@ -406,7 +428,22 @@ public static class CrossoverPlanner
 
         // 3. midrange↔tweeter: the midrange now carries BOTH the high-pass the junction above gave it and its own new
         // low-pass, so the predicted sum is the whole front chain.
-        if (inputs.MidTweeter is { } midTweeter)
+        //
+        // When the midbass↔midrange junction was ASKED FOR but delivered nothing, the front chain is unresolved: the midrange
+        // has no high-pass to carry, so any candidate here would be scored on a chain the sheet cannot run. The junction is
+        // therefore withheld rather than published as applicable, with a typed diagnostic naming the missing dependency
+        // (design.md C3). A plan that simply does not request MidbassMid is unaffected — the mid↔tweeter junction then runs
+        // on its own, which is the normal isolated evaluation.
+        if (inputs.MidbassMid is not null && midrangeHighPass is null)
+        {
+            warnings.Add(new WizardMessage(
+                ChainDependencyCode, WizardMessageSeverity.Warning,
+                "A junção midrange↔tweeter não foi publicada: o midbass↔midrange não entregou candidatos e o midrange " +
+                "ficaria sem o passa-altas que a cadeia da frente precisa.",
+                MidrangeTweeter));
+            log.Add("Junção midrange↔tweeter bloqueada: a junção midbass↔midrange não resolveu a cadeia da frente.");
+        }
+        else if (inputs.MidTweeter is { } midTweeter)
         {
             UpperResolution upper = ResolveUpper(
                 midTweeter, JunctionClass.MidTweeter, MidrangeTweeter, ChannelRole.Midrange, midrangeHighPass,
@@ -466,6 +503,8 @@ public static class CrossoverPlanner
     /// <param name="right">The right side's points; empty reads the bare edges.</param>
     /// <param name="carriedLowerEdge">The high-pass the junction below already gave the lower way, so the acoustic reading
     /// is of the chain the plan really runs; null for none.</param>
+    /// <param name="besselCornerScale">The profile's verified Bessel corner scale, so a Bessel edge is simulated at the
+    /// corner the device really runs; 1.0 when the profile states none.</param>
     /// <exception cref="ArgumentNullException">An edge is null.</exception>
     public static bool MeetsSeparation(
         FilterSetting lowerLowPass,
@@ -475,14 +514,16 @@ public static class CrossoverPlanner
         double octaves = SeparationOctaves,
         IReadOnlyList<UpperJunctionPoint>? left = null,
         IReadOnlyList<UpperJunctionPoint>? right = null,
-        FilterSetting? carriedLowerEdge = null)
+        FilterSetting? carriedLowerEdge = null,
+        double besselCornerScale = 1.0)
     {
         ArgumentNullException.ThrowIfNull(lowerLowPass);
         ArgumentNullException.ThrowIfNull(upperHighPass);
 
         // The acoustic crossing, from the ways really measured — the lower way carrying the high-pass chosen below — then
         // the difference at ±octaves around it.
-        if (AcousticSeparation(left, right, lowerLowPass, upperHighPass, carriedLowerEdge, processorSampleRateHz, db, octaves)
+        if (AcousticSeparation(left, right, lowerLowPass, upperHighPass, carriedLowerEdge, processorSampleRateHz, db, octaves,
+                besselCornerScale)
             is { } acoustic)
         {
             return acoustic;
@@ -517,7 +558,8 @@ public static class CrossoverPlanner
         FilterSetting? carriedLowerEdge,
         int processorSampleRateHz,
         double db,
-        double octaves)
+        double octaves,
+        double besselCornerScale)
     {
         bool hasLeft = left is { Count: > 0 };
         bool hasRight = right is { Count: > 0 };
@@ -534,8 +576,8 @@ public static class CrossoverPlanner
             foreach (UpperJunctionPoint point in points)
             {
                 simulated.Add((
-                    ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, processorSampleRateHz),
-                    ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, processorSampleRateHz)));
+                    ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, processorSampleRateHz, null, besselCornerScale),
+                    ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, processorSampleRateHz, null, besselCornerScale)));
             }
         }
 
@@ -736,7 +778,7 @@ public static class CrossoverPlanner
         // reuses, so the p5 read of a pair costs the alignment ladder's phasors and the loss sums, not a re-simulation.
         IReadOnlyList<JunctionPoint> shortlistPoints = ShortlistPointsOf(inputs).ToArray();
         int rate = profile.Grid.ProcessorSampleRateHz;
-        var plantCache = new PlantCache(shortlistPoints, rate);
+        var plantCache = new PlantCache(shortlistPoints, rate, ChainSimulator.BesselCornerScaleOf(profile));
 
         // Per band of 0.25 octave, the best ShortlistPerBand pairs by their p5 reading; the bands are then walked in order
         // of their own best reading, so a strong band contributes before a weaker one (Req. 15.2). A pair whose filtered
@@ -1094,10 +1136,15 @@ public static class CrossoverPlanner
         private readonly int rate;
         private readonly Dictionary<string, Complex[][]> byEdge = new(StringComparer.Ordinal);
 
-        public PlantCache(IReadOnlyList<JunctionPoint> points, int rate)
+        // The profile's verified Bessel corner scale: a Bessel edge must be simulated at the corner the device really runs,
+        // exactly as the solver and the chain simulator do, or the short list ranks chains the plan will not deliver.
+        private readonly double besselCornerScale;
+
+        public PlantCache(IReadOnlyList<JunctionPoint> points, int rate, double besselCornerScale)
         {
             this.points = points;
             this.rate = rate;
+            this.besselCornerScale = besselCornerScale;
             Frequencies = points.Count > 0 ? points[0].Sub.Spectrum.FrequenciesHz : Array.Empty<double>();
         }
 
@@ -1386,7 +1433,7 @@ public static class CrossoverPlanner
             var chain = new ChannelChain(
                 LowPass: highPass ? null : edge,
                 HighPass: highPass ? edge : null);
-            Func<double, Complex> response = ChainSimulator.Response(chain, rate, HelixLaw.Instance);
+            Func<double, Complex> response = ChainSimulator.Response(chain, rate, HelixLaw.Instance, besselCornerScale);
             var values = new Complex[points.Count][];
             for (int i = 0; i < points.Count; i++)
             {
@@ -1521,18 +1568,28 @@ public static class CrossoverPlanner
                 continue;
             }
 
+            // Each edge is validated against ITS OWN bound after quantization: the low-pass against the class's LowPassBounds
+            // and the high-pass against its HighPassBounds. They differ for the mid↔tweeter class (1.6 kHz low-pass, 2 kHz
+            // high-pass), so a single shared window would let a tweeter high-pass land at 1600 Hz — below the corner the class
+            // itself states it cannot go under (design C3).
+            if (!WithinBounds(lowPass, junction.LowPassBounds) || !WithinBounds(highPass, junction.HighPassBounds))
+            {
+                continue;
+            }
+
             // One octave either way each ACOUSTIC way must be 24 dB below the other, on both sides (Req. 15.8). The lower
             // way carries the high-pass the junction below gave it, so the reading is of the chain the plan really runs.
             if (!MeetsSeparation(
                     lowPass, highPass, rate, options.UpperSeparationDb, SeparationOctaves,
-                    inputs.Left, inputs.Right, carriedLowerEdge))
+                    inputs.Left, inputs.Right, carriedLowerEdge, ChainSimulator.BesselCornerScaleOf(profile)))
             {
                 continue;
             }
 
             string key = $"{KeyOf(lowPass)}|{KeyOf(highPass)}";
             if (!keys.Add(key) ||
-                ScoreUpper(inputs, junction, lowPass, highPass, carriedLowerEdge, rate) is not { } reading)
+                ScoreUpper(inputs, junction, lowPass, highPass, carriedLowerEdge, rate,
+                    ChainSimulator.BesselCornerScaleOf(profile)) is not { } reading)
             {
                 continue;
             }
@@ -1964,6 +2021,10 @@ public static class CrossoverPlanner
 
     // The value the DEVICE really dials for an edge the tuner proposed: its frequency on the profile's step and its family
     // and slope as the profile states them, never a hand-built copy (Req. 15.1, 15.13).
+    // True when an edge's quantized corner lies inside the bound that applies to ITS side of the junction.
+    private static bool WithinBounds(FilterSetting edge, (double Lo, double Hi) bounds) =>
+        edge.FrequencyHz >= bounds.Lo - 1e-9 && edge.FrequencyHz <= bounds.Hi + 1e-9;
+
     private static FilterSetting Canonical(DeviceProfile profile, CrossoverEdge edge)
     {
         FilterSetting setting = new(edge.Family, edge.SlopeDbPerOctave, edge.FrequencyHz);
@@ -1991,7 +2052,8 @@ public static class CrossoverPlanner
         FilterSetting lowPass,
         FilterSetting highPass,
         FilterSetting? carriedLowerEdge,
-        int rate)
+        int rate,
+        double besselCornerScale)
     {
         IPhaseRotationLaw law = HelixLaw.Instance;
         var lowerChain = new ChannelChain(HighPass: carriedLowerEdge, LowPass: lowPass);
@@ -2010,8 +2072,8 @@ public static class CrossoverPlanner
             foreach (UpperJunctionPoint point in points)
             {
                 sidePairs.Add((
-                    ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, rate, law),
-                    ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, rate, law)));
+                    ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, rate, law, besselCornerScale),
+                    ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, rate, law, besselCornerScale)));
             }
 
             if (sidePairs.Count > 0)
@@ -2057,7 +2119,7 @@ public static class CrossoverPlanner
 
         // THE MARGIN of the Largura_30 over the junction's own reach (Req. 13.3), and the worst ear group's coherent power
         // sum at the SAME reach above 1 kHz (Req. 13.11).
-        double margin = MarginOf(inputs, junction, lowerChain, upperChain, rate, column);
+        double margin = MarginOf(inputs, junction, lowerChain, upperChain, rate, column, besselCornerScale);
 
         double powerSum = double.NaN;
         if (junction.PowerSum && earGroups.Count > 0)
@@ -2069,10 +2131,10 @@ public static class CrossoverPlanner
         // The power sum is one number for the pair, so a power-sum junction scores both sides with it.
         double leftScore = junction.PowerSum && double.IsFinite(powerSum)
             ? powerSum
-            : sideCounts[0] > 0 ? MarginOfSide(inputs.Left, junction, lowerChain, upperChain, rate, column) : margin;
+            : sideCounts[0] > 0 ? MarginOfSide(inputs.Left, junction, lowerChain, upperChain, rate, column, besselCornerScale) : margin;
         double rightScore = junction.PowerSum && double.IsFinite(powerSum)
             ? powerSum
-            : sideCounts[1] > 0 ? MarginOfSide(inputs.Right, junction, lowerChain, upperChain, rate, column) : margin;
+            : sideCounts[1] > 0 ? MarginOfSide(inputs.Right, junction, lowerChain, upperChain, rate, column, besselCornerScale) : margin;
 
         // The predicted sum from that same full chain, on the decision grid; it is resampled to the Grade_Log by the caller.
         IReadOnlyList<CurveValue> sum = MedianSumOf(pairs);
@@ -2086,7 +2148,8 @@ public static class CrossoverPlanner
         ChannelChain lowerChain,
         ChannelChain upperChain,
         int rate,
-        int column)
+        int column,
+        double besselCornerScale)
     {
         double margin = double.PositiveInfinity;
         foreach ((IReadOnlyList<UpperJunctionPoint> points, _) in new[]
@@ -2099,7 +2162,7 @@ public static class CrossoverPlanner
                 continue;
             }
 
-            margin = Math.Min(margin, MarginOfSide(points, junction, lowerChain, upperChain, rate, column));
+            margin = Math.Min(margin, MarginOfSide(points, junction, lowerChain, upperChain, rate, column, besselCornerScale));
         }
 
         return double.IsInfinity(margin) ? 0.0 : margin;
@@ -2112,7 +2175,8 @@ public static class CrossoverPlanner
         ChannelChain lowerChain,
         ChannelChain upperChain,
         int rate,
-        int column)
+        int column,
+        double besselCornerScale)
     {
         int reachTicks = Math.Max(1, (int)Math.Round(junction.ReachMs / 0.01));
         int step = Math.Max(1, reachTicks / 4);
@@ -2123,8 +2187,8 @@ public static class CrossoverPlanner
             double worst = double.PositiveInfinity;
             foreach (UpperJunctionPoint point in points)
             {
-                PointSpectrum lower = ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, rate);
-                PointSpectrum upper = ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, rate);
+                PointSpectrum lower = ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, rate, null, besselCornerScale);
+                PointSpectrum upper = ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, rate, null, besselCornerScale);
                 Complex[] shifted = Shift(ValuesOf(upper), lower.FrequenciesHz, delayMs);
                 worst = Math.Min(worst, JunctionMetrics.Width30Oct(ValuesOf(lower), shifted, column));
                 if (worst == 0.0)
@@ -2404,15 +2468,36 @@ public static class CrossoverPlanner
     // The left/right offsets (Req. 15.6)
     // ---------------------------------------------------------------------------------------------------------------
 
-    private static RoleOffset OffsetOf(PlannerInputs inputs, ChannelRole role, DeviceProfile profile)
+    // The role as the warning reads it, in Portuguese: "o midbass", "o midrange", "o tweeter".
+    private static string OffsetLabel(ChannelRole role) => role switch
+    {
+        ChannelRole.Midbass => "o midbass",
+        ChannelRole.Midrange => "o midrange",
+        _ => "o tweeter"
+    };
+
+    // The offset one role's pair must dial, or null when it cannot be dialled at all.
+    //
+    // Two conditions decide it. The arrivals must be readable (otherwise ms is NaN, as before). And the signed difference
+    // must fit the device: setting delay_L − delay_R = d needs a pair (l, r) in [0, MaxDelayTicks] with l − r = d, which
+    // exists if and only if |d| <= MaxDelayTicks. A difference past the ceiling — 21 ms on a device whose ceiling is 20 ms —
+    // has no pair at all, so emitting a RoleOffset there would tell the sheet to dial something the DSP cannot take. It is
+    // reported as unavailable (NaN) and the caller raises the typed diagnostic instead.
+    private static RoleOffset? OffsetOf(PlannerInputs inputs, ChannelRole role, DeviceProfile profile)
     {
         (double leftMs, double rightMs) = MedianArrivals(inputs.Arrivals ?? [], role);
+        if (!double.IsFinite(leftMs) || !double.IsFinite(rightMs))
+        {
+            return new RoleOffset(role, 0, double.NaN);
+        }
+
         int ticks = LeftRightDifferenceTicks(leftMs, rightMs, profile.Grid);
-        // A role whose arrivals are unavailable keeps ticks at zero but reports NaN in ms, so the caller knows the offset
-        // was not certified rather than reading a zero it cannot trust.
-        return double.IsFinite(leftMs) && double.IsFinite(rightMs)
-            ? new RoleOffset(role, ticks, profile.Grid.DelayMs(ticks))
-            : new RoleOffset(role, 0, double.NaN);
+        if (Math.Abs((long)ticks) > profile.Grid.MaxDelayTicks)
+        {
+            return null;
+        }
+
+        return new RoleOffset(role, ticks, profile.Grid.DelayMs(ticks));
     }
 
     // ---------------------------------------------------------------------------------------------------------------

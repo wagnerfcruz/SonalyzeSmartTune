@@ -86,7 +86,11 @@ public static class CrossoverCandidateSpace
 
         void Add(CrossoverFilterFamily family, int slope, double hz)
         {
-            double snapped = profile.Grid.QuantizeFrequencyHz(hz);
+            // The base lattice is drawn on the AUTO-SETUP's own lattice first (40 * 2^(3/6) = 56.57 Hz becomes 55 Hz), then
+            // quantized onto the device's frequency step. The design's grade is stated on that lattice (design C3), and
+            // skipping it let a corner land between the steps the optimizer itself searches.
+            double onLattice = CrossoverAutoSetup.RoundToLattice(hz);
+            double snapped = profile.Grid.QuantizeFrequencyHz(onLattice);
             if (snapped < bounds.Lo - 1e-9 || snapped > bounds.Hi + 1e-9)
             {
                 return;

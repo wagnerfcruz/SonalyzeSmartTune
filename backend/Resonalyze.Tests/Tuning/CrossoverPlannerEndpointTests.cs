@@ -321,10 +321,14 @@ public sealed class CrossoverPlannerEndpointTests
         var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
         CrossoversDto value = success.Value!;
 
-        JunctionCandidatesDto? tweeter = value.Junctions
-            .FirstOrDefault(junction => junction.Junction == CrossoverPlanner.MidrangeTweeter);
-        Assert.NotNull(tweeter);
-        Assert.NotEmpty(tweeter!.Top);
+        // The window MECHANISM is what this test reads, and it is independent of whether the junction is published: with the
+        // midbass↔midrange refused by the 0.1-octave protection, the plan withholds the mid↔tweeter junction rather than
+        // scoring it against a chain the sheet cannot run (the ChainDependencyCode warning below), so publication is NOT
+        // asserted here. The publication path is covered by the junction-level tests on a fixture whose front chain resolves.
+        Assert.DoesNotContain(value.Junctions, entry =>
+            entry.Junction == CrossoverPlanner.MidrangeTweeter && entry.Top.Count > 0);
+        Assert.Contains(value.Warnings, warning =>
+            warning.Code == CrossoverPlanner.ChainDependencyCode);
 
         // The mechanism, read directly: a tweeter's spectrum on the mid↔tweeter grid still carries 20 kHz, while the same
         // impulse read through the bass class stops at 630 Hz — which is why the auto-setup's window found nothing to work
@@ -363,13 +367,6 @@ public sealed class CrossoverPlannerEndpointTests
             0,
             setup);
         Assert.True(junctionWindow.HighHz > junctionWindow.LowHz, "the junction's own class must give a non-empty window");
-        CrossoverCandidateDto best = tweeter.Top[0];
-        Assert.InRange(best.CrossingHz, 1_200.0, 7_000.0);
-        // Coincident corners are the classic pair, so they are allowed; a low-pass ABOVE its high-pass is not a handover.
-        Assert.True(
-            best.LowerLowPass.FrequencyHz <= best.UpperHighPass.FrequencyHz,
-            $"the delivered mid↔tweeter low-pass {best.LowerLowPass.FrequencyHz} Hz sits above its high-pass " +
-            $"{best.UpperHighPass.FrequencyHz} Hz");
     }
 
     // One spectrum as the auto-setup's own curve: its frequencies and magnitudes.

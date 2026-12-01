@@ -102,11 +102,14 @@ public static class CrossoverPlannerGenerators
             from crossing in CrossingWithin(junction, rate)
             select new Lr24Case(junction, crossing, rate));
 
-    // A whole-hertz corner inside the class's low-pass window and below Nyquist: the window is the class's own, so a
-    // high-pass at the same corner is inside the high-pass window too, and both edges are realizable at the rate.
+    // A whole-hertz corner inside the INTERSECTION of the class's two windows, below Nyquist. A coincident pair puts the same
+    // corner on both edges, so the corner has to be legal for the low-pass AND the high-pass: for the mid↔tweeter class that
+    // is [2000, 5000] Hz, not the low-pass window's [1600, 5000] — a high-pass at 1944 Hz is correctly refused by the class's
+    // own HighPassBounds (design C3), and drawing it would feed the property a case its own rules reject.
     private static Gen<double> CrossingWithin(JunctionClass junction, int rate)
     {
-        (double lo, double hi) = junction.LowPassBounds;
+        double lo = Math.Max(junction.LowPassBounds.Lo, junction.HighPassBounds.Lo);
+        double hi = Math.Min(junction.LowPassBounds.Hi, junction.HighPassBounds.Hi);
         int lowest = (int)Math.Ceiling(lo);
         int highest = (int)Math.Floor(Math.Min(hi, rate / 2.0 * 0.45));
         return Gen.Choose(lowest, Math.Max(lowest, highest)).Select(hz => (double)hz);
