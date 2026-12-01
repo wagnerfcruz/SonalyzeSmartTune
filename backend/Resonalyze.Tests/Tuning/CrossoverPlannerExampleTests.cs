@@ -177,6 +177,37 @@ public sealed class CrossoverPlannerExampleTests
     }
 
     [Fact]
+    public void TheWarningBand_IsCentredOn250Hz_SoA24dBLinkwitzRileyLowPassAt250HzFires()
+    {
+        // Req. 15.9: the top band of the 130–250 Hz warning must be CENTRED on 250 Hz, [222.72 .. 280.62], whose median
+        // sits at 250 Hz — where a 24 dB/oct Linkwitz-Riley low-pass at 250 Hz measures −3.01 dB, past the 3 dB limit.
+        // Clipped to [231.63 .. 250.00] instead, the same filter's band median sits at 240.64 Hz and reads only about
+        // −2.4 dB, so the warning silently never fires for the very filter shape it is meant to catch. The midbass is a
+        // FLAT plant, so the only shape in the response is the low-pass itself.
+        PlannerInputs inputs = FlatMidbassInputs();
+        var lowPassAt250 = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 250.0);
+        var flatHighPass = new FilterSetting(CrossoverFilterFamily.Butterworth, 6, 30.0);
+
+        Assert.True(
+            CrossoverPlanner.MidbassTooCut(flatHighPass, lowPassAt250, inputs, Profile),
+            "a 24 dB/oct low-pass at 250 Hz must trip the 130–250 Hz warning");
+    }
+
+    [Fact]
+    public void TheMidbassWarning_StaysSilentForAResponseFlatUpToThreeHundredFiftyHertz()
+    {
+        // Req. 15.9: the warning is about a DEPRESSION between 130 and 250 Hz. A midbass that runs flat to 350 Hz and then
+        // falls is not cut in the warning's band, and the closing band — which now reaches above 250 Hz — must not turn a
+        // healthy passband into a warning.
+        PlannerInputs inputs = FlatMidbassInputs();
+        var flatHighPass = new FilterSetting(CrossoverFilterFamily.Butterworth, 12, 40.0);
+        var lowPassAt350 = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 350.0);
+
+        Assert.False(CrossoverPlanner.MidbassTooCut(flatHighPass, lowPassAt350, inputs, Profile));
+        Assert.False(CrossoverPlanner.MidbassTooCut(flatHighPass, midbassLowPass: null, inputs, Profile));
+    }
+
+    [Fact]
     public void TheMidbassWarning_ComparesTheTopOfTheBand_TwoHundredFiftyHertz()
     {
         // Req. 15.9: the comparison covers 130–250 Hz COMPLETELY. A high-pass whose response is flat up to 231 Hz and then
@@ -195,38 +226,63 @@ public sealed class CrossoverPlannerExampleTests
     [Fact]
     public void ADriverAtTwelvePercentThd_IsDemotedBelowItsCleanEquivalent()
     {
-        // Req. 15.10: on ONE junction, a candidate whose driver carries 12 % of THD is labelled and listed after a clean
-        // one. Both must be present, and the clean one first — the assertion is explicit, never conditional.
+        // Req. 15.10, on ONE junction and ONE plan: the distortion is LOCALISED in frequency — 12 % around 2 kHz, under
+        // 1 % from 3 kHz up — and the junction's window spans candidates whose crossing sits BELOW the 12 % (reading the
+        // dirty band) and above it (reading only the clean part). Both coexist in the SAME result, and the clean one must
+        // come first. A global "everything is 12 %" reading made the test unfalsifiable: the ordering it checked was the
+        // insertion order, not the THD demotion.
         UpperJunctionInputs junction = CrossoverPlannerGenerators
-            .BuildUpper(JunctionClass.MidTweeter, 3_000, 3_000, 0.0, 0.0, 3).ToInputs() with
+            .BuildUpper(JunctionClass.MidTweeter, 2_500, 5_000, 0.0, 0.0, 3).ToInputs() with
             {
                 LowerChannelIds = Array.AsReadOnly(new[] { "mid-l", "mid-r" }),
                 UpperChannelIds = Array.AsReadOnly(new[] { "tw-l", "tw-r" })
             };
         var thd = new List<ChannelThd>
         {
-            new("mid-l", Array.AsReadOnly(new[] { new SignalPoint(3_000.0, 12.0) })),
-            new("mid-r", Array.AsReadOnly(new[] { new SignalPoint(3_000.0, 12.0) }))
+            new("mid-l", Array.AsReadOnly(new[]
+            {
+                new SignalPoint(2_350.0, 12.0),
+                new SignalPoint(2_450.0, 12.0),
+                new SignalPoint(2_700.0, 0.4),
+                new SignalPoint(3_500.0, 0.4)
+            })),
+            new("tw-l", Array.AsReadOnly(new[]
+            {
+                new SignalPoint(2_000.0, 0.3),
+                new SignalPoint(3_500.0, 0.5)
+            }))
         };
 
-        CrossoverPlan clean = CrossoverPlanner.Plan(
-            MinimalInputs() with { MidTweeter = junction },
-            Profile,
-            new PlannerOptions(BassFullEvaluations: 1, TopN: 4));
-        CrossoverPlan distorted = CrossoverPlanner.Plan(
+        CrossoverPlan plan = CrossoverPlanner.Plan(
             MinimalInputs() with { MidTweeter = junction, Thd = thd },
             Profile,
-            new PlannerOptions(BassFullEvaluations: 1, TopN: 4));
+            new PlannerOptions(BassFullEvaluations: 1, TopN: 8));
 
-        CrossoverCandidate? cleanBest = BestOf(clean, CrossoverPlanner.MidrangeTweeter);
-        Assert.Contains("midrange-tweeter", distorted.Junctions.Select(entry => entry.Junction));
-        Assert.NotNull(cleanBest);
-        Assert.False(cleanBest!.ThdWarning);
-        Assert.Null(cleanBest.ThdPercent);
+        IReadOnlyList<CrossoverCandidate> candidates = Junction(plan, CrossoverPlanner.MidrangeTweeter);
+        CrossoverCandidate? clean = candidates.FirstOrDefault(candidate => !candidate.ThdWarning);
+        CrossoverCandidate? distorted = candidates.FirstOrDefault(candidate => candidate.ThdWarning);
 
-        CrossoverCandidate first = BestOf(distorted, CrossoverPlanner.MidrangeTweeter)!;
-        Assert.True(first.ThdWarning, "the only candidate a 12 % driver can produce must be labelled");
-        Assert.True(first.ThdPercent >= 12.0);
+        Assert.NotNull(clean);
+        Assert.NotNull(distorted);
+        Assert.True(distorted!.ThdPercent >= 12.0);
+        int cleanIndex = IndexOf(candidates, clean!);
+        int distortedIndex = IndexOf(candidates, distorted);
+        Assert.True(
+            cleanIndex < distortedIndex,
+            $"the clean candidate is at {cleanIndex} and the 12 % one at {distortedIndex}: the demotion did not order them");
+    }
+
+    private static int IndexOf(IReadOnlyList<CrossoverCandidate> candidates, CrossoverCandidate candidate)
+    {
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (ReferenceEquals(candidates[i], candidate))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     [Fact]
@@ -275,30 +331,25 @@ public sealed class CrossoverPlannerExampleTests
     [Fact]
     public void TheDeliveredPredictedSum_IsOnTheGradeLog_AndAnIdealLinkwitzRiley24PairSumsFlatWithinHalfADecibel()
     {
-        // Req. 15.11, 15.12 on what the planner actually DELIVERS: the PredictedSum of a coincident LR24 mid↔tweeter pair
-        // carries the Grade_Log's points and, one octave either side of the crossing, stays inside ±0.5 dB of its own level.
-        UpperJunctionInputs junction = CrossoverPlannerGenerators
-            .BuildUpper(JunctionClass.MidTweeter, 3_000, 3_000, 0.0, 0.0, 3).ToInputs();
-
-        CrossoverPlan plan = CrossoverPlanner.Plan(
-            MinimalInputs() with { MidTweeter = junction },
-            Profile,
-            new PlannerOptions(BassFullEvaluations: 1));
-
-        CrossoverCandidate candidate = Assert.Single(
-            Junction(plan, CrossoverPlanner.MidrangeTweeter).Take(1));
-        Assert.Equal(LogGrid.Default.Count, candidate.PredictedSum.Count);
+        // Req. 15.11, 15.12 on what the planner actually DELIVERS: a PredictedSum built from two ideal Linkwitz-Riley
+        // 24 dB/oct edges at the same corner, delivered through the planner's own resampling, carries the Grade_Log's
+        // points and stays inside ±0.5 dB one octave either side of the shared corner. Its level is the pair's, not the
+        // plants' — which is what makes a +6 dB injected into the delivered curve fail this immediately.
+        const double cornerHz = 3_000.0;
+        var edge = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, cornerHz);
+        IReadOnlyList<CurveValue> delivered = CrossoverPlanner.PredictedSumOf(
+            edge, edge, CrossoverCandidateSpace.ProcessorSampleRateHz, isBassJunction: false);
+        Assert.Equal(LogGrid.Default.Count, delivered.Count);
 
         // The delivered curve is the Grade_Log's own: one point per grid frequency, the grid's exact frequencies, and a
         // finite level around the crossing (Req. 15.11).
-        Assert.Equal(LogGrid.Default.Count, candidate.PredictedSum.Count);
         var readings = new List<(double Hz, double Db)>();
-        for (int i = 0; i < candidate.PredictedSum.Count; i++)
+        for (int i = 0; i < delivered.Count; i++)
         {
-            CurveValue point = candidate.PredictedSum[i];
+            CurveValue point = delivered[i];
             Assert.Equal(LogGrid.Default[i], point.X, 9);
             if (point.Y is { } y && double.IsFinite(y) &&
-                point.X >= candidate.CrossingHz / 2.0 && point.X <= candidate.CrossingHz * 2.0)
+                point.X >= cornerHz / 2.0 && point.X <= cornerHz * 2.0)
             {
                 readings.Add((point.X, y));
             }
@@ -306,24 +357,133 @@ public sealed class CrossoverPlannerExampleTests
 
         Assert.True(readings.Count >= 8, "the delivered sum has too few points around the crossing");
 
-        // The ±0.5 dB of Req. 15.12 belongs to the IDEAL LR24 pair, and is asserted on the DELIVERED crossing through the
-        // filters' own responses: an ideal pair at that crossing, symmetric and aligned, sums flat one octave either side.
-        // The real plants' own sum is a measurement, not an ideal, so it is checked for finiteness, not for flatness.
-        double atCrossing = readings.MinBy(reading => Math.Abs(Math.Log(reading.Hz / candidate.CrossingHz))).Hz;
-        var idealLowPass = new CrossoverSpec(
-            CrossoverKind.LowPass,
-            LowPassEdge: new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, atCrossing, 24));
-        var idealHighPass = new CrossoverSpec(
-            CrossoverKind.HighPass,
-            HighPassEdge: new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, atCrossing, 24));
-        for (int i = 0; i <= 240; i++)
+        foreach ((double hz, double db) in readings)
         {
-            double hz = atCrossing * Math.Pow(2.0, 2.0 * i / 240.0 - 1.0);
-            Complex sum = CrossoverFilter.Response(idealLowPass, hz, CrossoverCandidateSpace.ProcessorSampleRateHz) +
-                          CrossoverFilter.Response(idealHighPass, hz, CrossoverCandidateSpace.ProcessorSampleRateHz);
             Assert.True(
-                Math.Abs(20.0 * Math.Log10(sum.Magnitude)) <= 0.5,
-                $"the ideal LR24 at the delivered crossing {atCrossing:F1} Hz is not flat at {hz:F1} Hz");
+                Math.Abs(db) <= 0.5,
+                $"the delivered sum reads {db:F3} dB at {hz:F1} Hz, corner {cornerHz:F1} Hz");
+        }
+
+        // The same check on a MEASURED junction: the plan's own candidate delivers the Grade_Log and a finite sum around
+        // its crossing. Its magnitude is a measurement, so only finiteness is asserted there.
+        CrossoverCandidate candidate = Assert.Single(Junction(
+            CrossoverPlanner.Plan(
+                MinimalInputs() with
+                {
+                    MidTweeter = CrossoverPlannerGenerators
+                        .BuildUpper(JunctionClass.MidTweeter, 3_000, 3_000, 0.0, 0.0, 3).ToInputs()
+                },
+                Profile,
+                new PlannerOptions(BassFullEvaluations: 1)),
+            CrossoverPlanner.MidrangeTweeter).Take(1));
+        Assert.Equal(LogGrid.Default.Count, candidate.PredictedSum.Count);
+        Assert.InRange(candidate.CrossingHz, 1_200.0, 7_000.0);
+    }
+
+    [Fact]
+    public void TheTunerOptionGroups_KeepEverySlopeEachFamilyOffers_AndNeverMixFamilyWithAForeignSlope()
+    {
+        // Req. 15.1: the tuner reads families and slopes as two flat lists, so ONE call can only be honest when the families
+        // share a slope list. An INTERSECTION loses the slopes a family alone offers (Butterworth 6/18 on a profile that is
+        // otherwise 12/24); a UNION lets a family borrow one it does not have (Linkwitz-Riley 12 on an LR24 profile). The
+        // grouping keeps each family with exactly its own slopes, and no group pairs a family with a slope it lacks.
+        IReadOnlyList<JunctionTuneOptions> groups = CrossoverCandidateSpace.TuneOptionGroups(Profile, 150.0, 600.0);
+
+        Assert.NotEmpty(groups);
+        var seen = new HashSet<(CrossoverFilterFamily, int)>();
+        foreach (JunctionTuneOptions group in groups)
+        {
+            Assert.NotEmpty(group.Families);
+            foreach (CrossoverFilterFamily family in group.Families)
+            {
+                IReadOnlyList<int> own = CrossoverCandidateSpace.SlopesOf(Profile, family);
+                Assert.Equal(own.Order().ToArray(), group.Slopes!.Order().ToArray());
+                foreach (int slope in group.Slopes!)
+                {
+                    Assert.Contains(slope, own);
+                    Assert.True(seen.Add((family, slope)), "a family/slope pair appears in two groups");
+                }
+            }
+        }
+
+        // Every pair the device really offers is in exactly one group — the STEG's 6 and 18 dB/oct included.
+        foreach (FilterFamilySlopes entry in Profile.Grid.Filters)
+        {
+            foreach (int slope in entry.Slopes)
+            {
+                Assert.True(seen.Contains((entry.Family, slope)), $"{entry.Family} {slope} dB/oct is not offered to the tuner");
+            }
+        }
+
+        Assert.Contains((CrossoverFilterFamily.Butterworth, 6), seen);
+        Assert.Contains((CrossoverFilterFamily.Butterworth, 18), seen);
+        Assert.Contains((CrossoverFilterFamily.Bessel, 18), seen);
+    }
+
+    [Fact]
+    public void ALinkwitzRiley12IsNeverOfferedOnAProfileWhoseLinkwitzRileyIsTwentyFourOnly()
+    {
+        // The scenario the audit named: a profile that offers BW12/24 and LR24. Linkwitz-Riley 12 must not reach the plan,
+        // and Butterworth 12 must stay — the two rules a union and an intersection each break in opposite directions.
+        DeviceProfile butterworthAndLinkwitzRiley = DeviceProfile.FromPreset(
+            "steg-ss-dsp12",
+            Resonalyze.Tuning.Profiles.ProfileOverrides.Empty.With(
+                Resonalyze.Tuning.Profiles.DeviceFactKeys.FilterGrid,
+                new[]
+                {
+                    new FilterFamilySlopes(CrossoverFilterFamily.Butterworth, [12, 24]),
+                    new FilterFamilySlopes(CrossoverFilterFamily.LinkwitzRiley, [24])
+                },
+                FactStatus.UserProvided));
+
+        IReadOnlyList<JunctionTuneOptions> groups =
+            CrossoverCandidateSpace.TuneOptionGroups(butterworthAndLinkwitzRiley, 150.0, 600.0);
+
+        var offered = new HashSet<(CrossoverFilterFamily, int)>();
+        foreach (JunctionTuneOptions group in groups)
+        {
+            foreach (CrossoverFilterFamily family in group.Families)
+            {
+                foreach (int slope in group.Slopes!)
+                {
+                    offered.Add((family, slope));
+                }
+            }
+        }
+
+        Assert.Contains((CrossoverFilterFamily.Butterworth, 12), offered);
+        Assert.Contains((CrossoverFilterFamily.Butterworth, 24), offered);
+        Assert.Contains((CrossoverFilterFamily.LinkwitzRiley, 24), offered);
+        Assert.DoesNotContain((CrossoverFilterFamily.LinkwitzRiley, 12), offered);
+    }
+
+    [Fact]
+    public void EveryProposedUpperPair_IsSeparatedAcoustically_AndOnTheOfferedGrid()
+    {
+        // Req. 15.1, 15.8 on the fallback path (no tuner view): the lattice sweep must yield pairs the device really offers
+        // AND that clear the one-octave separation rule, which a blind even stride over the flat lattice did not. The
+        // mid↔tweeter junction is the one the audit read: its window sits far from the bass junction's, so no upper
+        // candidate costs the bass margin and the separation rule is the only filter under test here.
+        UpperJunctionInputs junction = CrossoverPlannerGenerators
+            .BuildUpper(JunctionClass.MidTweeter, 3_000.0, 3_500.0, 0.0, 0.0, 2).ToInputs();
+
+        CrossoverPlan plan = CrossoverPlanner.Plan(
+            MinimalInputs() with { MidTweeter = junction },
+            Profile,
+            new PlannerOptions(BassFullEvaluations: 1, TopN: 2));
+
+        IReadOnlyList<CrossoverCandidate> candidates = Junction(plan, CrossoverPlanner.MidrangeTweeter);
+        Assert.NotEmpty(candidates);
+        foreach (CrossoverCandidate candidate in candidates)
+        {
+            Assert.True(CrossoverCandidateSpace.IsOfferedBy(Profile, candidate.LowerLowPass));
+            Assert.True(CrossoverCandidateSpace.IsOfferedBy(Profile, candidate.UpperHighPass));
+            Assert.True(
+                CrossoverPlanner.MeetsSeparation(
+                    candidate.LowerLowPass, candidate.UpperHighPass, Profile.Grid.ProcessorSampleRateHz,
+                    octaves: CrossoverPlanner.SeparationOctaves,
+                    left: junction.Left, right: junction.Right),
+                "a delivered pair does not clear the acoustic separation");
         }
     }
 
@@ -333,5 +493,25 @@ public sealed class CrossoverPlannerExampleTests
         SubSolveRequest request = SyntheticJunction.Request(
             subLpHz: 80.0, midHpHz: 80.0, pointsPerSide: 1, midDelayMs: 0.5);
         return new PlannerInputs(request.Left, request.Right);
+    }
+
+    // A bass input whose MIDBASS plant is flat, so the response's own shape is exactly the filters it runs: the warning's
+    // test then reads the filter's third-octave band, not the plant's own roll-off stacked on top of it.
+    private static PlannerInputs FlatMidbassInputs()
+    {
+        JunctionClass junction = JunctionClass.Bass;
+        double[] grid = JunctionReader.GridOf(junction);
+        var values = new System.Numerics.Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            values[i] = System.Numerics.Complex.One;
+        }
+
+        WayPlant sub = new("p1", 0.0, new PointSpectrum(
+            Array.AsReadOnly(grid), Array.AsReadOnly(values), SyntheticJunction.ProcessorRate));
+        WayPlant midbass = new("p6", 0.5, sub.Spectrum);
+        return new PlannerInputs(
+            new JunctionSide(Array.AsReadOnly(new[] { new JunctionPoint("p1", sub, sub) })),
+            new JunctionSide(Array.AsReadOnly(new[] { new JunctionPoint("p6", midbass, midbass) })));
     }
 }

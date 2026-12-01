@@ -257,51 +257,55 @@ public static class CrossoverCandidateSpace
     }
 
     /// <summary>
-    /// The options the junction tuner runs with for this device (Req. 15.1): the profile's families, its slopes and 192 kHz.
-    /// The tuner writes one crossover for every side, so the sides are kept alike.
+    /// The options the junction tuner runs with for this device (Req. 15.1), one entry per SET of family/slope pairs the
+    /// device really offers — every family carrying only its OWN slopes. The tuner reads families and slopes as two flat
+    /// lists, so a single call can only be honest when all the families it names share the same slope list; joining them in
+    /// one call is what either lost the slopes a family alone offers (an intersection) or let a family borrow a slope it
+    /// does not have (a union). Each entry here is run on its own and the results are merged by the caller, so no offered
+    /// combination is lost and no unoffered one is invented.
     /// </summary>
     /// <param name="profile">The device whose families and slopes the tuner may use.</param>
     /// <param name="lowHz">The corner window's low edge, in Hz.</param>
     /// <param name="highHz">The corner window's high edge, in Hz.</param>
     /// <exception cref="ArgumentNullException"><paramref name="profile"/> is null.</exception>
-    public static JunctionTuneOptions TuneOptions(DeviceProfile profile, double lowHz, double highHz)
+    public static IReadOnlyList<JunctionTuneOptions> TuneOptionGroups(DeviceProfile profile, double lowHz, double highHz)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        IReadOnlyList<CrossoverFilterFamily> families = profile.Grid.Filters
-            .Select(entry => entry.Family)
-            .Distinct()
-            .ToArray();
-
-        // The tuner reads families and slopes as TWO independent lists, so it may combine a family with a slope the device
-        // does not offer for it (Linkwitz-Riley 12 on a profile whose LR list is 24 only). The lists are therefore built to
-        // make every combination realizable: the slope list holds only what EVERY listed family offers. Anything wider is
-        // filtered again by `IsOfferedBy` on the way out, so a combination the tuner invents can never reach the plan.
-        int[] slopes = profile.Grid.Filters
-            .Select(entry => entry.Slopes)
-            .Aggregate((left, right) => left.Intersect(right).ToArray())
-            .Distinct()
-            .Order()
-            .ToArray();
-
-        if (slopes.Length == 0)
+        var familiesBySlopes = new List<(int[] Slopes, List<CrossoverFilterFamily> Families)>();
+        foreach (FilterFamilySlopes entry in profile.Grid.Filters)
         {
-            // No slope is shared by every family: the tuner would find nothing, so it must be given the whole union and the
-            // caller filters the offered combinations afterwards.
-            slopes = profile.Grid.Filters
-                .SelectMany(entry => entry.Slopes)
-                .Distinct()
-                .Order()
-                .ToArray();
+            int[] slopes = entry.Slopes.Distinct().Order().ToArray();
+            if (slopes.Length == 0)
+            {
+                continue;
+            }
+
+            int existing = familiesBySlopes.FindIndex(grouped => grouped.Slopes.AsSpan().SequenceEqual(slopes));
+            if (existing < 0)
+            {
+                familiesBySlopes.Add((slopes, new List<CrossoverFilterFamily> { entry.Family }));
+            }
+            else
+            {
+                familiesBySlopes[existing].Families.Add(entry.Family);
+            }
         }
 
-        return new JunctionTuneOptions(
-            Families: families,
-            Slopes: slopes,
-            MinCrossoverHz: lowHz,
-            MaxCrossoverHz: highHz,
-            IndependentSlopes: true,
-            ProcessorSampleRateHz: ProcessorSampleRateHz);
+        var result = new JunctionTuneOptions[familiesBySlopes.Count];
+        for (int i = 0; i < familiesBySlopes.Count; i++)
+        {
+            (int[] slopes, List<CrossoverFilterFamily> families) = familiesBySlopes[i];
+            result[i] = new JunctionTuneOptions(
+                Families: families.Distinct().ToArray(),
+                Slopes: slopes,
+                MinCrossoverHz: lowHz,
+                MaxCrossoverHz: highHz,
+                IndependentSlopes: true,
+                ProcessorSampleRateHz: ProcessorSampleRateHz);
+        }
+
+        return Array.AsReadOnly(result);
     }
 
     /// <summary>

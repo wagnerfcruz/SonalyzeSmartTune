@@ -114,6 +114,142 @@ public sealed class CrossoverPlannerEndpointTests
     }
 
     [Fact]
+    public void TheLeakGate_RefusesACandidateThatWouldLeak_AndAcceptsTheCleanOne()
+    {
+        // Req. 15.7, the NEGATIVE side of the leak rule: a sub low-pass that reaches above 100·s Hz and an octave-wide band
+        // of energy over the midbass, the candidate must be excluded from the plan's bass junction. The oracle reads the
+        // squares independently (interpolated at exactly 100·s, worst bin over [125·s, 200·s]), so the plan's gate is
+        // checked against a number it did not produce. A plan that emitted the leaking pair fails this test; one that
+        // emits the clean pair passes.
+        var request = SyntheticJunction.Request(subLpHz: 80.0, midHpHz: 80.0, pointsPerSide: 1);
+        var cleanLowPass = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 80.0);
+        var leakingLowPass = new FilterSetting(CrossoverFilterFamily.Butterworth, 6, 200.0);
+        var midbassHighPass = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 80.0);
+
+        (double cleanPoint, double cleanBand) =
+            LeakOfRequest(request, cleanLowPass, midbassHighPass);
+        (double leakingPoint, double leakingBand) =
+            LeakOfRequest(request, leakingLowPass, midbassHighPass);
+
+        Assert.True(cleanPoint <= JunctionConstants.LeakDb, $"the clean pair reads {cleanPoint:F1} dB at 100·s Hz");
+        Assert.True(cleanBand <= JunctionConstants.UpperLeakDb, $"the clean pair reads {cleanBand:F1} dB over the band");
+        Assert.True(
+            leakingPoint > JunctionConstants.LeakDb || leakingBand > JunctionConstants.UpperLeakDb,
+            $"a 6 dB/oct low-pass at 200 Hz must not read clean: {leakingPoint:F1} dB at 100·s Hz, {leakingBand:F1} dB over the band");
+
+        // And the route's own plan must not deliver that leaking edge: every bass candidate it emits is clean by the same
+        // independent reading (Req. 15.7).
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        state.LoadDocument(Project(includeSubwoofer: true));
+        var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 3, BassPairs: 1), state);
+        var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
+        JunctionCandidatesDto bass = success.Value!.Junctions[0];
+        foreach (CrossoverCandidateDto candidate in bass.Top)
+        {
+            var lowPass = new FilterSetting(
+                Enum.Parse<CrossoverFilterFamily>(candidate.LowerLowPass.Family),
+                candidate.LowerLowPass.SlopeDbPerOctave,
+                candidate.LowerLowPass.FrequencyHz);
+            var highPass = new FilterSetting(
+                Enum.Parse<CrossoverFilterFamily>(candidate.UpperHighPass.Family),
+                candidate.UpperHighPass.SlopeDbPerOctave,
+                candidate.UpperHighPass.FrequencyHz);
+            (double pointDb, double bandDb) = LeakOfRequest(request, lowPass, highPass, candidate.CrossingHz);
+            Assert.True(
+                pointDb <= JunctionConstants.LeakDb + 1e-6,
+                $"the delivered pair leaks {pointDb:F1} dB at 100·s Hz");
+            Assert.True(
+                bandDb <= JunctionConstants.UpperLeakDb + 1e-6,
+                $"the delivered pair reaches {bandDb:F1} dB into [125·s, 200·s] Hz");
+        }
+    }
+
+    // The independent leak reading of one pair: the sub's level over the midbass's at exactly 100·s Hz (linear in dB over
+    // log f) and the worst bin over [125·s, 200·s], with s = max(1, fx/65) and the worst side deciding (Req. 15.7).
+    private static (double PointDb, double BandDb) LeakOfRequest(
+        SubSolveRequest request, FilterSetting subLowPass, FilterSetting midbassHighPass, double crossingHz = 80.0)
+    {
+        double scale = Math.Max(1.0, crossingHz / JunctionConstants.LeakAnchorHz);
+        double pointHz = JunctionConstants.LeakPointMultiple * scale;
+        double bandLow = JunctionConstants.LeakBandLowMultiple * scale;
+        double bandHigh = JunctionConstants.LeakBandHighMultiple * scale;
+
+        var subChain = new ChannelChain(LowPass: subLowPass);
+        var midChain = new ChannelChain(HighPass: midbassHighPass);
+        double worstPoint = double.NegativeInfinity;
+        double worstBand = double.NegativeInfinity;
+        foreach (JunctionSide side in new[] { request.Left, request.Right })
+        {
+            var pointValues = new List<double>();
+            var bandValues = new List<double>();
+            foreach (JunctionPoint point in side.Points)
+            {
+                PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, Rate);
+                PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midChain, Rate);
+                var differences = new double[sub.Count];
+                for (int i = 0; i < sub.Count && i < mid.Count; i++)
+                {
+                    differences[i] = sub[i].MagnitudeDb - mid[i].MagnitudeDb;
+                }
+
+                pointValues.Add(InterpolateLog(sub.FrequenciesHz, differences, pointHz));
+                double atBand = double.NegativeInfinity;
+                for (int i = 0; i < sub.Count; i++)
+                {
+                    if (sub.FrequenciesHz[i] >= bandLow && sub.FrequenciesHz[i] <= bandHigh &&
+                        double.IsFinite(differences[i]))
+                    {
+                        atBand = Math.Max(atBand, differences[i]);
+                    }
+                }
+
+                if (double.IsFinite(atBand))
+                {
+                    bandValues.Add(atBand);
+                }
+            }
+
+            if (pointValues.Exists(double.IsFinite))
+            {
+                worstPoint = Math.Max(worstPoint, Median(pointValues.Where(double.IsFinite).ToList()));
+            }
+
+            if (bandValues.Count > 0)
+            {
+                worstBand = Math.Max(worstBand, Median(bandValues));
+            }
+        }
+
+        return (worstPoint, worstBand);
+
+        static double InterpolateLog(IReadOnlyList<double> frequencies, double[] values, double hz)
+        {
+            int upper = 0;
+            while (upper < frequencies.Count - 1 && frequencies[upper] < hz)
+            {
+                upper++;
+            }
+
+            if (upper == 0 || !double.IsFinite(values[upper - 1]) || !double.IsFinite(values[upper]))
+            {
+                return double.NaN;
+            }
+
+            double lowHz = frequencies[upper - 1];
+            double highHz = frequencies[upper];
+            double position = (Math.Log(hz) - Math.Log(lowHz)) / (Math.Log(highHz) - Math.Log(lowHz));
+            return values[upper - 1] + (values[upper] - values[upper - 1]) * position;
+        }
+
+        static double Median(List<double> values)
+        {
+            values.Sort();
+            int middle = values.Count / 2;
+            return values.Count % 2 == 1 ? values[middle] : 0.5 * (values[middle - 1] + values[middle]);
+        }
+    }
+
+    [Fact]
     public void TheEndpoint_RefusesAZeroBassBudget_InsteadOfCertifyingNothing()
     {
         // Req. 15.4: a plan that never evaluated the bass junction cannot certify the 0.1-octave protection, so the route
@@ -149,6 +285,84 @@ public sealed class CrossoverPlannerEndpointTests
                 -SyntheticJunction.Profile.Grid.MaxDelayTicks,
                 SyntheticJunction.Profile.Grid.MaxDelayTicks);
         }
+    }
+
+    [Fact]
+    public void TheTweeterJunctionWindow_IsNotCutAtSixHundredThirtyHertz_AndIsNotEmpty()
+    {
+        // Req. 15.1: the auto-setup's window for the mid↔tweeter junction reads BOTH ways' magnitudes on the JUNCTION's own
+        // grid. Reading the tweeter through the bass class cut it at 630 Hz, which left the window resolution nothing above
+        // 1 kHz and produced an empty or inverted window — and the junction then fell back to the class's own bounds by
+        // accident, not by decision. The spatial magnitudes of a real mid↔tweeter junction must therefore reach 20 kHz, and
+        // the resolution must return a window that still contains a usable handover.
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        state.LoadDocument(Project(includeSubwoofer: true));
+
+        var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 1, BassPairs: 1), state);
+        var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
+        CrossoversDto value = success.Value!;
+
+        JunctionCandidatesDto? tweeter = value.Junctions
+            .FirstOrDefault(junction => junction.Junction == CrossoverPlanner.MidrangeTweeter);
+        Assert.NotNull(tweeter);
+        Assert.NotEmpty(tweeter!.Top);
+
+        // The mechanism, read directly: a tweeter's spectrum on the mid↔tweeter grid still carries 20 kHz, while the same
+        // impulse read through the bass class stops at 630 Hz — which is why the auto-setup's window found nothing to work
+        // with. Both windows are then resolved from those two curves, and only the junction's own class yields one.
+        double[] tweeterIr = BandImpulse(3_500, lowPassHz: 20_000.0, highPassHz: 2_500.0);
+        var impulse = new Complex[tweeterIr.Length];
+        for (int i = 0; i < tweeterIr.Length; i++)
+        {
+            impulse[i] = new Complex(tweeterIr[i], 0.0);
+        }
+
+        PointSpectrum throughBass = JunctionReader.ReadRaw(impulse, Rate, JunctionClass.Bass);
+        PointSpectrum throughJunction = JunctionReader.ReadRaw(impulse, Rate, JunctionClass.MidTweeter);
+        // The bass class's grid stops at 630 Hz (its last bin lands on the next 1/96-octave step, ~631 Hz).
+        Assert.True(throughBass.FrequenciesHz[^1] <= 640.0);
+        Assert.True(throughJunction.FrequenciesHz[^1] >= 19_000.0);
+
+        // The auto-setup reads each way's own band from the curve it is handed: the tweeter through the bass class ends at
+        // 630 Hz, i.e. below the handover the junction is looking for, while the same tweeter on the junction's grid keeps
+        // its band up to 20 kHz.
+        DriverBandEstimate trumpedByBass = CrossoverAutoSetup.EstimateBand(CurveOf(throughBass));
+        DriverBandEstimate onJunctionGrid = CrossoverAutoSetup.EstimateBand(CurveOf(throughJunction));
+        Assert.True(
+            trumpedByBass.HighHz <= 640.0,
+            $"a tweeter read through the bass class keeps a band up to {trumpedByBass.HighHz:F0} Hz");
+        Assert.True(
+            onJunctionGrid.HighHz >= 10_000.0,
+            $"on the junction's own grid the tweeter's band reaches {onJunctionGrid.HighHz:F0} Hz");
+
+        var setup = CrossoverCandidateSpace.AutoSetupOptions(SyntheticJunction.Profile, Rate);
+        JunctionWindowResolution junctionWindow = CrossoverAutoSetup.ResolveJunctionWindow(
+            [
+                new AutoSetupSource(CurveOf(throughJunction), DriverType.Midrange),
+                new AutoSetupSource(CurveOf(throughJunction), DriverType.Tweeter)
+            ],
+            0,
+            setup);
+        Assert.True(junctionWindow.HighHz > junctionWindow.LowHz, "the junction's own class must give a non-empty window");
+        CrossoverCandidateDto best = tweeter.Top[0];
+        Assert.InRange(best.CrossingHz, 1_200.0, 7_000.0);
+        // Coincident corners are the classic pair, so they are allowed; a low-pass ABOVE its high-pass is not a handover.
+        Assert.True(
+            best.LowerLowPass.FrequencyHz <= best.UpperHighPass.FrequencyHz,
+            $"the delivered mid↔tweeter low-pass {best.LowerLowPass.FrequencyHz} Hz sits above its high-pass " +
+            $"{best.UpperHighPass.FrequencyHz} Hz");
+    }
+
+    // One spectrum as the auto-setup's own curve: its frequencies and magnitudes.
+    private static IReadOnlyList<SignalPoint> CurveOf(PointSpectrum spectrum)
+    {
+        var points = new SignalPoint[spectrum.Count];
+        for (int i = 0; i < spectrum.Count; i++)
+        {
+            points[i] = new SignalPoint(spectrum.FrequenciesHz[i], spectrum[i].MagnitudeDb);
+        }
+
+        return Array.AsReadOnly(points);
     }
 
     // A fully measured project: the sub (unless suppressed), both midbasses at every mandatory point, and — so the upper

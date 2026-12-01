@@ -286,8 +286,10 @@ public static class CrossoverPlanner
     /// <summary>The code of an upper junction whose bass protection could not be certified (Req. 15.4).</summary>
     public const string BassProtectionUncertifiedCode = "BASS_PROTECTION_UNCERTIFIED";
 
-    /// <summary>How many of the device's corners the lattice fallback scores for an upper junction, evenly spread across the
-    /// window: enough to cover the handover, few enough that the fallback stays cheaper than the tuner it replaces.</summary>
+    /// <summary>How many pairs the lattice fallback scores for an upper junction: enough to cover the handover, few enough
+    /// that the fallback stays cheaper than the tuner it replaces. The pairs are chosen by a sweep that keeps each family
+    /// with its own slope and parts the two corners far enough to plausibly separate, never by a blind even stride over the
+    /// flat lattice.</summary>
     public const int UpperLatticeSample = 24;
 
     /// <summary>The points the left/right difference is read from (Req. 15.6).</summary>
@@ -461,6 +463,8 @@ public static class CrossoverPlanner
     /// <param name="octaves">How far from the crossing the reading is taken; one octave by default.</param>
     /// <param name="left">The left side's points; empty reads the bare edges.</param>
     /// <param name="right">The right side's points; empty reads the bare edges.</param>
+    /// <param name="carriedLowerEdge">The high-pass the junction below already gave the lower way, so the acoustic reading
+    /// is of the chain the plan really runs; null for none.</param>
     /// <exception cref="ArgumentNullException">An edge is null.</exception>
     public static bool MeetsSeparation(
         FilterSetting lowerLowPass,
@@ -469,13 +473,16 @@ public static class CrossoverPlanner
         double db = 24.0,
         double octaves = SeparationOctaves,
         IReadOnlyList<UpperJunctionPoint>? left = null,
-        IReadOnlyList<UpperJunctionPoint>? right = null)
+        IReadOnlyList<UpperJunctionPoint>? right = null,
+        FilterSetting? carriedLowerEdge = null)
     {
         ArgumentNullException.ThrowIfNull(lowerLowPass);
         ArgumentNullException.ThrowIfNull(upperHighPass);
 
-        // The acoustic crossing, from the ways really measured, then the difference at ±octaves around it.
-        if (AcousticSeparation(left, right, lowerLowPass, upperHighPass, processorSampleRateHz, db, octaves) is { } acoustic)
+        // The acoustic crossing, from the ways really measured — the lower way carrying the high-pass chosen below — then
+        // the difference at ±octaves around it.
+        if (AcousticSeparation(left, right, lowerLowPass, upperHighPass, carriedLowerEdge, processorSampleRateHz, db, octaves)
+            is { } acoustic)
         {
             return acoustic;
         }
@@ -506,6 +513,7 @@ public static class CrossoverPlanner
         IReadOnlyList<UpperJunctionPoint>? right,
         FilterSetting lowerLowPass,
         FilterSetting upperHighPass,
+        FilterSetting? carriedLowerEdge,
         int processorSampleRateHz,
         double db,
         double octaves)
@@ -517,7 +525,7 @@ public static class CrossoverPlanner
             return null;
         }
 
-        var lowerChain = new ChannelChain(LowPass: lowerLowPass);
+        var lowerChain = new ChannelChain(HighPass: carriedLowerEdge, LowPass: lowerLowPass);
         var upperChain = new ChannelChain(HighPass: upperHighPass);
         var simulated = new List<(PointSpectrum Lower, PointSpectrum Upper)>();
         foreach (IReadOnlyList<UpperJunctionPoint> points in new[] { left ?? [], right ?? [] })
@@ -542,6 +550,7 @@ public static class CrossoverPlanner
         foreach (double hz in new[] { crossing / span, crossing * span })
         {
             double worst = double.PositiveInfinity;
+            int finite = 0;
             foreach ((PointSpectrum lower, PointSpectrum upper) in simulated)
             {
                 double lowerDb = MagnitudeAt(lower, hz);
@@ -554,15 +563,144 @@ public static class CrossoverPlanner
                 // At fx/2 the lower way is the strong one; at 2·fx the roles swap. Both readings must clear the limit.
                 double difference = hz < crossing ? lowerDb - upperDb : upperDb - lowerDb;
                 worst = Math.Min(worst, difference);
+                finite++;
             }
 
-            if (double.IsFinite(worst) && worst < db)
+            // A reading with NO finite point is not a pass: nothing was separated, the ways were simply unreadable there.
+            // A tweeter read above its band would otherwise clear the rule on nothing at all.
+            if (finite == 0 || worst < db)
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// The sum the planner DELIVERS for two edges over a UNIT plant, on the Grade_Log (Req. 15.11): the two edges'
+    /// complex responses added and resampled exactly as a candidate's <see cref="CrossoverCandidate.PredictedSum"/> is.
+    /// With both edges the same ideal Linkwitz-Riley 24 dB/oct corner this is the ideal pair's flat sum, which is what
+    /// Property 31 asserts on — and it comes from the same code path the plan uses, so a defect in the delivered curve
+    /// cannot hide behind a copy the test rebuilds.
+    /// </summary>
+    /// <param name="lowerLowPass">The lower way's low-pass.</param>
+    /// <param name="upperHighPass">The upper way's high-pass.</param>
+    /// <param name="processorSampleRateHz">The rate the device realizes the filters at.</param>
+    /// <param name="isBassJunction">Whether the pair is the bass junction's, which is read on the bass class's grid.</param>
+    /// <exception cref="ArgumentNullException">An edge is null.</exception>
+    public static IReadOnlyList<CurveValue> PredictedSumOf(
+        FilterSetting lowerLowPass,
+        FilterSetting upperHighPass,
+        int processorSampleRateHz,
+        bool isBassJunction)
+    {
+        ArgumentNullException.ThrowIfNull(lowerLowPass);
+        ArgumentNullException.ThrowIfNull(upperHighPass);
+
+        JunctionClass junction = isBassJunction ? JunctionClass.Bass : JunctionClass.MidTweeter;
+        double[] grid = JunctionReader.GridOf(junction);
+        var lowPass = new CrossoverSpec(CrossoverKind.LowPass, LowPassEdge: EdgeOf(lowerLowPass));
+        var highPass = new CrossoverSpec(CrossoverKind.HighPass, HighPassEdge: EdgeOf(upperHighPass));
+        var sum = new CurveValue[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            Complex value = CrossoverFilter.Response(lowPass, grid[i], processorSampleRateHz) +
+                            CrossoverFilter.Response(highPass, grid[i], processorSampleRateHz);
+            double magnitude = value.Magnitude;
+            sum[i] = new CurveValue(grid[i], magnitude > 0.0 ? 20.0 * Math.Log10(magnitude) : null);
+        }
+
+        return ResampleToDisplay(Array.AsReadOnly(sum));
+    }
+
+    /// <summary>
+    /// The predicted sum of a junction measured through plants, on the Grade_Log, from the chain the junction really runs:
+    /// each point's lower way carrying <paramref name="carriedLowerEdge"/> and the candidate's own low-pass, the upper way
+    /// its own high-pass (Req. 15.11). The spatial median across points, then the same resampling the plan uses.
+    /// </summary>
+    /// <param name="left">The left side's points.</param>
+    /// <param name="right">The right side's points.</param>
+    /// <param name="lowerLowPass">The lower way's low-pass.</param>
+    /// <param name="upperHighPass">The upper way's high-pass.</param>
+    /// <param name="carriedLowerEdge">The high-pass the junction below already gave the lower way; null for none.</param>
+    /// <param name="processorSampleRateHz">The rate the device realizes the filters at.</param>
+    /// <exception cref="ArgumentNullException">An edge is null.</exception>
+    public static IReadOnlyList<CurveValue> MeasuredPredictedSum(
+        IReadOnlyList<UpperJunctionPoint> left,
+        IReadOnlyList<UpperJunctionPoint> right,
+        FilterSetting lowerLowPass,
+        FilterSetting upperHighPass,
+        FilterSetting? carriedLowerEdge,
+        int processorSampleRateHz)
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+        ArgumentNullException.ThrowIfNull(lowerLowPass);
+        ArgumentNullException.ThrowIfNull(upperHighPass);
+
+        var lowerChain = new ChannelChain(HighPass: carriedLowerEdge, LowPass: lowerLowPass);
+        var upperChain = new ChannelChain(HighPass: upperHighPass);
+        IReadOnlyList<double>? frequencies = null;
+        List<Complex>[]? perBin = null;
+        bool any = false;
+        foreach (UpperJunctionPoint point in left.Concat(right))
+        {
+            PointSpectrum lower = ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, processorSampleRateHz);
+            PointSpectrum upper = ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, processorSampleRateHz);
+            frequencies ??= lower.FrequenciesHz;
+            perBin ??= GrowBins(perBin, lower.Count);
+            for (int i = 0; i < lower.Count && i < upper.Count && i < perBin.Length; i++)
+            {
+                Complex? a = lower.Values[i];
+                Complex? b = upper.Values[i];
+                if (a is { } lowerValue && b is { } upperValue)
+                {
+                    perBin[i].Add(lowerValue + upperValue);
+                    any = true;
+                }
+            }
+        }
+
+        if (!any || frequencies is null || perBin is null)
+        {
+            return ResampleToDisplay([]);
+        }
+
+        var sum = new CurveValue[frequencies.Count];
+        for (int i = 0; i < frequencies.Count; i++)
+        {
+            double magnitude = perBin[i].Count > 0 ? MagnitudeMedian(perBin[i]) : double.NaN;
+            sum[i] = new CurveValue(frequencies[i], double.IsFinite(magnitude) && magnitude > 0.0
+                ? 20.0 * Math.Log10(magnitude)
+                : null);
+        }
+
+        return ResampleToDisplay(Array.AsReadOnly(sum));
+
+        static List<Complex>[] GrowBins(List<Complex>[]? bins, int count)
+        {
+            var grown = new List<Complex>[count];
+            for (int i = 0; i < count; i++)
+            {
+                grown[i] = [];
+            }
+
+            return grown;
+        }
+
+        static double MagnitudeMedian(List<Complex> values)
+        {
+            var magnitudes = new double[values.Count];
+            for (int i = 0; i < values.Count; i++)
+            {
+                magnitudes[i] = values[i].Magnitude;
+            }
+
+            Array.Sort(magnitudes);
+            int middle = magnitudes.Length / 2;
+            return magnitudes.Length % 2 == 1 ? magnitudes[middle] : 0.5 * (magnitudes[middle - 1] + magnitudes[middle]);
+        }
     }
 
     /// <summary>
@@ -718,65 +856,37 @@ public static class CrossoverPlanner
         IReadOnlyList<(FilterSetting SubLp, FilterSetting MbHp)> pairs = CrossoverCandidateSpace.BassPairs(profile);
         log.Add($"Junção do grave: {pairs.Count} par(es) de filtros na grade do perfil.");
 
-        // The pre-cut is on the FILTERS' own shape alone — no plant, no isolation — and only to bound how many pairs pay for
-        // the p5 read: the best 40 per 0.25-octave band of the filters' own crossing. The ORDER of this pre-cut matters
-        // nothing to what survives; the band list is re-read at p5 below, which is where the ranking really happens.
-        var preBanded = new List<Pair>();
-        var preKeys = new HashSet<string>(StringComparer.Ordinal);
-        var preCut = new List<(Pair Pair, double Crossing, double Deviation)>(pairs.Count);
+        // EVERY pair is read at p5 with the real plants — no electrical pre-cut, no heuristic short cut. What makes that
+        // affordable is the edge cache below: the plant times one edge is one vector that every pair sharing that edge
+        // reuses, so the p5 read of a pair costs the alignment ladder's phasors and the loss sums, not a re-simulation.
+        IReadOnlyList<JunctionPoint> shortlistPoints = ShortlistPointsOf(inputs).ToArray();
+        int rate = profile.Grid.ProcessorSampleRateHz;
+        var plantCache = new PlantCache(shortlistPoints, rate);
+
+        // Per band of 0.25 octave, the best ShortlistPerBand pairs by their p5 reading; the bands are then walked in order
+        // of their own best reading, so a strong band contributes before a weaker one (Req. 15.2). A pair whose filtered
+        // ways do not cross at p5 is UNREADABLE there, not a zero that would beat a real reading, so it is dropped.
+        //
+        // The reading itself is TWO numbers, because on real plants one of them degenerates: over this project's own
+        // p5 the summed loss is near flat for every pair the lattice offers (any two corners can be delay-aligned into
+        // some sum), so a ranking on the loss alone is a ranking on noise. The pair's ELECTRICAL shape — how far the
+        // two edges' own sum falls from flat at their own meeting — is what separates a pair that sums by construction
+        // from one that only sums after the alignment bends it, and it is a closed-form read the cache serves. The score
+        // is the loss plus the shape's deviation, so a pair wins on its alignment league but loses to a pair whose
+        // corners meet by design. Neither term is a pre-cut: every pair is still read at p5, in full.
+        var atP5 = new List<(Pair Pair, double Crossing, double Score)>(pairs.Count);
         foreach ((FilterSetting subLp, FilterSetting mbHp) in pairs)
         {
-            if (ShapeScoreFor(subLp, mbHp, profile.Grid.ProcessorSampleRateHz) is { } shape)
+            if (P5Reading(new Pair(subLp, mbHp), plantCache, profile) is { } reading)
             {
-                preCut.Add((new Pair(subLp, mbHp), shape.CrossingHz, shape.DeviationDb));
+                // The two edges' responses at the pair's own three shape points come from the cache, so the shape costs
+                // no biquad evaluation here: only the pair's own arithmetic.
+                double deviation = plantCache.ShapeDeviation(subLp, mbHp, rate);
+                atP5.Add((new Pair(subLp, mbHp), reading.CrossingHz, reading.Score - deviation));
             }
         }
 
-        foreach (IGrouping<long, (Pair Pair, double Crossing, double Deviation)> band in preCut
-                     .GroupBy(entry => (long)Math.Floor(Math.Log2(entry.Crossing) / options.ShortlistBandOct)))
-        {
-            int taken = 0;
-            foreach ((Pair pair, _, _) in band
-                         .OrderBy(entry => entry.Deviation)
-                         .ThenBy(entry => KeyOf(entry.Pair), StringComparer.Ordinal))
-            {
-                if (taken >= options.ShortlistPerBand)
-                {
-                    break;
-                }
 
-                if (preKeys.Add(KeyOf(pair)))
-                {
-                    preBanded.Add(pair);
-                    taken++;
-                }
-            }
-        }
-
-        // The mandatory seeds are always in, even when the pre-cut put them last (Req. 15.3).
-        foreach ((FilterSetting subLp, FilterSetting mbHp) in CrossoverCandidateSpace.BassSeeds(profile))
-        {
-            var seed = new Pair(subLp, mbHp);
-            if (preKeys.Add(KeyOf(seed)))
-            {
-                preBanded.Add(seed);
-            }
-        }
-
-        // The short list reads each surviving pair AT p5 with the real plants, band by band (Req. 15.2): the best 40 per
-        // 0.25-octave band of the MEASURED crossing. A pair whose filtered ways do not cross at p5 is UNREADABLE there, not
-        // a zero that would beat a real −0.1 dB reading, so it is dropped instead of ranked.
-        var atP5 = new List<(Pair Pair, double Crossing, double Score)>(preBanded.Count);
-        foreach (Pair pair in preBanded)
-        {
-            if (P5Reading(pair, inputs, profile) is { } reading)
-            {
-                atP5.Add((pair, reading.CrossingHz, reading.Score));
-            }
-        }
-
-        // Per band of 0.25 octave, the best ShortlistPerBand pairs by p5 score; the bands are then walked in order of their
-        // own best reading, so a strong band contributes before a weaker one.
         var banded = new List<Pair>();
         var bandKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (IGrouping<long, (Pair Pair, double Crossing, double Score)> band in atP5
@@ -1002,121 +1112,394 @@ public static class CrossoverPlanner
             TargetDb: inputs.TargetDb,
             TopN: options.TopN);
 
-    // The cheap pre-cut, on the FILTERS' own shape and nothing else: a closed-form estimate of where the two corners cross
-    // and how far their electrical sum falls from flat there. No plant, no isolation, no sweep over the lattice — the cut
-    // exists only to bound how many pairs pay for the p5 read below, so a cheap estimate is exactly what it wants.
-    private static (double CrossingHz, double DeviationDb)? ShapeScoreFor(
-        FilterSetting subLowPass, FilterSetting midbassHighPass, int rate)
-    {
-        _ = rate;
-
-        // The corners' geometric middle is where two identical slopes meet; two different ones shift it by half the log
-        // ratio of their frequencies. That is the estimate, and it is enough to band the pair.
-        double crossing = Math.Sqrt(subLowPass.FrequencyHz * midbassHighPass.FrequencyHz);
-
-        // The sum's worst deviation read at the estimate: the same test the full ranking uses, on three points only.
-        var lowPass = new CrossoverSpec(CrossoverKind.LowPass, LowPassEdge: EdgeOf(subLowPass));
-        var highPass = new CrossoverSpec(CrossoverKind.HighPass, HighPassEdge: EdgeOf(midbassHighPass));
-        double worst = 0.0;
-        foreach (double hz in new[] { crossing / Math.Sqrt(2.0), crossing, crossing * Math.Sqrt(2.0) })
-        {
-            double magnitude = (CrossoverFilter.Response(lowPass, hz, rate) +
-                                CrossoverFilter.Response(highPass, hz, rate)).Magnitude;
-            if (magnitude > 0.0 && double.IsFinite(magnitude))
-            {
-                worst = Math.Max(worst, Math.Abs(20.0 * Math.Log10(magnitude)));
-            }
-        }
-
-        return (crossing, worst);
-    }
-
     // The short list's reading of one pair AT p5: where the filtered ways really cross and the pair's best summed loss
-    // over the alignment league. Null when p5 holds no crossing — an unreadable pair, never a zero that wins.
-    private static (double CrossingHz, double Score)? P5Reading(Pair pair, PlannerInputs inputs, DeviceProfile profile)
+    // over the alignment league. Null when p5 holds no crossing — an unreadable pair, never a zero that wins. Every bin it
+    // touches is a product of a plant and ONE edge, both served by the cache, so the whole lattice is read directly at p5.
+    private static (double CrossingHz, double Score)? P5Reading(Pair pair, PlantCache cache, DeviceProfile profile)
     {
-        int rate = profile.Grid.ProcessorSampleRateHz;
-        var lowPassChain = new ChannelChain(LowPass: pair.SubLp);
-        var highPassChain = new ChannelChain(HighPass: pair.MbHp);
-
-        var points = new List<(PointSpectrum Sub, PointSpectrum Mid)>(
-            ShortlistPoints(inputs.BassLeft, inputs.BassRight).Select(point => (
-                ChainSimulator.Simulate(point.Sub.Spectrum, lowPassChain, rate),
-                ChainSimulator.Simulate(point.Midbass.Spectrum, highPassChain, rate))));
-        if (points.Count == 0)
+        int count = cache.PointCount;
+        if (count == 0)
         {
             return null;
         }
 
-        int column = CrossingColumnOf(points, JunctionClass.Bass);
-        if (column < 0)
+        Complex[][] lower = cache.SubLowPass(pair.SubLp);
+        Complex[][] upper = cache.MidbassHighPass(pair.MbHp);
+        if (lower.Length != count || upper.Length != count)
         {
             return null;
         }
 
-        IReadOnlyList<double> frequencies = points[0].Sub.FrequenciesHz;
-        double crossingHz = frequencies[column];
-
-        var lower = new Complex[points.Count][];
-        var upper = new Complex[points.Count][];
-        for (int i = 0; i < points.Count; i++)
+        IReadOnlyList<double> frequencies = cache.Frequencies;
+        if (cache.CrossingColumn(pair.SubLp, pair.MbHp) is not { } column || column < 0)
         {
-            lower[i] = ValuesOf(points[i].Sub);
-            upper[i] = ValuesOf(points[i].Mid);
+            return null;
         }
 
         // The score is the pair's WORST SUMMED LOSS over the alignment league, not the phase width. A width alone rewards
         // any coincident pair whose phase happens to hold while the real junction — a pair whose corners meet — is what
-        // actually sums. The loss is the junction's own criterion (Req. 13.7).
-        double best = double.NegativeInfinity;
-        int coarseTicks = Math.Max(1, profile.Grid.ToDelayTicks(SubIntegrationSolver.CoarseStepMs));
-        for (int ticks = 0; ticks <= profile.Grid.MaxDelayTicks; ticks += coarseTicks)
-        {
-            double delayMs = profile.Grid.DelayMs(ticks);
-            foreach (bool invert in new[] { false, true })
-            {
-                double worst = double.PositiveInfinity;
-                double total = 0.0;
-                int counted = 0;
-                for (int i = 0; i < points.Count; i++)
-                {
-                    Complex[] shifted = Shift(upper[i], frequencies, delayMs);
-                    if (invert)
-                    {
-                        for (int bin = 0; bin < shifted.Length; bin++)
-                        {
-                            shifted[bin] = -shifted[bin];
-                        }
-                    }
-
-                    double loss = JunctionMetrics.SumLossDb(lower[i], shifted, frequencies, crossingHz);
-                    if (double.IsFinite(loss))
-                    {
-                        worst = Math.Min(worst, loss);
-                        total += loss;
-                        counted++;
-                    }
-                }
-
-                if (counted > 0)
-                {
-                    best = Math.Max(best, 0.5 * (worst + total / counted));
-                }
-            }
-        }
-
+        // actually sums. The loss is the junction's own criterion (Req. 13.7). The kernel is the league itself, run in
+        // place over the two cached vectors with the buffers the cache holds — the per-bin products a·conj(b) are computed
+        // once per pair, the delay's phasor is a rotation of b's angle, and the denominator |a|+|b| never changes with
+        // delay or polarity, so no re-summation of magnitudes is paid per delay.
+        double crossingHz = frequencies[column];
+        double best = cache.LeagueBest(lower, upper, frequencies, crossingHz, profile);
         return double.IsNegativeInfinity(best) ? null : (crossingHz, best);
     }
 
     // The points the short list reads: p5 on both sides, as the design has it (Req. 15.2). A project whose captures do not
     // name p5 — a test's synthetic pair, or one taken under another protocol — is read at every point it does have, so the
     // short list never comes back empty for lack of one name.
-    private static IEnumerable<JunctionPoint> ShortlistPoints(JunctionSide left, JunctionSide right)
+    private static IEnumerable<JunctionPoint> ShortlistPointsOf(PlannerInputs inputs)
     {
+        JunctionSide left = inputs.BassLeft;
+        JunctionSide right = inputs.BassRight;
         var atP5 = left.Points.Concat(right.Points)
             .Where(point => string.Equals(point.PointId, "p5", StringComparison.Ordinal))
             .ToArray();
         return atP5.Length > 0 ? atP5 : left.Points.Concat(right.Points).ToArray();
+    }
+
+    // The complex H(f) of ONE edge over the short-list points, cached by the edge's own key AND by its slot. A pair shares
+    // its sub low-pass with every other pair that dials it, so the lattice's p5 read never re-simulates the plants: it
+    // multiplies two cached vectors. The plants themselves are read once per (plant, edge), and a plant's spectrum is
+    // edge-independent, so the cost is the biquad evaluation per bin — not a per-pair simulation of the whole grid.
+    private sealed class PlantCache
+    {
+        private readonly IReadOnlyList<JunctionPoint> points;
+        private readonly int rate;
+        private readonly Dictionary<string, Complex[][]> byEdge = new(StringComparer.Ordinal);
+
+        public PlantCache(IReadOnlyList<JunctionPoint> points, int rate)
+        {
+            this.points = points;
+            this.rate = rate;
+            Frequencies = points.Count > 0 ? points[0].Sub.Spectrum.FrequenciesHz : Array.Empty<double>();
+        }
+
+        public int PointCount => points.Count;
+
+        public IReadOnlyList<double> Frequencies { get; }
+
+        // The sub's plant times its own low-pass, one vector per short-list point.
+        public Complex[][] SubLowPass(FilterSetting edge) => Values("sub", edge, highPass: false);
+
+        // The midbass's plant times its own high-pass, one vector per short-list point.
+        public Complex[][] MidbassHighPass(FilterSetting edge) => Values("midbass", edge, highPass: true);
+
+        // The alignment league's delays and their per-bin phasors, computed once for the whole lattice. The league is
+        // the processor's whole delay range — zero to its ceiling — because a pair's best sum can be found at any shift
+        // the device dials, and reading only a window around the arrival difference was what made every pair score the
+        // same and the ranking degenerate. The step is a COARSE grid of its own: the short list only ranks pairs against
+        // each other, and the full solver re-reads its leaders at the design's own step. Each entry is one delay and its
+        // e^(−j2πf·τ), so the trigonometry is paid once per delay, not once per bin per pair.
+        public IReadOnlyList<(double DelayMs, Complex[] Phasor)> LeaguePhasors(DeviceProfile profile)
+        {
+            if (league is { } cached)
+            {
+                return cached;
+            }
+
+            int coarseTicks = Math.Max(1, profile.Grid.ToDelayTicks(LeagueStepMs));
+            var entries = new List<(double, Complex[])>();
+            for (int ticks = 0; ticks <= profile.Grid.MaxDelayTicks; ticks += coarseTicks)
+            {
+                double delayMs = profile.Grid.DelayMs(ticks);
+                var phasor = new Complex[Frequencies.Count];
+                for (int bin = 0; bin < phasor.Length; bin++)
+                {
+                    phasor[bin] = Complex.FromPolarCoordinates(
+                        1.0, -Math.Tau * Frequencies[bin] * delayMs / 1000.0);
+                }
+
+                entries.Add((delayMs, phasor));
+            }
+
+            league = Array.AsReadOnly(entries.ToArray());
+            return league;
+        }
+
+        /// <summary>The short list's own alignment step, in ms: coarser than the solver's, because it only ranks pairs
+        /// and the solver re-reads the leaders at the design's own step.</summary>
+        public const double LeagueStepMs = 1.0;
+
+        // The profile the league is resolved against; the kernel below builds its table on first use.
+        private IReadOnlyList<(double DelayMs, Complex[] Phasor)>? league;
+
+        // The electrical shape of a pair: how far the two edges' OWN sum falls from flat at the geometric middle of
+        // their corners, in dB, with no plant and no alignment. Two identical corners at one slope meet flat; any other
+        // pair pays here for the offset the alignment league would otherwise absorb for free. Each edge's response at
+        // each of the three shape points is a pure function of (edge, point), so it is cached per edge: the pair's own
+        // arithmetic is three additions and three logarithms, no biquad evaluation.
+        public double ShapeDeviation(FilterSetting subLowPass, FilterSetting midbassHighPass, int rate)
+        {
+            double crossing = Math.Sqrt(subLowPass.FrequencyHz * midbassHighPass.FrequencyHz);
+            double span = Math.Sqrt(2.0);
+            double worst = 0.0;
+            foreach (double hz in new[] { crossing / span, crossing, crossing * span })
+            {
+                Complex low = EdgeAt("shape-lp", subLowPass, new CrossoverSpec(CrossoverKind.LowPass, LowPassEdge: EdgeOf(subLowPass)), hz, rate);
+                Complex high = EdgeAt("shape-hp", midbassHighPass, new CrossoverSpec(CrossoverKind.HighPass, HighPassEdge: EdgeOf(midbassHighPass)), hz, rate);
+                double magnitude = (low + high).Magnitude;
+                if (magnitude > 0.0 && double.IsFinite(magnitude))
+                {
+                    worst = Math.Max(worst, Math.Abs(20.0 * Math.Log10(magnitude)));
+                }
+            }
+
+            return worst;
+        }
+
+        // One edge's complex response at one of the shape's three frequencies, cached per (slot, edge, frequency): the
+        // points are the same three the design's own estimate uses, so the cache holds at most six entries per pair's
+        // edges and the lattice's whole shape read costs each edge three biquad evaluations ONCE.
+        private Complex EdgeAt(string slot, FilterSetting edge, CrossoverSpec spec, double hz, int rate)
+        {
+            string key = $"{slot}|{KeyOf(edge)}|{hz:F6}";
+            if (shapeValues.TryGetValue(key, out Complex cached))
+            {
+                return cached;
+            }
+
+            Complex value = CrossoverFilter.Response(spec, hz, rate);
+            shapeValues[key] = value;
+            return value;
+        }
+
+        private readonly Dictionary<string, Complex> shapeValues = new(StringComparer.Ordinal);
+
+        // The alignment league's read of ONE pair: the best 0.5·(worst + mean) summed loss over every (delay, polarity)
+        // of the league, on both cached vectors at once. The buffers are held by the cache so the read allocates nothing
+        // per pair. Three facts keep the inner loop arithmetic only:
+        //   • the loss's denominator |a|+|b| does not depend on delay or polarity — it is computed once per bin;
+        //   • the numerator |a ± b·e^(−jφ)|² = |a|²+|b|² ± 2·Re(a·conj(b)·e^(−jφ)), and the delay enters only as the
+        //     angle of the SAME product a·conj(b), which is computed once per bin;
+        //   • a polarity flip conjugates that product, which is exactly what a 180° flip of b does to the sum.
+        // One loop per point, no LINQ, no closures — the whole short list's arithmetic in one place.
+        public double LeagueBest(
+            Complex[][] lower, Complex[][] upper, IReadOnlyList<double> frequencies, double crossingHz,
+            DeviceProfile profile)
+        {
+            int points = Math.Min(lower.Length, upper.Length);
+            int bins = frequencies.Count;
+            if (points == 0 || bins == 0)
+            {
+                return double.NegativeInfinity;
+            }
+
+            IReadOnlyList<(double DelayMs, Complex[] Phasor)> table = LeaguePhasors(profile);
+            double low = crossingHz / Math.Sqrt(2.0);
+            double high = crossingHz * Math.Sqrt(2.0);
+
+            // The loss's band is CONTIGUOUS on the log grid (fx/√2 .. fx·√2), so the loops below walk its own index
+            // window instead of testing every bin of the whole grid for membership — the same arithmetic, a fifth of the
+            // iterations, and the short list's own lattice becomes affordable to read in full.
+            int firstBin = FirstAtOrAbove(frequencies, low);
+            int lastBin = LastAtOrBelow(frequencies, high);
+            int bandBins = Math.Max(0, lastBin - firstBin + 1);
+            int flatBins = points * bandBins;
+            if (bandBins == 0)
+            {
+                return double.NegativeInfinity;
+            }
+
+            // Per-pair scratch, sized once and reused for every pair the lattice brings.
+            if (aMag is null || aMag.Length < flatBins)
+            {
+                aMag = new double[flatBins];
+                bMag = new double[flatBins];
+                dot = new Complex[flatBins];
+            }
+
+            // Per-pair scratch, sized once and reused for every pair the lattice brings. The null-forgiving locals make the
+            // compiler see that the allocation above always precedes the reads below.
+            double[] magA = aMag!;
+            double[] magB = bMag!;
+            Complex[] products = dot!;
+            int usable = 0;
+            for (int p = 0; p < points; p++)
+            {
+                Complex[] a = lower[p];
+                Complex[] b = upper[p];
+                int row = p * bandBins;
+                for (int i = firstBin; i <= lastBin && i < a.Length && i < b.Length; i++)
+                {
+                    double am = a[i].Magnitude;
+                    double bm = b[i].Magnitude;
+                    int flat = row + (i - firstBin);
+                    if (am > 0.0 && bm > 0.0)
+                    {
+                        magA[flat] = am;
+                        magB[flat] = bm;
+                        products[flat] = a[i] * Complex.Conjugate(b[i]);
+                        usable++;
+                    }
+                    else
+                    {
+                        magA[flat] = 0.0;
+                    }
+                }
+            }
+
+            if (usable == 0)
+            {
+                return double.NegativeInfinity;
+            }
+
+            double best = double.NegativeInfinity;
+            for (int d = 0; d < table.Count; d++)
+            {
+                Complex[] phasor = table[d].Phasor;
+                for (int polarity = 0; polarity < 2; polarity++)
+                {
+                    double worst = double.PositiveInfinity;
+                    double total = 0.0;
+                    int counted = 0;
+                    for (int p = 0; p < points; p++)
+                    {
+                        int row = p * bandBins;
+                        for (int i = 0; i < bandBins; i++)
+                        {
+                            int flat = row + i;
+                            if (magA[flat] <= 0.0)
+                            {
+                                continue;
+                            }
+
+                            // The phasor's index is the bin's ABSOLUTE position on the grid, while `i` here is the
+                            // band-relative one. The delay's own factor is e^(−jφ), but the product enters the sum's
+                            // magnitude as conj(b·e^(−jφ)) = conj(b)·e^(+jφ), so the phasor the product takes is the
+                            // CONJUGATE of the delay's own — the delay is applied by rotating in the opposite direction.
+                            Complex product = products[flat] * Complex.Conjugate(phasor[firstBin + i]);
+                            double numeratorSquared =
+                                magA[flat] * magA[flat] + magB[flat] * magB[flat] +
+                                2.0 * (polarity == 1 ? -product.Real : product.Real);
+                            double denominator = magA[flat] + magB[flat];
+                            double value = numeratorSquared > 0.0
+                                ? 20.0 * Math.Log10(Math.Sqrt(numeratorSquared) / denominator)
+                                : JunctionConstants.SumLossFloorDb;
+                            double loss = Math.Max(JunctionConstants.SumLossFloorDb, value);
+                            worst = Math.Min(worst, loss);
+                            total += loss;
+                            counted++;
+                        }
+                    }
+
+                    if (counted > 0)
+                    {
+                        best = Math.Max(best, 0.5 * (worst + total / counted));
+                    }
+                }
+            }
+
+            return best;
+        }
+
+        private double[]? aMag;
+        private double[]? bMag;
+        private Complex[]? dot;
+
+        // The pair's crossing column, cached per pair of edges: the DB-per-bin difference is the same for every pair that
+        // dials the same two edges, and the lattice revisits edges heavily on both sides.
+        public int? CrossingColumn(FilterSetting subLowPass, FilterSetting midbassHighPass)
+        {
+            int count = Frequencies.Count;
+            if (crossingDifferences is null || crossingDifferences.Length < count)
+            {
+                crossingDifferences = new double[count];
+                crossingSeen = new int[count];
+                crossingLowerDb = new double[count];
+                crossingZeroDb = new double[count];
+            }
+
+            return CrossingColumnOf(
+                SubLowPass(subLowPass), MidbassHighPass(midbassHighPass), Frequencies, JunctionClass.Bass,
+                crossingDifferences, crossingSeen!, crossingLowerDb!, crossingZeroDb!);
+        }
+
+        // The crossing read's scratch, held by the cache and reused for every pair: the lattice brings 39 000 pairs, and
+        // four fresh arrays per pair is the allocation the read cannot afford.
+        private double[]? crossingDifferences;
+        private int[]? crossingSeen;
+        private double[]? crossingLowerDb;
+        private double[]? crossingZeroDb;
+
+        private Complex[][] Values(string slot, FilterSetting edge, bool highPass)
+        {
+            string key = $"{slot}|{KeyOf(edge)}";
+            if (byEdge.TryGetValue(key, out Complex[][]? cached))
+            {
+                return cached;
+            }
+
+            var chain = new ChannelChain(
+                LowPass: highPass ? null : edge,
+                HighPass: highPass ? edge : null);
+            Func<double, Complex> response = ChainSimulator.Response(chain, rate, HelixLaw.Instance);
+            var values = new Complex[points.Count][];
+            for (int i = 0; i < points.Count; i++)
+            {
+                PointSpectrum plant = highPass ? points[i].Midbass.Spectrum : points[i].Sub.Spectrum;
+                var row = new Complex[plant.Count];
+                for (int bin = 0; bin < plant.Count; bin++)
+                {
+                    row[bin] = plant.Values[bin] is { } value ? value * response(plant.FrequenciesHz[bin]) : Complex.Zero;
+                }
+
+                values[i] = row;
+            }
+
+            byEdge[key] = values;
+            return values;
+        }
+    }
+
+    // The crossing column of a pair of cached vectors: the RMS difference of the ways' magnitudes across the points,
+    // descending through zero inside the window. −1 when the ways do not cross there. The three scratch buffers are the
+    // caller's own — the lattice reads 39 000 pairs, and a fresh array per pair would spend the short list's whole budget
+    // on the garbage collector. A null buffer is allocated once and handed back; the zero row is a fixed array of NaN-free
+    // zeros, so it is shared and never rebuilt.
+    private static int CrossingColumnOf(
+        Complex[][] lower, Complex[][] upper, IReadOnlyList<double> frequencies, JunctionClass junction,
+        double[] differencesBuffer, int[] seenBuffer, double[] lowerDbBuffer, double[] zeroDbBuffer)
+    {
+        int count = frequencies.Count;
+        if (count == 0 || lower.Length == 0)
+        {
+            return -1;
+        }
+
+        double[] differences = differencesBuffer;
+        int[] seen = seenBuffer;
+        double[] lowerDb = lowerDbBuffer;
+        Array.Clear(differences, 0, count);
+        Array.Clear(seen, 0, count);
+        for (int p = 0; p < lower.Length && p < upper.Length; p++)
+        {
+            Complex[] a = lower[p];
+            Complex[] b = upper[p];
+            for (int i = 0; i < count && i < a.Length && i < b.Length; i++)
+            {
+                double am = a[i].Magnitude;
+                double bm = b[i].Magnitude;
+                if (!(am > 0.0) || !(bm > 0.0))
+                {
+                    continue;
+                }
+
+                differences[i] += 20.0 * Math.Log10(am / bm);
+                seen[i]++;
+            }
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            lowerDb[i] = seen[i] > 0 ? differences[i] / seen[i] : double.NaN;
+        }
+
+        int first = FirstAtOrAbove(frequencies, junction.CrossingWindow.Lo);
+        int last = LastAtOrBelow(frequencies, junction.CrossingWindow.Hi);
+        return JunctionMetrics.CrossingIndex(lowerDb, zeroDbBuffer, Math.Max(0, first), Math.Min(count - 1, last)) ?? -1;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1187,9 +1570,11 @@ public static class CrossoverPlanner
                 continue;
             }
 
-            // One octave either way each ACOUSTIC way must be 24 dB below the other, on both sides (Req. 15.8).
+            // One octave either way each ACOUSTIC way must be 24 dB below the other, on both sides (Req. 15.8). The lower
+            // way carries the high-pass the junction below gave it, so the reading is of the chain the plan really runs.
             if (!MeetsSeparation(
-                    lowPass, highPass, rate, options.UpperSeparationDb, SeparationOctaves, inputs.Left, inputs.Right))
+                    lowPass, highPass, rate, options.UpperSeparationDb, SeparationOctaves,
+                    inputs.Left, inputs.Right, carriedLowerEdge))
             {
                 continue;
             }
@@ -1417,12 +1802,28 @@ public static class CrossoverPlanner
     {
         if (inputs.TuneSides is { Count: > 0 } sides)
         {
-            JunctionTuneOptions options = CrossoverCandidateSpace.TuneOptions(profile, lowHz, highHz);
-            try
+            // The tuner's two flat lists cannot express "each family with its own slopes", so it runs once per group of
+            // families that share a slope list. A single call over the union would let a family propose a slope it does not
+            // have (Linkwitz-Riley 12 on a profile whose LR list is 24 only) and let that pair take the few slots the tuner
+            // reports, crowding out the combinations the device really offers; a single call over the INTERSECTION would
+            // delete the slopes only one family has (Butterworth 6/18 on a profile that is otherwise 12/24).
+            var proposed = new List<(FilterSetting, FilterSetting)>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            int runs = 0;
+            foreach (JunctionTuneOptions options in CrossoverCandidateSpace.TuneOptionGroups(profile, lowHz, highHz))
             {
-                JunctionTuneResult tuned = ports.UpperTune(sides, options);
-                var proposed = new List<(FilterSetting, FilterSetting)>();
-                var seen = new HashSet<string>(StringComparer.Ordinal);
+                JunctionTuneResult tuned;
+                try
+                {
+                    tuned = ports.UpperTune(sides, options);
+                    runs++;
+                }
+                catch (ArgumentException)
+                {
+                    // One group the tuner refuses does not silence the others; with none left the lattice below is used.
+                    continue;
+                }
+
                 foreach (JunctionTuneCandidate candidate in new[] { tuned.Current, tuned.Best }.Concat(tuned.RunnersUp))
                 {
                     if (candidate.LowerLowPass is not { } lowPass || candidate.UpperHighPass is not { } highPass)
@@ -1432,36 +1833,83 @@ public static class CrossoverPlanner
 
                     FilterSetting lower = Canonical(profile, lowPass);
                     FilterSetting upper = Canonical(profile, highPass);
+
+                    // A family's group only ever offers its own slopes, but the canonical edge is re-checked anyway so the
+                    // association the two flat lists lose can never reach the plan (Req. 15.1).
+                    if (!CrossoverCandidateSpace.IsOfferedBy(profile, lower) ||
+                        !CrossoverCandidateSpace.IsOfferedBy(profile, upper))
+                    {
+                        continue;
+                    }
+
                     string key = $"{KeyOf(lower)}|{KeyOf(upper)}";
                     if (seen.Add(key))
                     {
                         proposed.Add((lower, upper));
                     }
                 }
+            }
 
-                log.Add($"Conjunto do afinador: {proposed.Count} par(es) de cantos.");
+            if (runs > 0)
+            {
+                log.Add($"Conjunto do afinador: {proposed.Count} par(es) de cantos, {runs} família(s) por inclinações.");
                 return proposed;
             }
-            catch (ArgumentException)
+        }
+
+        // No tuner view: the device's own lattice is the candidate set. The sweep covers the resolved window with corners
+        // separated on a 1/12-octave grid and walks them in order of slope, so the pairs that CAN meet the separation rule
+        // are the ones scored — a blind even stride over the flat lattice spent most of its 24 slots on pairs whose corners
+        // were too close to separate, which is exactly what made the fallback return nothing. The lattice is grouped by
+        // (family, slope) and each group is swept across the window, its corners paired with a neighbour far enough away to
+        // plausibly clear the rule at the steepest slope the group offers.
+        IReadOnlyList<FilterSetting> corners = CrossoverCandidateSpace.Lattice(profile, (lowHz, highHz));
+        var lattice = new List<(FilterSetting LowPass, FilterSetting HighPass)>(UpperLatticeSample);
+        var latticeSeen = new HashSet<string>(StringComparer.Ordinal);
+
+        void Offer((FilterSetting LowPass, FilterSetting HighPass) pair)
+        {
+            string key = $"{KeyOf(pair.LowPass)}|{KeyOf(pair.HighPass)}";
+            if (lattice.Count < UpperLatticeSample && latticeSeen.Add(key))
             {
-                // A set the tuner refuses falls through to the device's own lattice.
+                lattice.Add(pair);
             }
         }
 
-        // No tuner view: the device's own lattice is the candidate set, both corners alike — sampled evenly so a wide window
-        // stays bounded. Scoring one candidate costs two simulated chains per point, so sweeping every corner of a 198-point
-        // lattice would make the fallback the most expensive path in the planner.
-        IReadOnlyList<FilterSetting> corners = CrossoverCandidateSpace.Lattice(profile, (lowHz, highHz));
-        int stride = Math.Max(1, (int)Math.Ceiling(corners.Count / (double)UpperLatticeSample));
-        var lattice = new List<(FilterSetting, FilterSetting)>(UpperLatticeSample);
-        for (int i = 0; i < corners.Count; i += stride)
+        // Grouped by family and slope: each group's corners are the ones the device dials, and pairing two of them keeps
+        // the family/slope association the lattice was built from (Req. 15.1).
+        foreach (IGrouping<(CrossoverFilterFamily Family, int Slope), FilterSetting> group in corners
+                     .GroupBy(edge => (edge.Family, edge.SlopeDbPerOctave))
+                     .OrderBy(grouped => grouped.Key.Family)
+                     .ThenBy(grouped => grouped.Key.SlopeDbPerOctave))
         {
-            lattice.Add((corners[i], corners[i]));
+            FilterSetting[] at = group.OrderBy(edge => edge.FrequencyHz).ToArray();
+            if (at.Length == 0)
+            {
+                continue;
+            }
+
+            // The low-pass sits at or below the high-pass; the walk advances both corners so the first pairs offered are the
+            // ones nearest the window's middle, where the handover has data on both sides.
+            int middle = at.Length / 2;
+            for (int offset = 0; offset < at.Length && lattice.Count < UpperLatticeSample; offset++)
+            {
+                int lowIndex = middle - offset / 2;
+                int highIndex = middle + (offset + 1) / 2;
+                if (lowIndex < 0 || highIndex >= at.Length || lowIndex >= highIndex)
+                {
+                    continue;
+                }
+
+                Offer((at[lowIndex], at[highIndex]));
+            }
         }
 
-        if (lattice.Count == 0 && corners.Count > 0)
+        // Whatever the sweep left unfilled (a group too narrow to pair) still gets a corner, so the fallback never comes back
+        // empty for lack of a partner.
+        for (int i = 0; i < corners.Count && lattice.Count < UpperLatticeSample; i++)
         {
-            lattice.Add((corners[0], corners[0]));
+            Offer((corners[i], corners[i]));
         }
 
         log.Add($"Reticulado do perfil: {lattice.Count} par(es) de cantos (de {corners.Count}).");
@@ -1724,28 +2172,41 @@ public static class CrossoverPlanner
         }
 
         // The offset between the response and the target over the passband above the warning band: the comparison is of
-        // shape, never of how loud the car happens to be.
-        var reference = new List<double>();
+        // shape, never of how loud the car happens to be. The window's own level is the reference UNLESS the window sits
+        // entirely on a ramp — a midbass low-passed at 250 Hz has nothing flat between 260 Hz and 1 kHz, and levelling on
+        // that ramp's median reads the ramp itself as a cut. When no window bin is within 3 dB of the response's own
+        // plateau, the plateau is the passband the driver really has, and only a band BELOW it by the limit counts.
         IReadOnlyList<double> grid = inputs.BassLeft.Points.Count > 0
             ? inputs.BassLeft.Points[0].Midbass.Spectrum.FrequenciesHz
             : JunctionReader.GridOf(JunctionClass.Bass);
+        var window = new List<double>();
+        var whole = new List<double>();
         for (int i = 0; i < grid.Count && i < response.Count; i++)
         {
-            if (grid[i] < options.MidbassReferenceLowHz || grid[i] > options.MidbassReferenceHighHz ||
-                response[i] is not { } db)
+            if (response[i] is not { } db)
             {
                 continue;
             }
 
-            reference.Add(db - TargetAt(inputs.TargetDb, i));
+            double deviation = db - TargetAt(inputs.TargetDb, i);
+            whole.Add(deviation);
+            if (grid[i] >= options.MidbassReferenceLowHz && grid[i] <= options.MidbassReferenceHighHz)
+            {
+                window.Add(deviation);
+            }
         }
 
-        if (reference.Count == 0)
+        if (window.Count == 0 || whole.Count == 0)
         {
             return false;
         }
 
-        double offset = Median(reference);
+        // The plateau: the response's own passband level, read as a high percentile so a single peak does not set it.
+        var sortedWhole = whole.ToArray();
+        Array.Sort(sortedWhole);
+        double plateau = sortedWhole[(int)Math.Min(sortedWhole.Length - 1, Math.Floor(sortedWhole.Length * 0.9))];
+        double windowMax = window.Max();
+        double offset = windowMax >= plateau - 3.0 ? Median(window.ToArray()) : plateau;
 
         // Every third-octave band whose CENTRE lies in the warning band, PLUS a band ending at its top edge: the centres of a
         // 1/3-octave ladder beginning at 130 Hz stop at 231.63 Hz, so 250 Hz itself would never be compared (Req. 15.9).
@@ -1771,27 +2232,43 @@ public static class CrossoverPlanner
         return false;
     }
 
-    // The third-octave bands covering [lowHz, highHz] completely: a ladder of centre frequencies a third of an octave
-    // apart, each band centred on its own, and one final band clipped to the top edge when the ladder would stop short of
-    // it. With 130–250 Hz the ladder gives 130.0, 163.8, 206.3 and a closing band up to 250 Hz.
+    // The third-octave bands the warning is read on: a ladder of centres a third of an octave apart from lowHz, and one
+    // closing band centred exactly on highHz. Each band is the 2^(±1/6) window around its centre, so a band is a real
+    // third-octave filter and its median sits at its own centre. Two properties are load-bearing (Req. 15.9):
+    //   • no band reaches BELOW lowHz — a ladder whose first centre were lowHz itself would evaluate 130/2^(1/6) = 115.82 Hz,
+    //     a region the warning is not about;
+    //   • the closing band is centred ON highHz — clipped to [231.63, 250.00] its own median sat at 240.64 Hz, where a
+    //     24 dB/oct low-pass at 250 Hz measures only −2.4 dB and slipped under the 3 dB limit. Centred at 250 Hz the same
+    //     filter reads −3.01 dB, which the rule sees.
     private static IEnumerable<(double Low, double High)> ThirdOctaveBands(double lowHz, double highHz)
     {
-        double ratio = Math.Pow(2.0, 1.0 / 3.0);
-        double center = lowHz;
-        double lastHigh = lowHz;
-        while (center < highHz)
+        if (!(highHz > lowHz) || !(lowHz > 0.0))
         {
-            double low = center / Math.Sqrt(ratio);
-            double high = Math.Min(center * Math.Sqrt(ratio), highHz);
-            yield return (low, high);
-            lastHigh = high;
+            yield break;
+        }
+
+        double ratio = Math.Pow(2.0, 1.0 / 3.0);
+        double sixth = Math.Pow(2.0, 1.0 / 6.0);
+        double center = lowHz;
+        int guard = 0;
+        while (center < highHz - 1e-9 && guard++ < 64)
+        {
+            // The lower edge is CLIPPED at the interval's own bottom, never allowed below it.
+            double low = Math.Max(center / sixth, lowHz);
+            double high = center * sixth;
+            if (high > low)
+            {
+                yield return (low, high);
+            }
+
             center *= ratio;
         }
 
-        // The ladder's last band may stop below the requested top edge; a closing band covers the rest.
-        if (lastHigh < highHz - 1e-9)
+        // The closing band, centred on the interval's top edge and evaluated both sides of it.
+        double closingLow = highHz / sixth;
+        if (closingLow < highHz)
         {
-            yield return (lastHigh, highHz);
+            yield return (closingLow, highHz * sixth);
         }
     }
 

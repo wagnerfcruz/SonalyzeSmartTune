@@ -155,10 +155,23 @@ public static partial class WizardEndpoints
 
         // ONE admissible set per channel, shared by the plants, the tuner's view and the arrivals (Req. 13.15, 15.2): the
         // same gate of the sub-candidates endpoint decides what a capture is worth, so the tuner never sees a point the
-        // junction refused and the arrival never describes one either.
-        var bassRefusals = new List<SideRefusal>();
+        // junction refused and the arrival never describes one either. Each channel keeps its OWN refusal list, because a
+        // capture refused for the midrange must reach the junction the midrange belongs to and not the bass junction's
+        // report: dumping every refusal into one list is how a junction used to vanish from a 200 without a word.
+        var channelRefusals = new Dictionary<string, List<SideRefusal>>(StringComparer.Ordinal);
+        List<SideRefusal> RefusalsOf(ChannelSetup channel)
+        {
+            if (!channelRefusals.TryGetValue(channel.ChannelId, out List<SideRefusal>? list))
+            {
+                list = [];
+                channelRefusals[channel.ChannelId] = list;
+            }
+
+            return list;
+        }
+
         Dictionary<string, CaptureDocument> CapturesOnce(ChannelSetup channel) =>
-            CapturesByPoint(documents, roundId, channel.ChannelId, bassRefusals,
+            CapturesByPoint(documents, roundId, channel.ChannelId, RefusalsOf(channel),
                 capture => capture.HasLoopbackReference
                     ? UnavailableReason(project, documents, roundId, capture, profile)
                     : "a captura não tem referência temporal de loopback.");
@@ -178,6 +191,7 @@ public static partial class WizardEndpoints
         var subPoints = ForChannel(sub);
         var leftMidbassPoints = ForChannel(leftMidbass);
         var rightMidbassPoints = ForChannel(rightMidbass);
+        var bassRefusals = BassRefusalsOf(RefusalsOf, sub, leftMidbass, rightMidbass);
         string? incomplete = MandatoryPointsRefusal(
             subPoints, leftMidbassPoints, rightMidbassPoints, leftMidbass.ChannelId, rightMidbass.ChannelId, bassRefusals);
         if (incomplete is not null)
@@ -224,10 +238,13 @@ public static partial class WizardEndpoints
         ChannelSetup? rightTweeter = ResolveChannel(
             project, request.RightTweeterChannelId, ChannelRole.Tweeter, ChannelSide.Right);
 
-        // Each junction keeps its OWN refusal list: a refused point of the mid↔tweeter must not be reported as the
-        // midbass↔mid's, and neither must hide the other's reason (Req. 13.15).
-        var midbassMidRefusals = new List<SideRefusal>();
-        var midTweeterRefusals = new List<SideRefusal>();
+        // Each junction keeps its OWN refusal list, seeded with the refusals of ITS OWN channels: a refused point of the
+        // mid↔tweeter must not be reported as the midbass↔mid's, and neither must hide the other's reason (Req. 13.15). A
+        // junction whose channels all failed the quality/loopback/admissibility gates is refused below, never dropped.
+        var midbassMidRefusals = JunctionRefusalsOf(
+            RefusalsOf, leftMidbass, rightMidbass, leftMidrange, rightMidrange);
+        var midTweeterRefusals = JunctionRefusalsOf(
+            RefusalsOf, leftMidrange, rightMidrange, leftTweeter, rightTweeter);
         UpperJunctionInputs? midbassMid = leftMidrange is not null && rightMidrange is not null
             ? BuildUpper(
                 project, documents, roundId, profile, midbassMidRefusals, JunctionClass.MidbassMid,
@@ -240,14 +257,15 @@ public static partial class WizardEndpoints
                 leftMidrange, rightMidrange, leftTweeter, rightTweeter, ForChannel)
             : null;
 
-        // A junction the project HAS but whose every point was inadmissible is not silently dropped: the caller learns
-        // which junction lost its captures and why (Req. 13.15, 15.2).
-        if (leftMidrange is not null && rightMidrange is not null && midbassMid is null && midbassMidRefusals.Count > 0)
+        // A junction the project HAS but whose every point was inadmissible is not silently dropped, and neither is one
+        // whose captures simply never paired: the caller learns which junction lost them and why (Req. 13.15, 15.2). A 200
+        // that quietly omits a configured junction is the one answer this route must never give.
+        if (leftMidrange is not null && rightMidrange is not null && midbassMid is null)
         {
             return JunctionUnavailable("Midbass e midrange", midbassMidRefusals);
         }
 
-        if (leftTweeter is not null && rightTweeter is not null && midTweeter is null && midTweeterRefusals.Count > 0)
+        if (leftTweeter is not null && rightTweeter is not null && midTweeter is null)
         {
             return JunctionUnavailable("Midrange e tweeter", midTweeterRefusals);
         }
@@ -335,10 +353,44 @@ public static partial class WizardEndpoints
     private static Results<JsonHttpResult<CrossoversDto>, ProblemHttpResult> JunctionUnavailable(
         string name, IReadOnlyList<SideRefusal> refusals)
     {
-        string detail = string.Join(" | ", refusals.Select(DescribeRefusal));
+        string detail = refusals.Count > 0
+            ? string.Join(" | ", refusals.Select(DescribeRefusal))
+            : "nenhum ponto das duas vias pôde ser somado nesta rodada.";
         return ApiProblems.Create(
             StatusCodes.Status400BadRequest, $"Junção {name} indisponível", CrossoversJunctionUnavailableCode,
             $"A junção {name} perdeu todas as capturas: {detail}");
+    }
+
+    // The refusals that belong to the bass junction: the sub's own and both midbasses', never the upper drivers'.
+    private static List<SideRefusal> BassRefusalsOf(
+        Func<ChannelSetup, List<SideRefusal>> refusalsOf, ChannelSetup sub, ChannelSetup leftMidbass, ChannelSetup rightMidbass)
+    {
+        var list = new List<SideRefusal>();
+        list.AddRange(refusalsOf(sub));
+        list.AddRange(refusalsOf(leftMidbass));
+        list.AddRange(refusalsOf(rightMidbass));
+        return list;
+    }
+
+    // The refusals of ONE upper junction: only the channels that take part in it, so a refusal of the tweeter never reads
+    // as the midbass↔mid's loss, and a junction whose drivers all failed still carries every reason it failed for.
+    private static List<SideRefusal> JunctionRefusalsOf(
+        Func<ChannelSetup, List<SideRefusal>> refusalsOf,
+        ChannelSetup? leftLower,
+        ChannelSetup? rightLower,
+        ChannelSetup? leftUpper,
+        ChannelSetup? rightUpper)
+    {
+        var list = new List<SideRefusal>();
+        foreach (ChannelSetup? channel in new[] { leftLower, rightLower, leftUpper, rightUpper })
+        {
+            if (channel is not null)
+            {
+                list.AddRange(refusalsOf(channel));
+            }
+        }
+
+        return list;
     }
 
     private static FilterDto ToFilterDto(FilterSetting filter) =>
@@ -377,7 +429,7 @@ public static partial class WizardEndpoints
             Array.AsReadOnly(right.ToArray()),
             Array.AsReadOnly(new[] { leftLower.ChannelId, rightLower.ChannelId }),
             Array.AsReadOnly(new[] { leftUpper.ChannelId, rightUpper.ChannelId }),
-            TuneSides(project, roundId, profile, leftLower, leftUpper, rightLower, rightUpper, forChannel));
+            TuneSides(project, roundId, profile, junction, leftLower, leftUpper, rightLower, rightUpper, forChannel));
     }
 
     private static void PairUpper(
@@ -431,14 +483,15 @@ public static partial class WizardEndpoints
         ProjectSnapshot project,
         string roundId,
         DeviceProfile profile,
+        JunctionClass junction,
         ChannelSetup leftLower,
         ChannelSetup leftUpper,
         ChannelSetup rightLower,
         ChannelSetup rightUpper,
         Func<ChannelSetup, Dictionary<string, CaptureDocument>> forChannel)
     {
-        JunctionTuneSide? left = TuneSide(project, roundId, profile, "esquerdo", leftLower, leftUpper, forChannel);
-        JunctionTuneSide? right = TuneSide(project, roundId, profile, "direito", rightLower, rightUpper, forChannel);
+        JunctionTuneSide? left = TuneSide(project, roundId, profile, junction, "esquerdo", leftLower, leftUpper, forChannel);
+        JunctionTuneSide? right = TuneSide(project, roundId, profile, junction, "direito", rightLower, rightUpper, forChannel);
         return left is null || right is null ? null : Array.AsReadOnly(new[] { left, right });
     }
 
@@ -446,6 +499,7 @@ public static partial class WizardEndpoints
         ProjectSnapshot project,
         string roundId,
         DeviceProfile profile,
+        JunctionClass junction,
         string name,
         ChannelSetup lower,
         ChannelSetup upper,
@@ -483,8 +537,8 @@ public static partial class WizardEndpoints
                 ToComplex(upperCapture),
                 ChainOf(upperConfig),
                 lowerCapture.SampleRateHz,
-                SpatialMagnitude(lowerByPoint, profile),
-                SpatialMagnitude(upperByPoint, profile));
+                SpatialMagnitude(lowerByPoint, profile, junction),
+                SpatialMagnitude(upperByPoint, profile, junction));
         }
         catch (FormatException)
         {
@@ -492,10 +546,12 @@ public static partial class WizardEndpoints
         }
     }
 
-    // A way's own spatial-average magnitude on the junction's decision grid, as the auto-setup reads it: the RMS power
-    // across the admissible points, in dB (Req. 15.1's window resolution needs a real curve to run).
+    // A way's own spatial-average magnitude on the JUNCTION's own decision grid, as the auto-setup reads it: the RMS power
+    // across the admissible points, in dB (Req. 15.1's window resolution needs a real curve to run). The class is the
+    // junction's: reading a tweeter through the bass class would cut it at 630 Hz, leaving the auto-setup a window with no
+    // tweeter data above 1 kHz.
     private static IReadOnlyList<SignalPoint>? SpatialMagnitude(
-        Dictionary<string, CaptureDocument> byPoint, DeviceProfile profile)
+        Dictionary<string, CaptureDocument> byPoint, DeviceProfile profile, JunctionClass junction)
     {
         _ = profile;
         double[]? grid = null;
@@ -513,7 +569,7 @@ public static partial class WizardEndpoints
                     complex[i] = new System.Numerics.Complex(impulse[i], 0.0);
                 }
 
-                spectrum = JunctionReader.ReadRaw(complex, capture.SampleRateHz, JunctionClass.Bass);
+                spectrum = JunctionReader.ReadRaw(complex, capture.SampleRateHz, junction);
             }
             catch (FormatException)
             {

@@ -2,6 +2,7 @@ using System.Numerics;
 using FsCheck.Xunit;
 using Resonalyze.Dsp;
 using Resonalyze.Tests.Generators;
+using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -49,7 +50,21 @@ public sealed class CrossoverPlannerPropertyTests
         UpperJunctionInputs? midbassMid = seed % 3 == 0
             ? CrossoverPlannerGenerators.BuildUpper(JunctionClass.MidbassMid, 300, 300, 0.0, 0.0, 1).ToInputs()
             : null;
-        PlannerInputs inputs = new PlannerInputs(request.Left, request.Right) with { MidbassMid = midbassMid };
+
+        // The mid↔tweeter junction is ALWAYS carried: its window is far from the bass junction's, so its candidates never
+        // touch the 0.1-octave bass protection and the acoustic separation of Req. 15.8 is the only rule it exercises. It
+        // is the junction the separation rule needed coverage for — a tweeter read through the wrong class used to clear it
+        // on no finite point at all.
+        UpperJunctionInputs midTweeter =
+            CrossoverPlannerGenerators.BuildUpper(JunctionClass.MidTweeter, 3_000, 3_500, 0.0, 0.0, 1).ToInputs();
+        PlannerInputs inputs = new PlannerInputs(request.Left, request.Right) with
+        {
+            MidbassMid = midbassMid,
+            MidTweeter = midTweeter
+        };
+
+        // The junction whose acoustic separation the oracle reads: the mid↔tweeter one for its own candidates, the
+        // midbass↔mid one for those.
 
         CrossoverPlan plan = CrossoverPlanner.Plan(
             inputs,
@@ -79,29 +94,37 @@ public sealed class CrossoverPlannerPropertyTests
                     Assert.NotNull(candidate.Bass);
                     (double pointDb, double bandDb) = LeakOracle(
                         request, candidate.LowerLowPass, candidate.UpperHighPass, candidate.CrossingHz);
-                    if (double.IsFinite(pointDb))
-                    {
-                        Assert.True(pointDb <= -24.0 + 1e-6, $"the sub sits {pointDb:F1} dB over the midbass at 100·s Hz");
-                        Assert.True(bandDb <= -30.0 + 1e-6, $"the sub reaches {bandDb:F1} dB into [125·s, 200·s] Hz");
-                    }
 
+                    // Mandatory, never conditional: a reading that could not be taken is a FAILURE here, not a check that
+                    // quietly does not run. The 1e-6 nearest-bin match this replaced always fell into that hole.
+                    Assert.True(double.IsFinite(pointDb), "the leak at 100·s Hz could not be read");
+                    Assert.True(double.IsFinite(bandDb), "the leak over [125·s, 200·s] Hz could not be read");
+                    Assert.True(pointDb <= -24.0 + 1e-6, $"the sub sits {pointDb:F1} dB over the midbass at 100·s Hz");
+                    Assert.True(bandDb <= -30.0 + 1e-6, $"the sub reaches {bandDb:F1} dB into [125·s, 200·s] Hz");
                     continue;
                 }
 
                 // Req. 15.8, through the ACOUSTIC ways — the plants times the candidate's edges — around the crossing the
-                // oracle finds, at fx/2 and 2·fx on both sides.
-                if (midbassMid is not null)
-                {
-                    (double crossing, double separation) = Acoustic(Profile, midbassMid, candidate, carriedLowerEdge: null);
-                    Assert.True(double.IsFinite(crossing), "the emitted junction has no acoustic crossing");
-                    Assert.True(
-                        separation >= 24.0 - 1e-6,
-                        $"the acoustic separation is {separation:F2} dB at fx={crossing:F1} Hz");
-                }
+                // oracle finds, at fx/2 and 2·fx on both sides. Both upper junctions are covered: the midbass↔midrange one
+                // when it is present, and the mid↔tweeter one always, whose window sits far from the bass junction's and
+                // therefore exercises the separation rule alone.
+                UpperJunctionInputs upper = junction.Junction == CrossoverPlanner.MidrangeTweeter
+                    ? midTweeter
+                    : midbassMid ?? midTweeter;
+                (double crossing, double separation) = Acoustic(Profile, upper, candidate, carriedLowerEdge: null);
+                Assert.True(double.IsFinite(crossing), $"the emitted {junction.Junction} junction has no acoustic crossing");
+                Assert.True(
+                    separation >= 24.0 - 1e-6,
+                    $"{junction.Junction}: the acoustic separation is {separation:F2} dB at fx={crossing:F1} Hz");
 
                 // Req. 15.4: a finite, non-negative drop inside the limit — never a silent zero from a missing reference.
-                Assert.True(double.IsFinite(candidate.BassMarginDropOct));
-                Assert.InRange(candidate.BassMarginDropOct, 0.0, 0.1 + 1e-9);
+                // The mid↔tweeter junction carries NaN on purpose: the bass protection belongs to the midbass↔mid one, the
+                // only junction whose filter can cost the bass margin, and the plan reports it as uncertified there.
+                if (junction.Junction == CrossoverPlanner.MidbassMidrange)
+                {
+                    Assert.True(double.IsFinite(candidate.BassMarginDropOct));
+                    Assert.InRange(candidate.BassMarginDropOct, 0.0, 0.1 + 1e-9);
+                }
             }
         }
     }
@@ -226,26 +249,19 @@ public sealed class CrossoverPlannerPropertyTests
                 PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, request.Profile.Grid.ProcessorSampleRateHz);
                 PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midChain, request.Profile.Grid.ProcessorSampleRateHz);
 
-                double atPoint = double.NaN;
+                // The reading is the two ways' difference at EXACTLY 100·s Hz, interpolated linearly in log(f) over the
+                // decision grid. A nearest-bin match with 1e-6 of tolerance can never fire on a 96-points-per-octave grid
+                // (its step is ln(2)/96 ≈ 7.2e-3), which is what made the whole check silently vacuous.
+                PointSpectrum difference = DifferenceOf(sub, mid);
+                double atPoint = InterpolateLog(difference, pointHz);
                 double atBand = double.NegativeInfinity;
-                for (int i = 0; i < sub.Count && i < mid.Count; i++)
+                for (int i = 0; i < difference.Count; i++)
                 {
-                    double a = sub[i].MagnitudeDb;
-                    double b = mid[i].MagnitudeDb;
-                    if (!double.IsFinite(a) || !double.IsFinite(b))
+                    double hz = difference.FrequenciesHz[i];
+                    double value = difference[i].MagnitudeDb;
+                    if (hz >= bandLow && hz <= bandHigh && double.IsFinite(value) && value > atBand)
                     {
-                        continue;
-                    }
-
-                    double hz = sub.FrequenciesHz[i];
-                    if (Math.Abs(Math.Log(hz / pointHz)) < 1e-6)
-                    {
-                        atPoint = a - b;
-                    }
-
-                    if (hz >= bandLow && hz <= bandHigh && a - b > atBand)
-                    {
-                        atBand = a - b;
+                        atBand = value;
                     }
                 }
 
@@ -272,6 +288,56 @@ public sealed class CrossoverPlannerPropertyTests
         }
 
         return (worstPoint, worstBand);
+    }
+
+    // The sub's level over the midbass's, per bin: the curve the leak oracle reads. A bin where either way has no reading
+    // stays a null, so the interpolation below never invents one.
+    private static PointSpectrum DifferenceOf(PointSpectrum sub, PointSpectrum mid)
+    {
+        var values = new Complex?[sub.Count];
+        for (int i = 0; i < sub.Count && i < mid.Count; i++)
+        {
+            double a = sub[i].MagnitudeDb;
+            double b = mid[i].MagnitudeDb;
+            values[i] = double.IsFinite(a) && double.IsFinite(b) && a > double.NegativeInfinity && b > double.NegativeInfinity
+                ? Complex.FromPolarCoordinates(Math.Pow(10.0, (a - b) / 20.0), 0.0)
+                : null;
+        }
+
+        return new PointSpectrum(sub.FrequenciesHz, Array.AsReadOnly(values), sub.SampleRateHz);
+    }
+
+    // Linear in dB over log frequency, the way the display resampling reads a curve: the exact frequency is evaluated from
+    // its two neighbours instead of being snapped to the nearest bin.
+    private static double InterpolateLog(PointSpectrum curve, double hz)
+    {
+        if (curve.Count == 0 || hz < curve.FrequenciesHz[0] || hz > curve.FrequenciesHz[curve.Count - 1])
+        {
+            return double.NaN;
+        }
+
+        int upper = 0;
+        while (upper < curve.Count - 1 && curve.FrequenciesHz[upper] < hz)
+        {
+            upper++;
+        }
+
+        if (upper == 0)
+        {
+            return curve[0].MagnitudeDb;
+        }
+
+        double lowHz = curve.FrequenciesHz[upper - 1];
+        double highHz = curve.FrequenciesHz[upper];
+        double lowDb = curve[upper - 1].MagnitudeDb;
+        double highDb = curve[upper].MagnitudeDb;
+        if (!double.IsFinite(lowDb) || !double.IsFinite(highDb) || !(highHz > lowHz))
+        {
+            return double.NaN;
+        }
+
+        double position = (Math.Log(hz) - Math.Log(lowHz)) / (Math.Log(highHz) - Math.Log(lowHz));
+        return lowDb + (highDb - lowDb) * position;
     }
 
     private static double MedianOf(IReadOnlyList<double> values)
@@ -440,37 +506,72 @@ public sealed class CrossoverPlannerPropertyTests
     [Property(MaxTest = 100, Arbitrary = new[] { typeof(CrossoverPlannerGenerators) })]
     public void TheIdealLinkwitzRiley24Pair_SumsFlatWithinHalfADecibel(Lr24Case sample)
     {
-        // Req. 15.12: for any crossing from 40 Hz to 5 kHz and any of the processor's rates, one octave either side the sum
-        // stays within ±0.5 dB — read from the filters' own complex responses here, never from the helper under test. The
-        // DELIVERED sum is checked by the example test, on the planner's own PredictedSum.
+        // Req. 15.12, on the value the PLANNER builds: for any crossing in the range and any processor rate, a plan whose
+        // two ways are unit plants and whose edges are the ideal LR24 pair must deliver a PredictedSum whose own readings,
+        // one octave either side of the crossing, stay inside ±0.5 dB. Injecting +6 dB anywhere in the delivered curve
+        // breaks this test, where a check on freshly built filters never could.
         if (sample.CrossingHz >= sample.ProcessorSampleRateHz / 2.0)
         {
             return;
         }
 
-        var lowPass = new CrossoverSpec(
-            CrossoverKind.LowPass,
-            LowPassEdge: new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, sample.CrossingHz, 24));
-        var highPass = new CrossoverSpec(
-            CrossoverKind.HighPass,
-            HighPassEdge: new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, sample.CrossingHz, 24));
+        var edge = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, sample.CrossingHz);
+        IReadOnlyList<CurveValue> delivered = CrossoverPlanner.MeasuredPredictedSum(
+            UnitPointsFor(sample.CrossingHz, sample.CrossingHz / 2.0, sample.ProcessorSampleRateHz),
+            UnitPointsFor(sample.CrossingHz, sample.CrossingHz * 2.0, sample.ProcessorSampleRateHz),
+            edge,
+            edge,
+            carriedLowerEdge: null,
+            sample.ProcessorSampleRateHz);
 
-        for (int i = 0; i <= 240; i++)
+        int inside = 0;
+        foreach (CurveValue point in delivered)
         {
-            double hz = sample.CrossingHz * Math.Pow(2.0, 2.0 * i / 240.0 - 1.0);
-            if (hz >= sample.ProcessorSampleRateHz / 2.0)
+            if (point.Y is not { } db || !double.IsFinite(db) ||
+                point.X < sample.CrossingHz / 2.0 || point.X > sample.CrossingHz * 2.0)
             {
                 continue;
             }
 
-            Complex sum = CrossoverFilter.Response(lowPass, hz, sample.ProcessorSampleRateHz) +
-                          CrossoverFilter.Response(highPass, hz, sample.ProcessorSampleRateHz);
-            Assert.True(sum.Magnitude > 0.0, $"the sum is exactly zero at {hz:F1} Hz");
-            double deviation = Math.Abs(20.0 * Math.Log10(sum.Magnitude));
+            inside++;
             Assert.True(
-                deviation <= 0.5,
-                $"LR24 at {sample.CrossingHz} Hz and {sample.ProcessorSampleRateHz} Hz deviates {deviation:F3} dB at {hz:F1} Hz");
+                Math.Abs(db) <= 0.5,
+                $"LR24 at {sample.CrossingHz} Hz and {sample.ProcessorSampleRateHz} Hz delivers {db:F3} dB at {point.X:F1} Hz");
         }
+
+        // The Grade_Log is 1024 points over 20 Hz–20 kHz (about 17 per semitone), so a crossing near the grid's low end
+        // yields only a handful of points a semitone either side. What is asserted is that the read is real — at least a
+        // few points around the crossing — and that EVERY one of them is flat; the count is not a fixed density.
+        Assert.True(inside >= 3, "the delivered sum has too few points around the crossing to be a check");
+    }
+
+    // A junction whose two ways are UNIT plants: the only thing the delivered sum then carries is the pair of edges, so
+    // the planner's own PredictedSum is the ideal pair's sum and the flatness of Req. 15.12 can be read on it directly.
+    // The grid is the one that actually holds the crossing: a low crossing is read on the bass class's 20–630 Hz grid, and
+    // only a crossing above that on the mid↔tweeter grid — a 185 Hz crossing has no point at all on a grid beginning at
+    // 400 Hz, and demanding eight of them would be asking for a density the class does not have.
+    private static IReadOnlyList<UpperJunctionPoint> UnitPoints(double delayMs, int processorSampleRateHz) =>
+        UnitPoints(delayMs, processorSampleRateHz, JunctionClass.MidTweeter);
+
+    private static IReadOnlyList<UpperJunctionPoint> UnitPointsFor(double crossingHz, double delayMs, int processorSampleRateHz)
+    {
+        JunctionClass junction = crossingHz <= JunctionClass.Bass.Grid.Hi ? JunctionClass.Bass : JunctionClass.MidTweeter;
+        return UnitPoints(delayMs, processorSampleRateHz, junction);
+    }
+
+    private static IReadOnlyList<UpperJunctionPoint> UnitPoints(
+        double delayMs, int processorSampleRateHz, JunctionClass junction)
+    {
+        double[] grid = JunctionReader.GridOf(junction);
+        var values = new Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            values[i] = Complex.FromPolarCoordinates(1.0, -Math.Tau * grid[i] * delayMs / 1000.0);
+        }
+
+        WayPlant plant = new("p1", delayMs, new PointSpectrum(
+            Array.AsReadOnly(grid), Array.AsReadOnly(values), processorSampleRateHz));
+        return Array.AsReadOnly(new[] { new UpperJunctionPoint(plant, plant) });
     }
 
     private static RoleArrivals Arrivals(ChannelRole role, double leftMs, double rightMs)
