@@ -730,6 +730,68 @@ public sealed class CrossoverPlannerExampleTests
     }
 
     // A minimal bass input: the synthetic 80/80 junction at one point per side, so the solver's own search is small.
+    [Fact]
+    public void TheMidTweeterScore_SeesACancellationAtTheCentreOfTheHead_NotOnlyPerChannel()
+    {
+        // Req. 13.11: the power sum is taken on the PHYSICAL ear groups — left p2–p4, right p6–p8, centre p1/p5/p9 — and the
+        // score is the WORST of them. A cancellation planted on the centre points (p1, p5, p9) of BOTH channels must therefore
+        // move the score, even though each channel keeps a healthy pair of its own. Reading the groups per CHANNEL instead
+        // splits the centre across two groups and halves the null in each, so the defect would slip through; that is the
+        // regression this test exists for.
+        int rate = CrossoverCandidateSpace.ProcessorSampleRateHz;
+        var clean = CrossoverPlannerGenerators
+            .BuildUpper(JunctionClass.MidTweeter, 3_000, 3_500, 0.0, 0.0, 4).ToInputs();
+        var cancelling = CancellingAtCentre(clean, rate);
+
+        CrossoverPlan cleanPlan = CrossoverPlanner.Plan(
+            MinimalInputs() with { MidTweeter = clean }, Profile, new PlannerOptions(BassFullEvaluations: 1));
+        CrossoverPlan cancellingPlan = CrossoverPlanner.Plan(
+            MinimalInputs() with { MidTweeter = cancelling }, Profile, new PlannerOptions(BassFullEvaluations: 1));
+
+        CrossoverCandidate cleanBest = Assert.Single(Junction(cleanPlan, CrossoverPlanner.MidrangeTweeter).Take(1));
+        CrossoverCandidate cancellingBest = Assert.Single(Junction(cancellingPlan, CrossoverPlanner.MidrangeTweeter).Take(1));
+
+        // The null at the centre is a real loss the score must report: the plan's power-sum reading for the cancelling
+        // junction is strictly WORSE (smaller) than the clean one's, at the same edges.
+        Assert.NotNull(cleanBest.PowerSumDb);
+        Assert.NotNull(cancellingBest.PowerSumDb);
+        Assert.True(
+            cancellingBest.PowerSumDb < cleanBest.PowerSumDb,
+            $"the centre cancellation did not reach the score: clean {cleanBest.PowerSumDb:F2} dB, " +
+            $"cancelling {cancellingBest.PowerSumDb:F2} dB");
+    }
+
+    // The same junction with the UPPER way inverted on the centre points only: a cancellation at the middle of the head that
+    // leaves each channel's own points intact, so a per-channel grouping cannot see it.
+    private static UpperJunctionInputs CancellingAtCentre(UpperJunctionInputs inputs, int rate)
+    {
+        IReadOnlyList<UpperJunctionPoint> Flip(IReadOnlyList<UpperJunctionPoint> points) =>
+            Array.AsReadOnly(points.Select(point =>
+            {
+                bool centre = WizardPoints.TryCanonical(point.Lower.PointId, out string canonical) &&
+                              canonical is "p1" or "p5" or "p9";
+                if (!centre)
+                {
+                    return point;
+                }
+
+                var values = new System.Numerics.Complex?[point.Upper.Spectrum.Count];
+                for (int i = 0; i < values.Length; i++)
+                {
+                    values[i] = point.Upper.Spectrum.Values[i] is { } value ? -value : null;
+                }
+
+                WayPlant inverted = point.Upper with
+                {
+                    Spectrum = new PointSpectrum(
+                        point.Upper.Spectrum.FrequenciesHz, Array.AsReadOnly(values), rate)
+                };
+                return new UpperJunctionPoint(point.Lower, inverted);
+            }).ToArray());
+
+        return inputs with { Left = Flip(inputs.Left), Right = Flip(inputs.Right) };
+    }
+
     private static PlannerInputs MinimalInputs()
     {
         SubSolveRequest request = SyntheticJunction.Request(

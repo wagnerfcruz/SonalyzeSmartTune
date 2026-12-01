@@ -289,6 +289,12 @@ public static class CrossoverPlanner
     /// <summary>An upper junction was withheld because the junction below it did not resolve the chain (design C3).</summary>
     public const string ChainDependencyCode = "CHAIN_DEPENDENCY_UNRESOLVED";
 
+    /// <summary>Bass pairs the capture gave no leak reading for, so they could not be certified (Req. 15.7).</summary>
+    public const string BassLeakUnmeasuredCode = "BASS_LEAK_UNMEASURED";
+
+    /// <summary>Bass pairs refused because the sub really leaks past the limit over the midbass (Req. 15.7).</summary>
+    public const string BassLeakViolatedCode = "BASS_LEAK_VIOLATED";
+
     /// <summary>The code of an upper junction whose bass protection could not be certified (Req. 15.4).</summary>
     public const string BassProtectionUncertifiedCode = "BASS_PROTECTION_UNCERTIFIED";
 
@@ -891,11 +897,15 @@ public static class CrossoverPlanner
             }
         }
 
-        // The mandatory seeds are always among the short list, even when their reading put them last (Req. 15.3).
+        // The mandatory seeds are among the short list even when their reading put them last (Req. 15.3) — but only the ones
+        // that CROSSED. A seed whose ways do not meet at p5 is unreadable there, exactly like any other pair, and admitting it
+        // on its name alone would put back a pair the band pass above just discarded for having no crossing: the seeds are
+        // subject to the same rule as every survivor.
+        var crossed = new HashSet<string>(atP5.Select(entry => KeyOf(entry.Pair)), StringComparer.Ordinal);
         foreach ((FilterSetting subLp, FilterSetting mbHp) in CrossoverCandidateSpace.BassSeeds(profile))
         {
             var seed = new Pair(subLp, mbHp);
-            if (bandKeys.Add(KeyOf(seed)))
+            if (crossed.Contains(KeyOf(seed)) && bandKeys.Add(KeyOf(seed)))
             {
                 banded.Add(seed);
             }
@@ -914,7 +924,10 @@ public static class CrossoverPlanner
                              profile, (leader.SubLp, leader.MbHp), BassBounds()))
                 {
                     var candidate = new Pair(subLp, mbHp);
-                    if (refinedKeys.Add(KeyOf(candidate)))
+
+                    // A refinement neighbour enters only if it CROSSES at p5 too: widening the short list with a pair the
+                    // lattice cannot read there would spend the full evaluation on a junction that does not exist.
+                    if (crossed.Contains(KeyOf(candidate)) && refinedKeys.Add(KeyOf(candidate)))
                     {
                         refined.Add(candidate);
                     }
@@ -929,6 +942,9 @@ public static class CrossoverPlanner
         var candidates = new List<BassCandidate>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         int evaluated = 0;
+        int uncrossed = 0;
+        int unmeasuredLeak = 0;
+        int violatingLeak = 0;
         int budget = options.BassFullEvaluations ?? shortlisted.Count;
         if (budget > 0)
         {
@@ -945,9 +961,27 @@ public static class CrossoverPlanner
                 SubSolveResult solved = ports.BassSolve(request);
                 foreach (SubCandidate candidate in solved.Top)
                 {
-                    // A candidate whose sub reaches into the midbass's band is not a candidate (Req. 15.7).
-                    if (candidate.Leak is { Leaks: true })
+                    // The leak gate needs THREE facts to certify: the ways cross at a finite frequency, and BOTH of the leak
+                    // readings are finite. A missing reading is NOT a pass — with no leak data the candidate cannot be
+                    // certified, and admitting it would publish a bass junction nobody checked. A real violation and a
+                    // missing reading are counted apart so the log says which happened.
+                    if (!double.IsFinite(candidate.CrossingHz))
                     {
+                        uncrossed++;
+                        continue;
+                    }
+
+                    LeakReading? leak = candidate.Leak;
+                    if (leak is null || !double.IsFinite(leak.PointDb) || !double.IsFinite(leak.WorstBandDb))
+                    {
+                        unmeasuredLeak++;
+                        continue;
+                    }
+
+                    // A candidate whose sub reaches into the midbass's band is not a candidate (Req. 15.7).
+                    if (leak.Leaks)
+                    {
+                        violatingLeak++;
                         continue;
                     }
 
@@ -967,8 +1001,27 @@ public static class CrossoverPlanner
         }
 
         log.Add(budget > 0
-            ? $"Solver completo sobre {evaluated} par(es); {candidates.Count} candidato(s) sem vazamento."
+            ? $"Solver completo sobre {evaluated} par(es); {candidates.Count} candidato(s) sem vazamento" +
+              $" ({violatingLeak} acima do limite, {unmeasuredLeak} sem leitura de vazamento, {uncrossed} sem cruzamento)."
             : "Orçamento do solver completo zerado: a junção do grave não foi avaliada.");
+
+        // The two non-certifications are reported apart, because they call for different user action: a leak above the limit
+        // means the crossover itself is wrong here, while a missing reading means the capture could not measure it.
+        if (unmeasuredLeak > 0)
+        {
+            warnings.Add(new WizardMessage(
+                BassLeakUnmeasuredCode, WizardMessageSeverity.Warning,
+                $"{unmeasuredLeak} par(es) do grave não puderam ser certificados: a captura não deu leitura de vazamento " +
+                "no ponto de escuta.", SubMidbass));
+        }
+
+        if (violatingLeak > 0)
+        {
+            warnings.Add(new WizardMessage(
+                BassLeakViolatedCode, WizardMessageSeverity.Warning,
+                $"{violatingLeak} par(es) do grave foram recusados: o sub passa do limite de vazamento na banda do midbass.",
+                SubMidbass));
+        }
 
         // Ranked by the junction's own rules, so the planner cannot disagree with the solver (Req. 13.4–13.9).
         var byKey = new Dictionary<string, BassCandidate>(StringComparer.Ordinal);
@@ -1654,7 +1707,7 @@ public static class CrossoverPlanner
             string key = $"{KeyOf(lowPass)}|{KeyOf(highPass)}";
             if (!keys.Add(key) ||
                 ScoreUpper(inputs, junction, lowPass, highPass, carriedLowerEdge, rate,
-                    ChainSimulator.BesselCornerScaleOf(profile)) is not { } reading)
+                    ChainSimulator.BesselCornerScaleOf(profile), profile.Grid) is not { } reading)
             {
                 continue;
             }
@@ -2118,16 +2171,17 @@ public static class CrossoverPlanner
         FilterSetting highPass,
         FilterSetting? carriedLowerEdge,
         int rate,
-        double besselCornerScale)
+        double besselCornerScale,
+        DeviceGrid grid)
     {
         IPhaseRotationLaw law = HelixLaw.Instance;
         var lowerChain = new ChannelChain(HighPass: carriedLowerEdge, LowPass: lowPass);
         var upperChain = new ChannelChain(HighPass: highPass);
 
         var pairs = new List<(PointSpectrum Lower, PointSpectrum Upper)>();
-        var earGroups = new List<PowerSumGroup>();
         var sideCounts = new int[2];
         int side = 0;
+        var simulatedByPhysicalPoint = new List<(string Canonical, PointSpectrum Lower, PointSpectrum Upper)>();
         foreach ((IReadOnlyList<UpperJunctionPoint> points, string name) in new[]
                  {
                      (inputs.Left, "esquerdo"), (inputs.Right, "direito")
@@ -2136,21 +2190,72 @@ public static class CrossoverPlanner
             var sidePairs = new List<(PointSpectrum Lower, PointSpectrum Upper)>(points.Count);
             foreach (UpperJunctionPoint point in points)
             {
-                sidePairs.Add((
-                    ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, rate, law, besselCornerScale),
-                    ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, rate, law, besselCornerScale)));
-            }
+                PointSpectrum lower = ChainSimulator.Simulate(point.Lower.Spectrum, lowerChain, rate, law, besselCornerScale);
+                PointSpectrum upper = ChainSimulator.Simulate(point.Upper.Spectrum, upperChain, rate, law, besselCornerScale);
+                sidePairs.Add((lower, upper));
 
-            if (sidePairs.Count > 0)
-            {
-                earGroups.Add(new PowerSumGroup(
-                    name,
-                    Array.AsReadOnly(sidePairs.Select(pair => ArrayOf(pair.Lower)).ToArray()),
-                    Array.AsReadOnly(sidePairs.Select(pair => ArrayOf(pair.Upper)).ToArray())));
+                // The point's PHYSICAL position, when its id names one of the protocol's p1–p9. The ear groups below are
+                // read from these, not from the channel, because an ear does not hear a channel.
+                if (WizardPoints.TryCanonical(point.Lower.PointId, out string canonical))
+                {
+                    simulatedByPhysicalPoint.Add((canonical, lower, upper));
+                }
             }
 
             sideCounts[side++] = sidePairs.Count;
             pairs.AddRange(sidePairs);
+        }
+
+        // The ear groups the design reads the power sum on (Req. 13.11): the left ear (p2–p4), the right ear (p6–p8) and the
+        // centre (p1, p5, p9). Grouping by CHANNEL instead — which the earlier code did — merges the two cars' sides into one
+        // "esquerdo" and one "direito" that each hold a full set of the OTHER ear's points, so a cancellation at the centre of
+        // the head could never be seen: it is split across both channel groups and halves in each. A project whose points are
+        // not the protocol's falls back to the channel grouping with an explicit name, never to an empty set.
+        var earGroups = new List<PowerSumGroup>();
+        if (simulatedByPhysicalPoint.Count > 0)
+        {
+            foreach ((string name, string[] members) in new[]
+                     {
+                         ("esquerdo", new[] { "p2", "p3", "p4" }),
+                         ("direito", new[] { "p6", "p7", "p8" }),
+                         ("central", new[] { "p1", "p5", "p9" })
+                     })
+            {
+                var group = new List<(PointSpectrum Lower, PointSpectrum Upper)>();
+                foreach ((string canonical, PointSpectrum lower, PointSpectrum upper) in simulatedByPhysicalPoint)
+                {
+                    if (Array.IndexOf(members, canonical) >= 0)
+                    {
+                        group.Add((lower, upper));
+                    }
+                }
+
+                if (group.Count > 0)
+                {
+                    earGroups.Add(new PowerSumGroup(
+                        name,
+                        Array.AsReadOnly(group.Select(pair => ArrayOf(pair.Lower)).ToArray()),
+                        Array.AsReadOnly(group.Select(pair => ArrayOf(pair.Upper)).ToArray())));
+                }
+            }
+        }
+        else
+        {
+            // No protocol point names: fall back to the channel sides, the explicit degradation the caller can see in the name.
+            int fallbackCursor = 0;
+            foreach ((int count, string name) in new[] { (sideCounts[0], "esquerdo"), (sideCounts[1], "direito") })
+            {
+                if (count > 0)
+                {
+                    var group = pairs.GetRange(fallbackCursor, count);
+                    earGroups.Add(new PowerSumGroup(
+                        name,
+                        Array.AsReadOnly(group.Select(pair => ArrayOf(pair.Lower)).ToArray()),
+                        Array.AsReadOnly(group.Select(pair => ArrayOf(pair.Upper)).ToArray())));
+                }
+
+                fallbackCursor += count;
+            }
         }
 
         if (pairs.Count == 0)
@@ -2184,22 +2289,37 @@ public static class CrossoverPlanner
 
         // THE MARGIN of the Largura_30 over the junction's own reach (Req. 13.3), and the worst ear group's coherent power
         // sum at the SAME reach above 1 kHz (Req. 13.11).
-        double margin = MarginOf(inputs, junction, lowerChain, upperChain, rate, column, besselCornerScale);
+        double margin = MarginOf(inputs, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid);
 
         double powerSum = double.NaN;
         if (junction.PowerSum && earGroups.Count > 0)
         {
-            powerSum = JunctionMetrics.WorstGroupPowerSumDb(earGroups, frequencies, 0.0, crossing);
+            // The power sum is read across the junction's whole reach, not at 0 ms alone (Req. 13.11): the score must report
+            // the WORST the head can move, so a cancellation that appears a tick either side is caught. The reach is the
+            // junction's own (0.02 ms above 1 kHz) expressed in the profile's delay ticks, and the worst group decides.
+            int reachTicks = Math.Max(1, grid.ToDelayTicks(junction.ReachMs));
+            double worstSum = double.PositiveInfinity;
+            for (int ticks = -reachTicks; ticks <= reachTicks; ticks++)
+            {
+                double shiftMs = grid.DelayMs(ticks);
+                double atShift = JunctionMetrics.WorstGroupPowerSumDb(earGroups, frequencies, shiftMs, crossing);
+                if (double.IsFinite(atShift))
+                {
+                    worstSum = Math.Min(worstSum, atShift);
+                }
+            }
+
+            powerSum = double.IsFinite(worstSum) ? worstSum : double.NaN;
         }
 
         // The per-side score is the junction's own measure: the Margin on both seats below 1 kHz, the power sum above it.
         // The power sum is one number for the pair, so a power-sum junction scores both sides with it.
         double leftScore = junction.PowerSum && double.IsFinite(powerSum)
             ? powerSum
-            : sideCounts[0] > 0 ? MarginOfSide(inputs.Left, junction, lowerChain, upperChain, rate, column, besselCornerScale) : margin;
+            : sideCounts[0] > 0 ? MarginOfSide(inputs.Left, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid) : margin;
         double rightScore = junction.PowerSum && double.IsFinite(powerSum)
             ? powerSum
-            : sideCounts[1] > 0 ? MarginOfSide(inputs.Right, junction, lowerChain, upperChain, rate, column, besselCornerScale) : margin;
+            : sideCounts[1] > 0 ? MarginOfSide(inputs.Right, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid) : margin;
 
         // The predicted sum from that same full chain, on the decision grid; it is resampled to the Grade_Log by the caller.
         IReadOnlyList<CurveValue> sum = MedianSumOf(pairs);
@@ -2214,7 +2334,8 @@ public static class CrossoverPlanner
         ChannelChain upperChain,
         int rate,
         int column,
-        double besselCornerScale)
+        double besselCornerScale,
+        DeviceGrid grid)
     {
         double margin = double.PositiveInfinity;
         foreach ((IReadOnlyList<UpperJunctionPoint> points, _) in new[]
@@ -2227,7 +2348,7 @@ public static class CrossoverPlanner
                 continue;
             }
 
-            margin = Math.Min(margin, MarginOfSide(points, junction, lowerChain, upperChain, rate, column, besselCornerScale));
+            margin = Math.Min(margin, MarginOfSide(points, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid));
         }
 
         return double.IsInfinity(margin) ? 0.0 : margin;
@@ -2241,14 +2362,21 @@ public static class CrossoverPlanner
         ChannelChain upperChain,
         int rate,
         int column,
-        double besselCornerScale)
+        double besselCornerScale,
+        DeviceGrid grid)
     {
-        int reachTicks = Math.Max(1, (int)Math.Round(junction.ReachMs / 0.01));
-        int step = Math.Max(1, reachTicks / 4);
+        // The reach is the junction's own — 0.10 ms below 1 kHz, 0.02 ms above (Req. 13.3, 13.11) — expressed in the PROFILE's
+        // delay ticks. The earlier code hard-coded a 0.01 ms tick, which is the STEG's step but not every device's: on a
+        // device with a coarser step the walk would land between the delays it can dial and report a margin for a shift no
+        // sheet could apply.
+        int reachTicks = Math.Max(1, grid.ToDelayTicks(junction.ReachMs));
         double margin = double.PositiveInfinity;
-        foreach (int ticks in new[] { 0, step, -step, 2 * step, -2 * step, reachTicks, -reachTicks })
+
+        // Every admissible tick within the reach, the centre first: the reach is small (2 ticks at 0.02 ms on a 0.01 ms grid)
+        // and the margin is the WORST of them, so a coarse sample could step over the delay that hurts.
+        for (int ticks = -reachTicks; ticks <= reachTicks; ticks++)
         {
-            double delayMs = ticks * 0.01;
+            double delayMs = grid.DelayMs(ticks);
             double worst = double.PositiveInfinity;
             foreach (UpperJunctionPoint point in points)
             {
