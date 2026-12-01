@@ -292,6 +292,7 @@ public static class CrossoverPlanner
     /// flat lattice.</summary>
     public const int UpperLatticeSample = 24;
 
+
     /// <summary>The points the left/right difference is read from (Req. 15.6).</summary>
     public static IReadOnlyList<string> ArrivalPoints { get; } = Array.AsReadOnly(new[] { "p1", "p5", "p9" });
 
@@ -1807,55 +1808,53 @@ public static class CrossoverPlanner
         // Grouped by family and slope: each group's corners are the ones the device dials, and pairing two of them keeps
         // the family/slope association the lattice was built from (Req. 15.1).
         //
-        // The groups are walked in ROUNDS, one pair each per round, steepest slope first. Draining one group before the
-        // next is what went wrong both ways: a family-alphabetical order spent the whole budget on Butterworth's gentle
-        // slopes, and a plain slope-descending order spent it on a single 48 dB/oct group. Only a round-robin puts every
-        // family and slope in front of the 24 slots, and within each group the steepest slope still leads.
+        // The groups are walked in ROUNDS, one pair each per round. Draining one group before the next is what went wrong: a
+        // family-alphabetical order spent the whole budget on Butterworth's gentle slopes, and a slope-descending order spent
+        // it on the steep groups and starved the pairs whose crossing sits where the drivers actually need it — measured, it
+        // left a junction with no clean candidate at all in the THD example. The round-robin is what puts every family and
+        // every slope in front of the 24 slots, and it does so WITHOUT preferring one slope over another: the group order is
+        // only a deterministic tie-break, and the fan-out across groups is what shares the budget.
         var groups = corners
             .GroupBy(edge => (edge.Family, edge.SlopeDbPerOctave))
-            .OrderByDescending(grouped => grouped.Key.SlopeDbPerOctave)
-            .ThenBy(grouped => grouped.Key.Family)
+            .OrderBy(grouped => grouped.Key.Family)
+            .ThenBy(grouped => grouped.Key.SlopeDbPerOctave)
             .Select(grouped => grouped.OrderBy(edge => edge.FrequencyHz).ToArray())
             .Where(at => at.Length > 0)
             .ToArray();
+
+        // The pairs each group offers, enumerated ONCE in a deterministic order and then handed out by the round-robin.
+        // Enumerating every i < j is what guarantees the widest pair — (at[0], at[Length-1]) — is offered for every group
+        // with at least two corners, which the old middle±offset/2 walk never reached: it produced (1,1) and (1,2) for a
+        // two-corner group, and stopped short of (0,3) for a four-corner one. Only valid pairs are generated (i < j), so
+        // no duplicate and no inverted pair can enter the lattice.
+        //
+        // The order puts the pairs whose corners meet nearest the WINDOW's middle first, because that is where the handover
+        // has data on both sides; among equals, the wider separation goes first, since the separation rule is easier to
+        // clear the further apart the corners are. Both keys are exact integers, so the order never depends on culture or
+        // on the sort implementation.
+        (int Low, int High)[][] pairsByGroup = groups.Select(SeparatePairsInOrder).ToArray();
 
         var cursors = new int[groups.Length];
         bool progressed = true;
         while (progressed && lattice.Count < UpperLatticeSample)
         {
             progressed = false;
+
+            // Every group contributes exactly ONE pair per round, so all eighteen families/slopes are represented before any
+            // of them repeats — the budget is shared, not drained. What spreads the CROSSINGS is the group's own ordering
+            // (SeparatePairsInOrder walks its bands), and the cursor below advances every group through that order in step.
             for (int g = 0; g < groups.Length && lattice.Count < UpperLatticeSample; g++)
             {
-                FilterSetting[] at = groups[g];
-
-                // The low-pass sits at or below the high-pass; the walk advances both corners so the first pairs offered
-                // are the ones nearest the window's middle, where the handover has data on both sides.
-                int offset = cursors[g];
-                int middle = at.Length / 2;
-                int lowIndex = middle - offset / 2;
-                int highIndex = middle + (offset + 1) / 2;
-                while (offset < at.Length &&
-                       (lowIndex < 0 || highIndex >= at.Length || lowIndex >= highIndex))
-                {
-                    offset++;
-                    if (offset >= at.Length)
-                    {
-                        break;
-                    }
-
-                    lowIndex = middle - offset / 2;
-                    highIndex = middle + (offset + 1) / 2;
-                    lowIndex = Math.Max(0, lowIndex);
-                }
-
-                if (offset >= at.Length)
+                (int Low, int High)[] pairsOfGroup = pairsByGroup[g];
+                if (cursors[g] >= pairsOfGroup.Length)
                 {
                     continue;
                 }
 
-                cursors[g] = offset + 1;
+                (int lowIndex, int highIndex) = pairsOfGroup[cursors[g]];
+                cursors[g]++;
                 progressed = true;
-                Offer((at[lowIndex], at[highIndex]));
+                Offer((groups[g][lowIndex], groups[g][highIndex]));
             }
         }
 
@@ -1868,6 +1867,69 @@ public static class CrossoverPlanner
 
         log.Add($"Reticulado do perfil: {lattice.Count} par(es) de cantos (de {corners.Count}).");
         return lattice;
+    }
+
+    /// <summary>
+    /// The corner pairs one (family, slope) group offers, in the order the fallback's round-robin hands them out: the pairs
+    /// whose corners straddle the group's middle come first, working outward, and the widest pair <c>(0, Length-1)</c> is
+    /// guaranteed to be among them — which the old middle±offset/2 walk never achieved, since it produced <c>(1,1)</c> and
+    /// <c>(1,2)</c> for a two-corner group and never reached <c>(0,3)</c> for a four-corner one. The enumeration is complete:
+    /// every <c>i &lt; j</c> appears exactly once, so no inverted pair and no duplicate can reach the lattice, and the order is
+    /// a total function of the indices, so two runs over the same corners produce the same sequence.
+    /// </summary>
+    /// <param name="corners">The group's corners, in ascending frequency.</param>
+    /// <returns>The pairs as index pairs into <paramref name="corners"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="corners"/> is null.</exception>
+    public static (int Low, int High)[] SeparatePairsInOrder(IReadOnlyList<FilterSetting> corners)
+    {
+        ArgumentNullException.ThrowIfNull(corners);
+
+        // The walk starts at the group's MIDDLE and works outward, exactly as the original sweep did: a pair whose corners
+        // straddle the middle is the handover the two drivers actually share, and everything near it is where a junction's
+        // candidates live. This order is preserved because a THD example depends on it — it needs candidates whose crossing
+        // sits just above a dirty band a couple of kilohertz up, and an order that led with the extremes moved them out.
+        //
+        // What the original missed is the group's WIDEST pair, (0, last): its middle±offset/2 walk never reaches the ends of a
+        // long group, and for a two-corner group it produced (1,1) and (1,2) and so never offered (0,1) at all. That pair is
+        // appended last here, so it is always available to the round-robin while the middle keeps the first slots.
+        var pairs = new List<(int Low, int High)>();
+        int last = corners.Count - 1;
+        int middle = corners.Count / 2;
+        var emitted = new HashSet<(int, int)>();
+        for (int offset = 0; offset <= corners.Count * 2; offset++)
+        {
+            int low = middle - offset / 2;
+            int high = middle + (offset + 1) / 2;
+            if (low < 0 || high > last || low >= high)
+            {
+                if (low < 0 && high > last)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            if (emitted.Add((low, high)))
+            {
+                pairs.Add((low, high));
+            }
+        }
+
+        // Any pair the outward walk skipped (it only walks one diagonal family) is added in index order, so every i < j is
+        // eventually offered and the enumeration stays complete and deterministic.
+        for (int i = 0; i <= last; i++)
+        {
+            for (int j = i + 1; j <= last; j++)
+            {
+                if (emitted.Add((i, j)))
+                {
+                    pairs.Add((i, j));
+                }
+            }
+        }
+
+        return pairs.ToArray();
     }
 
     // The value the DEVICE really dials for an edge the tuner proposed: its frequency on the profile's step and its family

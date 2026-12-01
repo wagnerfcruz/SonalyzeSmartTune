@@ -400,6 +400,171 @@ public sealed class CrossoverPlannerExampleTests
                     FactStatus.UserProvided)
                 .With(DeviceFactKeys.SampleRateHz, rate, FactStatus.UserProvided));
 
+    // The fallback (no TuneSides) walks each (family, slope) group's corners in ROUNDS and, within a group, offers the pairs
+    // from the widest inward. This guards the edge that a middle±offset/2 walk got wrong: it produced (1,1) and (1,2) for a
+    // two-corner group — so (0,1) never entered — and stopped short of (0, last) for an even-length group. The widest pair
+    // (at[0], at[last]) must be offered for every group with at least two corners, and no inverted or duplicated pair may be.
+    [Fact]
+    public void TheFallbackWithoutTuneSides_OffersTheWidestPairOfEveryGroup_AndNoInvertedOrDuplicatePair()
+    {
+        // A profile whose mid↔tweeter lattice is exactly [2000, 3000, 4000, 5000] — FOUR corners, an even length, which is the
+        // shape the old middle±offset/2 walk failed: it stopped before (0, last) and so never offered 2000/5000.
+        //
+        // The two-corner shape is checked on the lattice directly, below, and not through Plan: the fallback only runs when
+        // the junction carries NO TuneSides, and a narrow window can only be pinned through ResolveWindow, which needs
+        // TuneSides with magnitudes — the two conditions exclude each other. With the STEG's 1 kHz maximum crossover step the
+        // mid↔tweeter window is never narrower than four corners, so a two-corner GROUP can only arise for a narrower
+        // window than this profile can express; the enumeration that fixes it is the same one the four-corner case exercises.
+        foreach ((double stepHz, double[] expectedCorners) in new (double, double[])[]
+                 {
+                     (1_000.0, [2_000.0, 3_000.0, 4_000.0, 5_000.0])
+                 })
+        {
+            DeviceProfile profile = StepProfile(stepHz);
+            IReadOnlyList<FilterSetting> lattice =
+                CrossoverCandidateSpace.Lattice(profile, JunctionClass.MidTweeter.LowPassBounds);
+            Assert.Equal(expectedCorners, lattice.Select(edge => edge.FrequencyHz).Order().ToArray());
+
+            IReadOnlyList<CrossoverCandidate> candidates = Junction(
+                CrossoverPlanner.Plan(
+                    FallbackInputs(profile.Grid.ProcessorSampleRateHz),
+                    profile,
+                    new PlannerOptions(BassFullEvaluations: 1, UpperSeparationDb: 0.0, TopN: 30)),
+                CrossoverPlanner.MidrangeTweeter);
+
+            Assert.NotEmpty(candidates);
+
+            // The widest pair is the extremes of the group, and it must be among what the plan delivered.
+            double lowest = expectedCorners[0];
+            double highest = expectedCorners[^1];
+            Assert.Contains(
+                candidates,
+                candidate => candidate.LowerLowPass.FrequencyHz == lowest &&
+                             candidate.UpperHighPass.FrequencyHz == highest);
+
+            // No delivered pair is inverted (a low-pass above its high-pass), and no pair of edges is delivered twice.
+            var seen = new HashSet<(double, double)>();
+            foreach (CrossoverCandidate candidate in candidates)
+            {
+                Assert.True(
+                    candidate.LowerLowPass.FrequencyHz <= candidate.UpperHighPass.FrequencyHz,
+                    $"the pair {candidate.LowerLowPass.FrequencyHz} / {candidate.UpperHighPass.FrequencyHz} is inverted");
+                Assert.True(
+                    seen.Add((candidate.LowerLowPass.FrequencyHz, candidate.UpperHighPass.FrequencyHz)),
+                    $"the pair {candidate.LowerLowPass.FrequencyHz} / {candidate.UpperHighPass.FrequencyHz} is delivered twice");
+            }
+        }
+    }
+
+    // The pair enumeration itself, for the group lengths the old middle±offset/2 walk got wrong: two corners (where it produced
+    // (1,1) and (1,2) and never (0,1)), four corners (where it stopped before (0,3)), and an odd length for completeness. Every
+    // group of at least two corners must include (0, last), and no pair may be inverted or repeated.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(6)]
+    [InlineData(9)]
+    public void SeparatePairsInOrder_AlwaysOffersTheWidestPair_AndOnlyValidDistinctPairs(int count)
+    {
+        var corners = new List<FilterSetting>(count);
+        for (int i = 0; i < count; i++)
+        {
+            corners.Add(new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 100.0 + i));
+        }
+
+        IReadOnlyList<(int Low, int High)> pairs =
+            CrossoverPlanner.SeparatePairsInOrder(Array.AsReadOnly(corners.ToArray()));
+
+        // Every unordered pair exactly once: count * (count - 1) / 2, all with low < high.
+        Assert.Equal(count * (count - 1) / 2, pairs.Count);
+        var seen = new HashSet<(int, int)>();
+        foreach ((int low, int high) in pairs)
+        {
+            Assert.True(low < high, $"the pair ({low}, {high}) is inverted or degenerate");
+            Assert.InRange(low, 0, count - 1);
+            Assert.InRange(high, 0, count - 1);
+            Assert.True(seen.Add((low, high)), $"the pair ({low}, {high}) appears twice");
+        }
+
+        // The widest pair is always offered — the guarantee the old middle-walk broke — while the pairs near the middle keep
+        // the first slots, which is the order a THD example depends on.
+        Assert.Contains((0, count - 1), pairs);
+        var middlePartner = (count / 2 - 1, count / 2);
+        if (count >= 2)
+        {
+            Assert.Contains(pairs[0], new[] { middlePartner, (count / 2, count / 2 + 1) });
+        }
+    }
+
+    // The STEG reduced to Linkwitz-Riley 24 dB/oct at one crossover step, so the mid↔tweeter lattice has exactly the corners
+    // the step draws over 1600–5000 Hz.
+    private static DeviceProfile StepProfile(double stepHz) =>
+        DeviceProfile.FromPreset(
+            "steg-ss-dsp12",
+            ProfileOverrides.Empty
+                .With(DeviceFactKeys.FilterGrid,
+                    new[] { new FilterFamilySlopes(CrossoverFilterFamily.LinkwitzRiley, [24]) },
+                    FactStatus.UserProvided)
+                .With(DeviceFactKeys.SampleRateHz, 192_000, FactStatus.UserProvided)
+                .With(DeviceFactKeys.CrossoverFrequencyStepHz, stepHz, FactStatus.UserProvided));
+
+    // Inputs for the FALLBACK path: the mid↔tweeter junction carries NO TuneSides, so the planner uses the profile's own
+    // lattice instead of the tuner. The ways are unit plants on the junction's grid, and the bass junction is a real
+    // low-pass/high-pass pair at 80 Hz so the plan has a reference and does not drown in its own leak gate.
+    private static PlannerInputs FallbackInputs(int rate)
+    {
+        IReadOnlyList<UpperJunctionPoint> unitPoints = UnitOn(JunctionClass.MidTweeter, rate);
+        var junction = new UpperJunctionInputs(JunctionClass.MidTweeter, unitPoints, unitPoints);
+
+        IReadOnlyList<JunctionPoint> bassPoints = BassPairAt(80.0, rate);
+        var side = new JunctionSide(Array.AsReadOnly(bassPoints.ToArray()));
+        return new PlannerInputs(side, side) with { MidTweeter = junction };
+    }
+
+    private static IReadOnlyList<UpperJunctionPoint> UnitOn(JunctionClass junction, int rate)
+    {
+        double[] grid = JunctionReader.GridOf(junction);
+        var values = new System.Numerics.Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            values[i] = System.Numerics.Complex.One;
+        }
+
+        WayPlant plant = new("p1", 0.0, new PointSpectrum(
+            Array.AsReadOnly(grid), Array.AsReadOnly(values), rate));
+        return Array.AsReadOnly(new[] { new UpperJunctionPoint(plant, plant) });
+    }
+
+    private static IReadOnlyList<JunctionPoint> BassPairAt(double cornerHz, int rate)
+    {
+        double[] grid = JunctionReader.GridOf(JunctionClass.Bass);
+        var sub = new System.Numerics.Complex?[grid.Length];
+        var mid = new System.Numerics.Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            sub[i] = CrossoverFilter.Response(
+                new CrossoverSpec(CrossoverKind.LowPass,
+                    LowPassEdge: new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, cornerHz, 24)),
+                grid[i], rate);
+            mid[i] = CrossoverFilter.Response(
+                new CrossoverSpec(CrossoverKind.HighPass,
+                    HighPassEdge: new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, cornerHz, 24)),
+                grid[i], rate) * System.Numerics.Complex.FromPolarCoordinates(
+                    1.0, -Math.Tau * grid[i] * 0.5 / 1000.0);
+        }
+
+        return Array.AsReadOnly(new[]
+        {
+            new JunctionPoint(
+                "p1",
+                new WayPlant("p1", 0.0, new PointSpectrum(
+                    Array.AsReadOnly(grid), Array.AsReadOnly(sub), rate)),
+                new WayPlant("p1", 0.5, new PointSpectrum(
+                    Array.AsReadOnly(grid), Array.AsReadOnly(mid), rate)))
+        });
+    }
+
     // The tuner's view narrowed to the ONE pair this example is about — the ideal coincident Linkwitz-Riley 24 dB/oct at
     // the corner — while everything else the plan does stays real: the separation gate, the acoustic score, the spatial
     // aggregation and the resampling. The bass junction is read exactly at the zero shift rather than by the solver's

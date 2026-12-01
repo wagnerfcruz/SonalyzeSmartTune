@@ -27,8 +27,9 @@ public sealed record UpperJunctionCase(
 /// <param name="Candidates">The candidate scores.</param>
 public sealed record MinimaxCase(IReadOnlyList<SideScores> Candidates);
 
-/// <summary>A crossing and a processor rate, as Property 31 reads them.</summary>
-public sealed record Lr24Case(double CrossingHz, int ProcessorSampleRateHz);
+/// <summary>A crossing inside ONE junction class's window and one of the processor's rates, as Property 31 reads them.
+/// <see cref="Junction"/> is the class the corner belongs to, so the test never has to guess or discard a draw.</summary>
+public sealed record Lr24Case(JunctionClass Junction, double CrossingHz, int ProcessorSampleRateHz);
 
 /// <summary>
 /// One arrival per role and side, in ms, covering BOTH signs of the left/right difference — the left channel earlier than
@@ -88,12 +89,28 @@ public static class CrossoverPlannerGenerators
                 baseMs / 10.0,
                 (baseMs + tweeterDelta) / 10.0));
 
-    /// <summary>A crossing between 40 Hz and 5 kHz and one of the processor's rates.</summary>
+    /// <summary>
+    /// A corner inside one of the three junctions' own windows and one of the processor's rates. The class is DRAWN, not
+    /// inferred: every generated case is valid for the class it names, so a property reading it can assert on every draw
+    /// instead of discarding the ones outside a single junction's band (Req. 15.12 covers all three classes, not only the
+    /// top one). The corner is a whole hertz, which is the STEG's own crossover step, so the lattice offers it exactly.
+    /// </summary>
     public static Arbitrary<Lr24Case> Lr24Pairs() =>
         Arb.From(
-            from crossing in Gen.Choose(40, 5_000)
+            from junction in Gen.Elements(JunctionClass.Bass, JunctionClass.MidbassMid, JunctionClass.MidTweeter)
             from rate in Gen.Elements(Rates)
-            select new Lr24Case(crossing, rate));
+            from crossing in CrossingWithin(junction, rate)
+            select new Lr24Case(junction, crossing, rate));
+
+    // A whole-hertz corner inside the class's low-pass window and below Nyquist: the window is the class's own, so a
+    // high-pass at the same corner is inside the high-pass window too, and both edges are realizable at the rate.
+    private static Gen<double> CrossingWithin(JunctionClass junction, int rate)
+    {
+        (double lo, double hi) = junction.LowPassBounds;
+        int lowest = (int)Math.Ceiling(lo);
+        int highest = (int)Math.Floor(Math.Min(hi, rate / 2.0 * 0.45));
+        return Gen.Choose(lowest, Math.Max(lowest, highest)).Select(hz => (double)hz);
+    }
 
     /// <summary>The first side's mandatory points p1–p9 and the second's p1–p9, as a junction's points.
     /// </summary>

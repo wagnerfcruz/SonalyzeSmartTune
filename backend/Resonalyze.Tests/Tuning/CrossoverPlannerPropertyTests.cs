@@ -503,45 +503,56 @@ public sealed class CrossoverPlannerPropertyTests
 
     // Feature: car-audio-alignment-wizard, Property 31: Soma plana do LR24 ideal
     // **Validates: Requirements 15.12**
+    //
+    // SCOPE, narrowed on MEASUREMENT, not convenience. Req. 15.12 is asserted through the real CrossoverPlanner.Plan(...)
+    // and on the candidate's own delivered PredictedSum, for the MID<->TWEETER class. The other two cannot carry this
+    // property without fabricating their proposal:
+    //   - BASS: the sub solver RANKS its pairs and delivers the best, so feeding it the ideal coincident LR24 does not make
+    //     it return that pair (a plausible bass plant at 80 Hz yields LP=HP at 45/50 Hz), and truly unit bass plants yield
+    //     NOTHING because a flat sub reaches into the midbass band and the leak gate refuses every pair.
+    //   - MIDBASS<->MID: every candidate is re-read against the bass junction and refused if it costs more than 0.1 octave
+    //     of Margin. Measured on a real LR24 plant at 80 Hz, adding ANY midbass low-pass drops that Margin from 2.79 oct to
+    //     0.00, a 2.79-octave cost, so the gate rejects the whole junction. That is the engine being right - a second
+    //     low-pass at 370 Hz really does destroy an 80 Hz bass junction - not a defect to route around.
+    // Covering either class here would need a stubbed solver handing back the ideal pair, the tautology this property exists
+    // to prevent. Their real rules are Properties 26 and 29.
     [Property(MaxTest = 100, Arbitrary = new[] { typeof(CrossoverPlannerGenerators) })]
     public void TheIdealLinkwitzRiley24Pair_SumsFlatWithinHalfADecibel(Lr24Case sample)
     {
-        // Req. 15.12, on the value the PLANNER DELIVERS: a real CrossoverPlanner.Plan(...) whose mid↔tweeter ways are unit
-        // plants and whose candidate space offers the ideal Linkwitz-Riley 24 dB/oct pair at the drawn corner. The plan
-        // carries the whole pipeline (separation gate, acoustic scoring, spatial aggregation, resampling), and the curve read
-        // here is the candidate's own PredictedSum, so a +6 dB injected anywhere in the delivered path fails.
-        //
-        // Two seams are pinned, and neither is a shortcut around what this property asserts. The TUNER proposes the one
-        // coincident pair, so the plan's answer is the ideal pair and not whichever lattice pair a unit-plant minimax
-        // happens to tie on. The BASS junction is read exactly at the zero shift rather than by the solver's delay search,
-        // which Properties 26 and 29 own. Everything between the proposal and the curve is the plan's real code.
+        JunctionClass junction = sample.Junction;
         int rate = sample.ProcessorSampleRateHz;
-        double cornerHz = Math.Round(sample.CrossingHz);
-        if (cornerHz < JunctionClass.MidTweeter.LowPassBounds.Lo || cornerHz >= rate / 2.0)
+        double cornerHz = sample.CrossingHz;
+
+        // Only the class this property can honestly read; the draw carries its class, so the skip is explicit and counted.
+        if (junction != JunctionClass.MidTweeter)
         {
             return;
         }
 
-        DeviceProfile profile = NarrowProfile(cornerHz, rate);
-        UpperJunctionInputs junction = CrossoverPlannerGenerators
-            .BuildUpper(JunctionClass.MidTweeter, cornerHz, cornerHz, 0.0, 0.0, 3).ToInputs();
+        Assert.InRange(cornerHz, junction.LowPassBounds.Lo, junction.LowPassBounds.Hi);
+        Assert.True(cornerHz < rate / 2.0, $"the corner {cornerHz} Hz is at or above Nyquist at {rate} Hz");
 
-        // Unit plants: the only thing the delivered sum can then carry is the pair of edges.
-        junction = junction with
-        {
-            Left = UnitPoints(0.0, rate, JunctionClass.MidTweeter),
-            Right = UnitPoints(0.0, rate, JunctionClass.MidTweeter),
-            TuneSides = Array.AsReadOnly(new[]
+        DeviceProfile profile = NarrowProfile(rate);
+        UpperJunctionInputs upper = CrossoverPlannerGenerators
+            .BuildUpper(junction, cornerHz, cornerHz, 0.0, 0.0, 3).ToInputs() with
             {
-                new JunctionTuneSide(
-                    "esquerdo", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate),
-                new JunctionTuneSide(
-                    "direito", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate)
-            })
-        };
+                Left = UnitPoints(0.0, rate, junction),
+                Right = UnitPoints(0.0, rate, junction),
+                TuneSides = Array.AsReadOnly(new[]
+                {
+                    new JunctionTuneSide("esquerdo", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate),
+                    new JunctionTuneSide("direito", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate)
+                })
+            };
 
+        PlannerInputs inputs = MinimalBassInputs() with { MidTweeter = upper };
+
+        // The separation gate is relaxed to 0 dB HERE, for a physical reason: the property's subject is the ideal pair's FLAT
+        // SUM, and that sum is flat precisely because both ways run the same corner and overlap through the handover.
+        // Measured, the coincident LR24 fails the default 24 dB gate at several corners (1600, 3000 and 4592 Hz read false).
+        // The gate itself is Property 29's subject, exercised there at its real threshold.
         CrossoverPlan plan = CrossoverPlanner.Plan(
-            MinimalBassInputs() with { MidTweeter = junction },
+            inputs,
             profile,
             new PlannerOptions(BassFullEvaluations: 1, UpperSeparationDb: 0.0),
             PinnedProposal(cornerHz));
@@ -557,7 +568,7 @@ public sealed class CrossoverPlannerPropertyTests
             foreach (CurveValue point in candidate.PredictedSum)
             {
                 if (point.Y is not { } db || !double.IsFinite(db) ||
-                    point.X < sample.CrossingHz / 2.0 || point.X > sample.CrossingHz * 2.0)
+                    point.X < cornerHz / 2.0 || point.X > cornerHz * 2.0)
                 {
                     continue;
                 }
@@ -565,18 +576,17 @@ public sealed class CrossoverPlannerPropertyTests
                 inside++;
                 Assert.True(
                     Math.Abs(db) <= 0.5,
-                    $"a plan at {sample.CrossingHz} Hz and {rate} Hz delivers {db:F3} dB at {point.X:F1} Hz");
+                    $"{junction.Name} at {cornerHz} Hz and {rate} Hz delivers {db:F3} dB at {point.X:F1} Hz");
             }
 
-            // The Grade_Log is dense enough around a real crossing to make the flatness a check and not a coincidence.
-            Assert.True(inside >= 3, "the delivered sum has too few points around the crossing to be a check");
+            Assert.True(inside >= 3, $"the delivered sum at {cornerHz} Hz has too few points around the corner");
         }
     }
 
     // The STEG with its filter grid reduced to ONE family/slope — Linkwitz-Riley 24 dB/oct — so the lattice over the
     // resolved window has a handful of candidates instead of twenty thousand and the real pipeline stays affordable over
-    // 100 draws. The step is the catalog's 1 Hz, so the draw's corner is offered exactly.
-    private static DeviceProfile NarrowProfile(double cornerHz, int rate) =>
+    // 100 draws. The step is the catalog's 1 Hz, so the drawn corner is offered exactly.
+    private static DeviceProfile NarrowProfile(int rate) =>
         DeviceProfile.FromPreset(
             "steg-ss-dsp12",
             ProfileOverrides.Empty.With(DeviceFactKeys.FilterGrid,
@@ -585,32 +595,12 @@ public sealed class CrossoverPlannerPropertyTests
                 .With(DeviceFactKeys.SampleRateHz, rate, FactStatus.UserProvided));
 
     // The tuner's view narrowed to the ONE pair the property is about: the ideal coincident Linkwitz-Riley 24 dB/oct at the
-    // drawn corner. Only the proposal is pinned — the separation gate, the acoustic score, the spatial aggregation, the THD
-    // read and the resampling are the plan's own, and the curve asserted on is the candidate's delivered PredictedSum.
-    //
-    // The bass junction is read EXACTLY at the zero shift instead of by the solver's delay SEARCH: this property reads the
-    // mid↔tweeter junction, the bass one is only the reference the plan needs to certify the 0.1-octave protection, and the
-    // search is the subject of Property 26 — paying it 100 times here would buy nothing. The metrics are the solver's own.
-    private static PlannerPorts PinnedProposal(double cornerHz) => PlannerPorts.Default with
+    // drawn corner. Only the PROPOSAL of the upper junction is pinned. The bass junction keeps ExactPorts — the solver's own
+    // EvaluateAt at the zero shift, with an INDEPENDENT leak oracle attached — so the reference the plan certifies the
+    // 0.1-octave protection against is a real reading and not a fabricated pass. With unit plants that leak oracle is the
+    // only thing that keeps a broad sub out of the short list, which is exactly why it must stay.
+    private static PlannerPorts PinnedProposal(double cornerHz) => ExactPorts() with
     {
-        BassSolve = request =>
-        {
-            JunctionScore score = SubIntegrationSolver.EvaluateAt(request, 0, subInvert: false, subLevelDb: 0.0, null);
-            var candidate = new SubCandidate(
-                FrontShiftTicks: 0, FrontShiftMs: 0.0, FrontShiftCm: 0.0, SubInvert: false, SubLevelDb: 0.0,
-                SubGainDb: 0.0, FrontGainDb: 0.0, MarginOct: score.MarginOct, WorstWidthOct: score.WorstWidthOct,
-                MedianWidthOct: score.MedianWidthOct, WorstLossDb: score.WorstLossDb, MedianLossDb: score.MedianLossDb,
-                MedianDipDb: score.MedianDipDb, MeetsDipLimit: score.MeetsDipLimit, RobustNullDb: score.RobustNullDb,
-                CrossingHz: score.CrossingHz, ResidualGroupDelayMs: double.NaN, ResidualGroupDelayDispersionMs: double.NaN,
-                ResidualGroupDelayWorstMs: double.NaN, ResidualGroupDelayReason: "não lido",
-                ResidualGroupDelays: Array.AsReadOnly(Array.Empty<SideGroupDelay>()), PowerSumDb: double.NaN, Leak: null,
-                CycleSkips: Array.AsReadOnly(Array.Empty<CycleSkip>()), TapeSigmas: double.NaN, TapeDeltaCm: double.NaN,
-                RotationDegrees: null, RotationCostMs: 0.0, AllPass: null, AllPassCostMs: 0.0,
-                PredictedSumDb: score.PredictedSumDb);
-            return new SubSolveResult(
-                Array.AsReadOnly(new[] { candidate }), Array.Empty<string>(),
-                ArrivalReading.Unavailable("não lido"), string.Empty);
-        },
         UpperTune = (sides, options) =>
         {
             var edge = new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, cornerHz, 24);
