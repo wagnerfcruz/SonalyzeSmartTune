@@ -588,7 +588,10 @@ public static class CrossoverPlanner
             return false;
         }
 
-        double crossing = simulated[0].Lower.FrequenciesHz[column];
+        // The crossing's frequency interpolated in log(f) between the bins that straddle it, not the right-hand bin's own
+        // frequency: the rule reads at fx/2 and 2·fx, so a sixth-of-an-octave grid error in fx becomes a full third of an
+        // octave of error in where the levels are read.
+        double crossing = InterpolatedCrossing(simulated, column);
         double span = Math.Pow(2.0, octaves);
         foreach (double hz in new[] { crossing / span, crossing * span })
         {
@@ -806,9 +809,7 @@ public static class CrossoverPlanner
         for (int i = 0; i < pairs.Count; i++)
         {
             (FilterSetting subLp, FilterSetting mbHp) = pairs[i];
-            crossings[i] = plantCache.CrossingColumn(subLp, mbHp) is { } column && column >= 0
-                ? plantCache.Frequencies[column]
-                : double.NaN;
+            crossings[i] = plantCache.CrossingFrequencyHz(subLp, mbHp);
 
             // The two edges' responses at the pair's own three shape points come from the cache, so the shape costs no
             // biquad evaluation here: only the pair's own arithmetic. Read on the serial pass, like the crossing.
@@ -1408,11 +1409,62 @@ public static class CrossoverPlanner
                 crossingSeen = new int[count];
                 crossingLowerDb = new double[count];
                 crossingZeroDb = new double[count];
+                crossingPower = new double[count];
             }
 
             return CrossingColumnOf(
                 SubLowPass(subLowPass), MidbassHighPass(midbassHighPass), Frequencies, JunctionClass.Bass,
-                crossingDifferences, crossingSeen!, crossingLowerDb!, crossingZeroDb!);
+                crossingDifferences, crossingSeen!, crossingLowerDb!, crossingZeroDb!, crossingPower!);
+        }
+
+        // The crossing's FREQUENCY, interpolated in log(f) between the two valid bins that straddle it (Req. 15.8's read).
+        // CrossingIndex names the bin at which the upper way has just overtaken the lower one; the true crossing lies between
+        // that bin and the previous valid one, and taking the bin's own frequency would quantize the crossing to the grid —
+        // up to a sixth of an octave at the low end, which is exactly where the separation rule reads fx/2 and 2·fx for its
+        // 24 dB. A bin where the difference is exactly zero is the crossing itself. NaN when the ways never cross.
+        public double CrossingFrequencyHz(FilterSetting subLowPass, FilterSetting midbassHighPass)
+        {
+            if (CrossingColumn(subLowPass, midbassHighPass) is not { } column || column < 0)
+            {
+                return double.NaN;
+            }
+
+            IReadOnlyList<double> frequencies = Frequencies;
+            double here = crossingLowerDb![column];
+            if (!double.IsFinite(here))
+            {
+                return frequencies[column];
+            }
+
+            if (here == 0.0)
+            {
+                return frequencies[column];
+            }
+
+            // The nearest valid bin BEFORE this one; a crossing is only reported after a non-negative reading, so it exists.
+            int previous = column - 1;
+            while (previous >= 0)
+            {
+                double there = crossingLowerDb![previous];
+                if (double.IsFinite(there))
+                {
+                    // ln(fx) = ln(f0) + d0 / (d0 - d1) · (ln(f1) − ln(f0)), with d0 at the previous bin and d1 here.
+                    double d0 = there;
+                    double d1 = here;
+                    if (d0 - d1 != 0.0)
+                    {
+                        double logFx = Math.Log(frequencies[previous]) +
+                                       (d0 / (d0 - d1)) * (Math.Log(frequencies[column]) - Math.Log(frequencies[previous]));
+                        return Math.Exp(logFx);
+                    }
+
+                    return frequencies[column];
+                }
+
+                previous--;
+            }
+
+            return frequencies[column];
         }
 
         // The crossing read's scratch, held by the cache and reused for every pair: the lattice brings 39 000 pairs, and
@@ -1421,6 +1473,7 @@ public static class CrossoverPlanner
         private int[]? crossingSeen;
         private double[]? crossingLowerDb;
         private double[]? crossingZeroDb;
+        private double[]? crossingPower;
 
         private Complex[][] Values(string slot, FilterSetting edge, bool highPass)
         {
@@ -1459,7 +1512,8 @@ public static class CrossoverPlanner
     // zeros, so it is shared and never rebuilt.
     private static int CrossingColumnOf(
         Complex[][] lower, Complex[][] upper, IReadOnlyList<double> frequencies, JunctionClass junction,
-        double[] differencesBuffer, int[] seenBuffer, double[] lowerDbBuffer, double[] zeroDbBuffer)
+        double[] differencesBuffer, int[] seenBuffer, double[] lowerDbBuffer, double[] zeroDbBuffer,
+        double[] seenPowerBuffer)
     {
         int count = frequencies.Count;
         if (count == 0 || lower.Length == 0)
@@ -1470,8 +1524,16 @@ public static class CrossoverPlanner
         double[] differences = differencesBuffer;
         int[] seen = seenBuffer;
         double[] lowerDb = lowerDbBuffer;
+        double[] seenPower = seenPowerBuffer;
         Array.Clear(differences, 0, count);
         Array.Clear(seen, 0, count);
+        Array.Clear(seenPower, 0, count);
+
+        // The crossing is read on the ratio of the SUMMED POWERS across the points, not on the mean of per-point dB ratios.
+        // The two differ whenever the points disagree: averaging 20·log10(a/b) lets a quiet point's ratio weigh as much as a
+        // loud one, and it is not the quantity the solver reads. The solver sums |a|² and |b|² over the same points and takes
+        // 10·log10(sum|a|² / sum|b|²) (SubIntegrationSolver's own crossing read), so the planner's short list and the plan's
+        // full evaluation now agree on where the ways meet.
         for (int p = 0; p < lower.Length && p < upper.Length; p++)
         {
             Complex[] a = lower[p];
@@ -1485,14 +1547,17 @@ public static class CrossoverPlanner
                     continue;
                 }
 
-                differences[i] += 20.0 * Math.Log10(am / bm);
+                differences[i] += am * am;
+                seenPower[i] += bm * bm;
                 seen[i]++;
             }
         }
 
         for (int i = 0; i < count; i++)
         {
-            lowerDb[i] = seen[i] > 0 ? differences[i] / seen[i] : double.NaN;
+            lowerDb[i] = seen[i] > 0 && differences[i] > 0.0 && seenPower[i] > 0.0
+                ? 10.0 * Math.Log10(differences[i] / seenPower[i])
+                : double.NaN;
         }
 
         int first = FirstAtOrAbove(frequencies, junction.CrossingWindow.Lo);
@@ -2611,7 +2676,8 @@ public static class CrossoverPlanner
 
         IReadOnlyList<double> frequencies = pairs[0].Lower.FrequenciesHz;
         int count = frequencies.Count;
-        var differences = new double[count];
+        var lowerPower = new double[count];
+        var upperPower = new double[count];
         var seen = new int[count];
         foreach ((PointSpectrum lower, PointSpectrum upper) in pairs)
         {
@@ -2624,7 +2690,10 @@ public static class CrossoverPlanner
                     continue;
                 }
 
-                differences[i] += 20.0 * Math.Log10(a / b);
+                // Summed POWERS, as the solver reads its crossing: the ratio of the summed |a|² and |b|², not the mean of
+                // per-point dB ratios, which would weigh a quiet point's ratio like a loud one.
+                lowerPower[i] += a * a;
+                upperPower[i] += b * b;
                 seen[i]++;
             }
         }
@@ -2633,7 +2702,11 @@ public static class CrossoverPlanner
         var upperDb = new double[count];
         for (int i = 0; i < count; i++)
         {
-            lowerDb[i] = seen[i] > 0 ? differences[i] / seen[i] : double.NaN;
+            // CrossingIndex compares lowerDb against upperDb; carrying the summed-power ratio on the LOWER side and zero on
+            // the upper keeps its "difference descends through zero" test reading exactly that ratio.
+            lowerDb[i] = seen[i] > 0 && lowerPower[i] > 0.0 && upperPower[i] > 0.0
+                ? 10.0 * Math.Log10(lowerPower[i] / upperPower[i])
+                : double.NaN;
             upperDb[i] = 0.0;
         }
 
@@ -2649,21 +2722,125 @@ public static class CrossoverPlanner
         return (center / 4.0, Math.Min(center * 4.0, 20_000.0));
     }
 
+    // A way's level at an arbitrary frequency, interpolated LINEARLY IN log(f) between the two valid neighbours that bracket
+    // it. Reading the nearest bin instead put up to a sixth of an octave of grid error into both sides of the separation rule,
+    // which reads at exactly fx/2 and 2·fx — the two frequencies furthest from a bin centre on a 1/6-octave grid. The
+    // interpolation is on the dB values, which is how the display grid and the design's own reads treat level against log
+    // frequency. Outside the spectrum's range the nearest end is returned unchanged; a null neighbour makes the reading NaN
+    // rather than inventing a level.
+    // The crossing's frequency interpolated in log(f) between the bin at `column` and the nearest valid bin before it, on the
+    // SAME summed-power ratio the column was found with: the ratio of the summed |a|² to the summed |b|² across the points,
+    // in dB. Building the interpolation on a different difference (a per-point mean, say) would place the crossing where no
+    // crossing is — measured, the per-point form put an ideal LR24 pair's crossing at 2181 Hz instead of 2000 Hz, and the
+    // separation rule then read its 24 dB at 1090/4362 Hz rather than 1000/4000 Hz. The bin's own frequency is returned when
+    // no earlier valid bin exists or the reading there is exactly zero.
+    private static double InterpolatedCrossing(
+        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs, int column)
+    {
+        PointSpectrum first = pairs[0].Lower;
+        IReadOnlyList<double> frequencies = first.FrequenciesHz;
+        int count = frequencies.Count;
+
+        // The exact quantity CrossingColumnOf ranks: 10·log10(sum|a|² / sum|b|²), NaN when a bin carries no usable energy.
+        double RoundDifference(int index)
+        {
+            double lowerPower = 0.0;
+            double upperPower = 0.0;
+            foreach ((PointSpectrum lower, PointSpectrum upper) in pairs)
+            {
+                if (index < lower.Count && index < upper.Count &&
+                    lower.Values[index] is { } a && upper.Values[index] is { } b)
+                {
+                    double am = a.Magnitude;
+                    double bm = b.Magnitude;
+                    if (am > 0.0 && bm > 0.0)
+                    {
+                        lowerPower += am * am;
+                        upperPower += bm * bm;
+                    }
+                }
+            }
+
+            return lowerPower > 0.0 && upperPower > 0.0 ? 10.0 * Math.Log10(lowerPower / upperPower) : double.NaN;
+        }
+
+        double here = RoundDifference(column);
+        if (!double.IsFinite(here))
+        {
+            return frequencies[Math.Min(column, count - 1)];
+        }
+
+        if (here == 0.0)
+        {
+            return frequencies[column];
+        }
+
+        for (int previous = column - 1; previous >= 0; previous--)
+        {
+            double there = RoundDifference(previous);
+            if (!double.IsFinite(there))
+            {
+                continue;
+            }
+
+            if (there - here == 0.0)
+            {
+                return frequencies[column];
+            }
+
+            double logFx = Math.Log(frequencies[previous]) +
+                           (there / (there - here)) * (Math.Log(frequencies[column]) - Math.Log(frequencies[previous]));
+            return Math.Exp(logFx);
+        }
+
+        return frequencies[column];
+    }
+
     private static double MagnitudeAt(PointSpectrum spectrum, double hz)
     {
-        int best = -1;
-        double bestDistance = double.PositiveInfinity;
+        if (spectrum.Count == 0)
+        {
+            return double.NaN;
+        }
+
+        double logHz = Math.Log(hz);
+        int after = -1;
         for (int i = 0; i < spectrum.Count; i++)
         {
-            double distance = Math.Abs(Math.Log(spectrum.FrequenciesHz[i] / hz));
-            if (distance < bestDistance)
+            if (spectrum.FrequenciesHz[i] >= hz)
             {
-                bestDistance = distance;
-                best = i;
+                after = i;
+                break;
             }
         }
 
-        return best < 0 ? double.NaN : spectrum[best].MagnitudeDb;
+        if (after < 0)
+        {
+            return spectrum[spectrum.Count - 1].MagnitudeDb;
+        }
+
+        if (after == 0)
+        {
+            return spectrum[0].MagnitudeDb;
+        }
+
+        int before = after - 1;
+        double lowDb = spectrum[before].MagnitudeDb;
+        double highDb = spectrum[after].MagnitudeDb;
+        if (!double.IsFinite(lowDb) || !double.IsFinite(highDb))
+        {
+            return double.NaN;
+        }
+
+        double logLow = Math.Log(spectrum.FrequenciesHz[before]);
+        double logHigh = Math.Log(spectrum.FrequenciesHz[after]);
+        if (!(logHigh > logLow))
+        {
+            return lowDb;
+        }
+
+        double position = (logHz - logLow) / (logHigh - logLow);
+        return lowDb + (highDb - lowDb) * position;
     }
 
     private static Complex[] Shift(IReadOnlyList<Complex> values, IReadOnlyList<double> frequencies, double delayMs)

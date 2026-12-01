@@ -554,7 +554,7 @@ public sealed class CrossoverPlannerPropertyTests
         CrossoverPlan plan = CrossoverPlanner.Plan(
             inputs,
             profile,
-            new PlannerOptions(BassFullEvaluations: 1, UpperSeparationDb: 0.0),
+            new PlannerOptions(BassFullEvaluations: 1),
             PinnedProposal(cornerHz));
 
         IReadOnlyList<CrossoverCandidate> candidates = Junction(plan, CrossoverPlanner.MidrangeTweeter);

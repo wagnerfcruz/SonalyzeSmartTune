@@ -354,7 +354,7 @@ public sealed class CrossoverPlannerExampleTests
         CrossoverPlan plan = CrossoverPlanner.Plan(
             MinimalInputs() with { MidTweeter = junction },
             narrow,
-            new PlannerOptions(BassFullEvaluations: 1, UpperSeparationDb: 0.0),
+            new PlannerOptions(BassFullEvaluations: 1),
             PinnedProposal(cornerHz));
         CrossoverCandidate candidate = Assert.Single(
             Junction(plan, CrossoverPlanner.MidrangeTweeter).Take(1));
@@ -429,7 +429,7 @@ public sealed class CrossoverPlannerExampleTests
                 CrossoverPlanner.Plan(
                     FallbackInputs(profile.Grid.ProcessorSampleRateHz),
                     profile,
-                    new PlannerOptions(BassFullEvaluations: 1, UpperSeparationDb: 0.0, TopN: 30)),
+                    new PlannerOptions(BassFullEvaluations: 1, TopN: 30)),
                 CrossoverPlanner.MidrangeTweeter);
 
             Assert.NotEmpty(candidates);
