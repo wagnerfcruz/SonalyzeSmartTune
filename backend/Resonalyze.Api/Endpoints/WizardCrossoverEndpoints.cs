@@ -214,17 +214,21 @@ public static partial class WizardEndpoints
 
         // The midbass's declared filters are its own side's; the solver's shared pair carries the left one, as the
         // sub-candidates endpoint does (Req. 14.1, 14.6).
+        //
+        // A side with NOTHING declared keeps Filters null, never MidbassFilters(null, null): the solver prefers a side's
+        // own pair over the request's shared one, so an empty pair would mask the candidate's high-pass and the bass
+        // simulation would run with no midbass high-pass at all.
         ChannelConfig? leftMidbassConfig = project.ChannelConfigFor(versionId, leftMidbass.ChannelId);
         ChannelConfig? rightMidbassConfig = project.ChannelConfigFor(versionId, rightMidbass.ChannelId);
         JunctionSide leftBassSide = leftBass.Side with
         {
             SideDelayMs = leftMidbassConfig?.DelayMs ?? 0.0,
-            Filters = new MidbassFilters(leftMidbassConfig?.HighPass, leftMidbassConfig?.LowPass)
+            Filters = DeclaredFiltersOf(leftMidbassConfig)
         };
         JunctionSide rightBassSide = rightBass.Side with
         {
             SideDelayMs = rightMidbassConfig?.DelayMs ?? 0.0,
-            Filters = new MidbassFilters(rightMidbassConfig?.HighPass, rightMidbassConfig?.LowPass)
+            Filters = DeclaredFiltersOf(rightMidbassConfig)
         };
 
         // The upper junctions are built only when the project has both of their drivers on both sides; a project without
@@ -360,6 +364,13 @@ public static partial class WizardEndpoints
             StatusCodes.Status400BadRequest, $"Junção {name} indisponível", CrossoversJunctionUnavailableCode,
             $"A junção {name} perdeu todas as capturas: {detail}");
     }
+
+    // The side's declared filters, or null when NOTHING is declared. An empty pair would be preferred by the solver over
+    // the shared one and hide the candidate's high-pass, so "nothing declared" must stay "no side pair at all".
+    private static MidbassFilters? DeclaredFiltersOf(ChannelConfig? config) =>
+        config is { HighPass: null, LowPass: null } || config is null
+            ? null
+            : new MidbassFilters(config.HighPass, config.LowPass);
 
     // The refusals that belong to the bass junction: the sub's own and both midbasses', never the upper drivers'.
     private static List<SideRefusal> BassRefusalsOf(

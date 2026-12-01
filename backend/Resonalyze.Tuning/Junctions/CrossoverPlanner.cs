@@ -908,7 +908,13 @@ public static class CrossoverPlanner
                         continue;
                     }
 
-                    string key = $"{KeyOf(pair)}|{candidate.FrontShiftTicks}|{candidate.SubInvert}|{candidate.SubLevelDb:F3}";
+                    // The candidate's identity carries its PHASE control as well as its delay, polarity and level: two
+                    // candidates that differ only by a rotation or an all-pass are different chains, and collapsing them into
+                    // one key would silently drop one of them from the ranking.
+                    string key =
+                        $"{KeyOf(pair)}|{candidate.FrontShiftTicks}|{candidate.SubInvert}|{candidate.SubLevelDb:F3}" +
+                        $"|{candidate.RotationDegrees?.ToString("F3", System.Globalization.CultureInfo.InvariantCulture) ?? "-"}" +
+                        $"|{candidate.AllPass?.FrequencyHz.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) ?? "-"}";
                     if (seen.Add(key))
                     {
                         candidates.Add(new BassCandidate(pair, candidate, key));
@@ -1032,11 +1038,18 @@ public static class CrossoverPlanner
     private static (double Lo, double Hi) BassBounds() =>
         (JunctionClass.Bass.LowPassBounds.Lo, JunctionClass.Bass.HighPassBounds.Hi);
 
+    // The bass request for one candidate pair, with the candidate's OWN edges as the effective filters on BOTH ways.
+    //
+    // SubIntegrationSolver prefers a side's own Filters over the request's shared pair (SimulateSides). So a side carrying
+    // a pre-existing pair — the endpoint fills it from the channel's declared config, which is MidbassFilters(null, null)
+    // when nothing is declared — would mask the candidate's midbass high-pass and leave the solver simulating no high-pass
+    // at all. The request therefore carries the pair in Filters AND rewrites each side with the same effective filters, so
+    // both paths agree: the side's own delay is kept, and the side's filters become exactly the ones this candidate dials.
     private static SubSolveRequest BassRequest(
         Pair pair, PlannerInputs inputs, DeviceProfile profile, PlannerOptions options) =>
         new(
-            Left: inputs.BassLeft,
-            Right: inputs.BassRight,
+            Left: WithCandidateFilters(inputs.BassLeft, pair),
+            Right: WithCandidateFilters(inputs.BassRight, pair),
             Filters: new SubFilters(
                 SubHighPass: null,
                 SubLowPass: pair.SubLp,
@@ -1048,6 +1061,15 @@ public static class CrossoverPlanner
             JunctionClass: JunctionClass.Bass,
             TargetDb: inputs.TargetDb,
             TopN: options.TopN);
+
+    // One side with the candidate's high-pass made explicit where the side does not already state one. A side WITH declared
+    // filters keeps them — they are the car's own crossover, which the candidate is not allowed to overwrite — while a side
+    // with none gets the candidate's, so the solver cannot fall back to an empty pair and simulate no high-pass at all. The
+    // side's own delay is preserved: it is the car's arrival offset, not the candidate's.
+    private static JunctionSide WithCandidateFilters(JunctionSide side, Pair pair) =>
+        side.Filters is null
+            ? side with { Filters = new MidbassFilters(pair.MbHp, null) }
+            : side;
 
     // The points the short list reads: p5 on both sides, as the design has it (Req. 15.2). A project whose captures do not
     // name p5 — a test's synthetic pair, or one taken under another protocol — is read at every point it does have, so the
@@ -1535,7 +1557,7 @@ public static class CrossoverPlanner
                     continue;
                 }
 
-                if (drop > options.BassMarginDropOct)
+                    if (drop > options.BassMarginDropOct)
                 {
                     log.Add($"Candidato {lowPass.FrequencyHz:F0} Hz rejeitado: custa {drop:F3} oct da margem do grave.");
                     continue;
@@ -1565,9 +1587,14 @@ public static class CrossoverPlanner
 
         if (ordered.Count > 0)
         {
-            SymmetricChoice leader = ChooseMinimax(ordered.Select(candidate => new SideScores(
-                candidate.Key, candidate.LeftScore, candidate.RightScore)));
-            log.Add($"Junção {junction.Name}: o candidato minimax é {leader.Key} (pior lado {leader.WorstSideScore:F3}).");
+            // The log names the candidate the plan actually DELIVERS — ordered[0], the head of the same list Top[0] takes.
+            // Reading a separate minimax over the raw list could name a distorted candidate, or one that never reached the
+            // top because a clean candidate outranked it, and the sheet would then disagree with the log beside it.
+            UpperScored leader = ordered[0];
+            double worstSide = junction.PowerSum && double.IsFinite(leader.PowerSumDb)
+                ? leader.PowerSumDb
+                : Math.Min(leader.LeftScore, leader.RightScore);
+            log.Add($"Junção {junction.Name}: o candidato minimax é {leader.Key} (pior lado {worstSide:F3}).");
         }
 
         (double leftMs, double rightMs) = MedianArrivals(plannerInputs.Arrivals ?? [], lowerRole);
@@ -1654,7 +1681,10 @@ public static class CrossoverPlanner
             double rightWorst = byPowerSum && double.IsFinite(right.PowerSumDb)
                 ? right.PowerSumDb
                 : Math.Min(right.LeftScore, right.RightScore);
-            int byWorst = CompareScores(rightWorst, leftWorst);
+            // CompareScores(left, right) already puts the LARGER score first (it is right.CompareTo(left)), so the arguments
+            // go in the same order as the two scores. Passing them swapped — as the earlier code did — inverted the minimax
+            // and delivered the candidate with the SMALLER worst side.
+            int byWorst = CompareScores(leftWorst, rightWorst);
             if (byWorst != 0)
             {
                 return byWorst;
@@ -1880,7 +1910,7 @@ public static class CrossoverPlanner
     /// <param name="corners">The group's corners, in ascending frequency.</param>
     /// <returns>The pairs as index pairs into <paramref name="corners"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="corners"/> is null.</exception>
-    public static (int Low, int High)[] SeparatePairsInOrder(IReadOnlyList<FilterSetting> corners)
+    internal static (int Low, int High)[] SeparatePairsInOrder(IReadOnlyList<FilterSetting> corners)
     {
         ArgumentNullException.ThrowIfNull(corners);
 
@@ -2114,6 +2144,11 @@ public static class CrossoverPlanner
 
     // How much of the bass junction's Margin one midbass low-pass costs, in octaves, at the worst case AND the median. NaN
     // when the reference is missing or the re-read is not finite: the protection is then uncertified, never silently zero.
+    //
+    // The re-read applies the candidate's own LOW-PASS to the SAME filters the solver simulated, and it keeps the phase
+    // control the winning candidate actually uses. Rotation is re-applied exactly (EvaluateAt takes it); an ALL-PASS is not,
+    // because EvaluateAt's port has no parameter for it — so a winner that carries an all-pass is reported UNCERTIFIED here
+    // instead of being re-scored as if it ran without that control.
     private static double BassMarginDrop(
         SubSolveRequest request, SubCandidate before, FilterSetting midbassLowPass, PlannerPorts ports)
     {
@@ -2122,14 +2157,42 @@ public static class CrossoverPlanner
             return double.NaN;
         }
 
+        // The winning candidate's all-pass cannot be reproduced by the evaluation port: refuse to certify a number that
+        // describes a different chain than the one being delivered.
+        if (before.AllPass is not null)
+        {
+            return double.NaN;
+        }
+
+        // The solver's simulation reads only RotationDegrees from the choice and takes the reference from the request, so
+        // rebuilding it from the degrees reproduces exactly the chain the candidate was scored on.
+        RotationChoice? rotation = before.RotationDegrees is { } degrees
+            ? RotationChoice.Of(degrees)
+            : null;
+
         try
         {
+            // The low-pass goes into the SHARED pair and into each side's own pair, so the solver's preference for the
+            // side's filters cannot drop the very edge this protection exists to evaluate.
+            MidbassFilters EvalFilters(MidbassFilters? current) =>
+                new(current?.HighPass ?? request.Filters.MidbassHighPass, midbassLowPass);
+
             SubSolveRequest withLowPass = request with
             {
-                Filters = request.Filters with { MidbassLowPass = midbassLowPass }
+                Filters = request.Filters with { MidbassLowPass = midbassLowPass },
+                Left = request.Left with
+                {
+                    Filters = EvalFilters(request.Left.Filters
+                        ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass))
+                },
+                Right = request.Right with
+                {
+                    Filters = EvalFilters(request.Right.Filters
+                        ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass))
+                }
             };
             JunctionScore after = ports.BassEvaluate(
-                withLowPass, before.FrontShiftTicks, before.SubInvert, before.SubLevelDb, null);
+                withLowPass, before.FrontShiftTicks, before.SubInvert, before.SubLevelDb, rotation);
             if (!double.IsFinite(after.MarginOct) || !double.IsFinite(after.MedianWidthOct))
             {
                 return double.NaN;

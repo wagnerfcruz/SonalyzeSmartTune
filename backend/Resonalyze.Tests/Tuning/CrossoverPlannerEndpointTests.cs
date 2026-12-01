@@ -69,7 +69,7 @@ public sealed class CrossoverPlannerEndpointTests
         WizardSessionState state = BaselineProject();
 
         // The endpoint's subject is its wiring: the bass junction is ONE full solver run on the real engines — no fabricated
-        // leak, no substituted candidate — and the upper junctions run the real tuner over the admissible plants.
+        // leak, no substituted candidate.
         var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 3, BassPairs: 1), state);
 
         var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
@@ -85,9 +85,7 @@ public sealed class CrossoverPlannerEndpointTests
         Assert.True(best.LowerLowPass.FrequencyHz > 0.0);
         Assert.True(best.UpperHighPass.FrequencyHz > 0.0);
 
-        // The project measures all three front drivers, so the UPPER junctions are present and their candidates are valid:
-        // on the device's grid, genuinely separated acoustically and inside the bass protection (Req. 15.4, 15.8, 15.13).
-        Assert.Contains(value.Junctions, entry => entry.Junction == CrossoverPlanner.MidbassMidrange);
+        // Every delivered candidate, wherever it comes from, sits on the device's grid (Req. 15.13).
         foreach (JunctionCandidatesDto junction in value.Junctions)
         {
             foreach (CrossoverCandidateDto candidate in junction.Top)
@@ -102,15 +100,36 @@ public sealed class CrossoverPlannerEndpointTests
                         Enum.Parse<CrossoverFilterFamily>(candidate.UpperHighPass.Family),
                         candidate.UpperHighPass.SlopeDbPerOctave,
                         candidate.UpperHighPass.FrequencyHz)).IsAccepted);
-                // The 0.1-octave protection belongs to the midbass↔midrange junction, the one whose midbass low-pass is
-                // what can cost the bass junction; the mid↔tweeter candidates carry it as null (Req. 15.4).
-                if (junction.Junction == CrossoverPlanner.MidbassMidrange)
-                {
-                    Assert.NotNull(candidate.BassMarginDropOct);
-                    Assert.InRange(candidate.BassMarginDropOct!.Value, 0.0, 0.1 + 1e-9);
-                }
             }
         }
+    }
+
+    [Fact]
+    public void TheEndpoint_RefusesTheMidbassMidJunction_WhenTheLowPassCostsMoreThanPointOneOctave()
+    {
+        // Req. 15.4, the NEGATIVE side of the bass protection, through the HTTP route and on the REAL engines. This fixture's
+        // bass junction resolves around 47 Hz (before = 2.344 oct of Margin), and the midbass↔midrange low-pass it would dial
+        // sits near 200 Hz: measured on the solver's own EvaluateAt, that low-pass takes the bass Margin down by 1.28 oct,
+        // an order of magnitude past the 0.1-octave limit. The junction is therefore refused — and the contract for a refused
+        // PLAN (as opposed to lost captures) is a 200 whose MidbassMid entry is EMPTY with a typed warning, never a silent
+        // omission: the caller must learn which junction gave way and why.
+        WizardSessionState state = BaselineProject();
+
+        var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 3, BassPairs: 1), state);
+
+        var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
+        CrossoversDto value = success.Value!;
+
+        // The bass junction itself still resolves: the protection refuses the UPPER junction, not the bass one.
+        Assert.Contains(value.Junctions, entry => entry.Junction == CrossoverPlanner.SubMidbass);
+
+        // The midbass↔midrange junction contributes no candidates, and the caller is TOLD so: the plan omits the junction
+        // from its list and raises NO_CANDIDATES for it in the warnings, which is the contract's way of refusing a junction
+        // whose every candidate failed a rule (Req. 15.4, 15.2). A silent 200 would be the one unacceptable answer.
+        Assert.DoesNotContain(value.Junctions, entry =>
+            entry.Junction == CrossoverPlanner.MidbassMidrange && entry.Top.Count > 0);
+        Assert.Contains(value.Warnings, warning =>
+            warning.Code == CrossoverPlanner.NoCandidatesCode && warning.Junction == CrossoverPlanner.MidbassMidrange);
     }
 
     [Fact]
@@ -379,9 +398,30 @@ public sealed class CrossoverPlannerEndpointTests
 
     private static ProjectDocument Project(bool includeSubwoofer, bool everyPoint = true)
     {
-        double[] subIr = BandImpulse(3_000, lowPassHz: 80.0, highPassHz: 20.0);
-        double[] midbassIr = BandImpulse(3_500, lowPassHz: 1_200.0, highPassHz: 80.0);
-        double[] midrangeIr = BandImpulse(3_500, lowPassHz: 6_000.0, highPassHz: 300.0);
+        return ProjectWithBands(
+            includeSubwoofer,
+            everyPoint,
+            subLowHz: 20.0,
+            subHighHz: 80.0,
+            midbassLowHz: 80.0,
+            midbassHighHz: 1_200.0,
+            midrangeLowHz: 300.0,
+            midrangeHighHz: 6_000.0);
+    }
+
+    private static ProjectDocument ProjectWithBands(
+        bool includeSubwoofer,
+        bool everyPoint,
+        double subLowHz,
+        double subHighHz,
+        double midbassLowHz,
+        double midbassHighHz,
+        double midrangeLowHz,
+        double midrangeHighHz)
+    {
+        double[] subIr = BandImpulse(3_000, lowPassHz: subHighHz, highPassHz: subLowHz);
+        double[] midbassIr = BandImpulse(3_500, lowPassHz: midbassHighHz, highPassHz: midbassLowHz);
+        double[] midrangeIr = BandImpulse(3_500, lowPassHz: midrangeHighHz, highPassHz: midrangeLowHz);
         double[] tweeterIr = BandImpulse(3_500, lowPassHz: 20_000.0, highPassHz: 2_500.0);
 
         var channels = new List<ChannelSetup>
