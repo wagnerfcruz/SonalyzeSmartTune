@@ -63,16 +63,28 @@ public sealed class CrossoverPlannerPropertyTests
             MidTweeter = midTweeter
         };
 
-        // The junction whose acoustic separation the oracle reads: the mid↔tweeter one for its own candidates, the
-        // midbass↔mid one for those.
-
+        // The request the bass port is handed for the delivered pair, captured as the planner builds it. The independent
+        // drop check below re-reads the margin from THIS request, so its reference is the chain the plan really scored.
+        SubSolveRequest? lastBassRequest = null;
         CrossoverPlan plan = CrossoverPlanner.Plan(
             inputs,
             Profile,
             new PlannerOptions(TopN: 1, ShortlistPerBand: 1, RefineShortlist: false, BassFullEvaluations: 1),
-            ExactPorts());
+            ExactPorts(request => lastBassRequest = request));
 
         Assert.NotEmpty(plan.Junctions);
+
+        // The high-pass each junction BELOW already handed over, read from the plan itself: the chain the acoustic oracle
+        // below must simulate is the one the plan really runs, not one with the junction below removed. Reading it from the
+        // delivered candidate is not trusting a copied field — the candidate IS the chain — and passing null here would let
+        // the oracle pass a candidate whose real chain does not separate at all.
+        FilterSetting? bassMidbassHighPass = plan.Junctions[0].Top.Count > 0
+            ? plan.Junctions[0].Top[0].UpperHighPass
+            : null;
+        FilterSetting? midbassMidrangeHighPass = Junction(plan, CrossoverPlanner.MidbassMidrange) is { Count: > 0 } mid
+            ? mid[0].UpperHighPass
+            : null;
+
         foreach (JunctionCandidates junction in plan.Junctions)
         {
             foreach (CrossoverCandidate candidate in junction.Top)
@@ -107,11 +119,15 @@ public sealed class CrossoverPlannerPropertyTests
                 // Req. 15.8, through the ACOUSTIC ways — the plants times the candidate's edges — around the crossing the
                 // oracle finds, at fx/2 and 2·fx on both sides. Both upper junctions are covered: the midbass↔midrange one
                 // when it is present, and the mid↔tweeter one always, whose window sits far from the bass junction's and
-                // therefore exercises the separation rule alone.
+                // therefore exercises the separation rule alone. The lower way carries the high-pass the junction below
+                // really gave it, so the chain the oracle reads is the one the plan delivers.
                 UpperJunctionInputs upper = junction.Junction == CrossoverPlanner.MidrangeTweeter
                     ? midTweeter
                     : midbassMid ?? midTweeter;
-                (double crossing, double separation) = Acoustic(Profile, upper, candidate, carriedLowerEdge: null);
+                FilterSetting? carriedLowerEdge = junction.Junction == CrossoverPlanner.MidrangeTweeter
+                    ? midbassMidrangeHighPass
+                    : bassMidbassHighPass;
+                (double crossing, double separation) = Acoustic(Profile, upper, candidate, carriedLowerEdge);
                 Assert.True(double.IsFinite(crossing), $"the emitted {junction.Junction} junction has no acoustic crossing");
                 Assert.True(
                     separation >= 24.0 - 1e-6,
@@ -124,9 +140,58 @@ public sealed class CrossoverPlannerPropertyTests
                 {
                     Assert.True(double.IsFinite(candidate.BassMarginDropOct));
                     Assert.InRange(candidate.BassMarginDropOct, 0.0, 0.1 + 1e-9);
+
+                    // The drop is RE-DERIVED here from the solver's own evaluation, not read from the field the planner
+                    // copied: the reference is a fresh Evaluation of the chain the plan scored (the request the bass port
+                    // was handed for this pair), and the "after" is the SAME request with THIS candidate's low-pass on the
+                    // midbass. A planner that reported a drop smaller than the real cost would pass its own field and fail
+                    // this check.
+                    Assert.NotNull(lastBassRequest);
+                    Assert.NotNull(plan.Junctions[0].Top.FirstOrDefault()?.Bass);
+                    SubCandidate reference = plan.Junctions[0].Top[0].Bass!;
+                    JunctionScore before = SubIntegrationSolver.EvaluateAt(
+                        lastBassRequest!, reference.FrontShiftTicks, reference.SubInvert, reference.SubLevelDb, null);
+                    JunctionScore after = SubIntegrationSolver.EvaluateAt(
+                        WithMidbassLowPass(lastBassRequest!, candidate.LowerLowPass),
+                        reference.FrontShiftTicks, reference.SubInvert, reference.SubLevelDb, null);
+                    Assert.True(double.IsFinite(before.MarginOct) && double.IsFinite(after.MarginOct));
+                    Assert.True(double.IsFinite(before.MedianWidthOct) && double.IsFinite(after.MedianWidthOct));
+                    double independentDrop = Math.Max(
+                        0.0,
+                        Math.Max(before.MarginOct - after.MarginOct, before.MedianWidthOct - after.MedianWidthOct));
+                    Assert.True(
+                        independentDrop <= 0.1 + 1e-9,
+                        $"{junction.Junction}: the independent re-read costs {independentDrop:F4} oct of the bass margin, " +
+                        "over the 0.1-octave limit the plan certified");
                 }
             }
         }
+    }
+
+    // The solver's request the plan really ran for the delivered bass pair: the candidate's own edges as the effective
+    // filters on both ways, exactly as the planner's BassRequest builds it. The independent drop check below starts from it
+    // so its "before" reading is the chain the plan scored, not a chain with the crossover removed.
+    // The same request with the candidate's own low-pass on the midbass, in the shared pair AND on each side — the way the
+    // planner's own protection re-read builds it.
+    private static SubSolveRequest WithMidbassLowPass(SubSolveRequest request, FilterSetting midbassLowPass)
+    {
+        MidbassFilters WithEdge(MidbassFilters? current) =>
+            new(current?.HighPass ?? request.Filters.MidbassHighPass, midbassLowPass);
+
+        return request with
+        {
+            Filters = request.Filters with { MidbassLowPass = midbassLowPass },
+            Left = request.Left with
+            {
+                Filters = WithEdge(request.Left.Filters
+                    ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass))
+            },
+            Right = request.Right with
+            {
+                Filters = WithEdge(request.Right.Filters
+                    ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass))
+            }
+        };
     }
 
     // The INDEPENDENT acoustic oracle of Req. 15.8: the ways simulated through the plants and the candidate's edges —
@@ -349,11 +414,13 @@ public sealed class CrossoverPlannerPropertyTests
 
     // The bass port of Property 29: each pair is evaluated EXACTLY by the solver's own metrics (EvaluateAt at the zero
     // shift), and its leak is computed by the oracle in this test and attached — never left null. The planner's own leak
-    // gate then runs on a real reading, and the assertion above re-derives it independently.
-    private static PlannerPorts ExactPorts() => PlannerPorts.Default with
+    // gate then runs on a real reading, and the assertion above re-derives it independently. The request the port is handed
+    // is passed to <paramref name="observe"/> first, so a test can re-read the margin from the chain the plan really scored.
+    private static PlannerPorts ExactPorts(Action<SubSolveRequest>? observe = null) => PlannerPorts.Default with
     {
         BassSolve = request =>
         {
+            observe?.Invoke(request);
             JunctionScore score = SubIntegrationSolver.EvaluateAt(request, 0, subInvert: false, subLevelDb: 0.0, null);
             FilterSetting? subLowPass = request.Filters.SubLowPass;
             FilterSetting? midbassHighPass = request.Filters.MidbassHighPass;
@@ -457,6 +524,62 @@ public sealed class CrossoverPlannerPropertyTests
         }
     }
 
+    [Fact]
+    public void TheDeliveredUpperTopOfAPlan_IsTheLargestWorstSide_AndTheLogNamesThatSameCandidate()
+    {
+        // Req. 15.5 THROUGH THE REAL Plan(...), not the helper: OrderUpper ranks the accepted candidates, Top[0] must be the
+        // one with the largest minimax of the junction's own ruler, and the log line that names the minimax candidate must
+        // name exactly that key and that score. Any inversion of the comparator, or a log naming a candidate other than the
+        // one delivered, fails here.
+        //
+        // The junction is the mid↔tweeter one read through the FALLBACK lattice (no tuner view), whose window is far from the
+        // bass junction's: the bass junction is pinned by ExactPorts to a single exact evaluation, so the run stays cheap and
+        // the subject stays the upper ordering.
+        UpperJunctionInputs junction = CrossoverPlannerGenerators
+            .BuildUpper(JunctionClass.MidTweeter, 3_000, 3_500, 0.0, 0.0, 2).ToInputs();
+
+        CrossoverPlan plan = CrossoverPlanner.Plan(
+            MinimalBassInputs() with { MidTweeter = junction },
+            Profile,
+            new PlannerOptions(TopN: 30, BassFullEvaluations: 1),
+            ExactPorts());
+
+        IReadOnlyList<CrossoverCandidate> candidates = Junction(plan, CrossoverPlanner.MidrangeTweeter);
+        Assert.True(candidates.Count >= 2, "the plan delivered too few upper candidates to compare an order");
+
+        // The junction's own ruler, read off the delivered record: PowerSumDb when the junction scores by the coherent power
+        // sum (mid↔tweeter, Req. 13.11), the pair's Margin otherwise — the same two quantities OrderUpper compares.
+        double WorstSide(CrossoverCandidate candidate) =>
+            candidate.PowerSumDb is { } powerSum && double.IsFinite(powerSum)
+                ? powerSum
+                : candidate.WorstMarginOct;
+
+        double worstOfTop = WorstSide(candidates[0]);
+        for (int i = 1; i < candidates.Count; i++)
+        {
+            Assert.True(
+                WorstSide(candidates[i]) <= worstOfTop + 1e-12,
+                $"Top[{i}] reads {WorstSide(candidates[i]):F4} above Top[0]'s {worstOfTop:F4}: OrderUpper inverted the minimax");
+        }
+
+        // The log names exactly the delivered head, by its key and its score — never a separate minimax over the raw list,
+        // which could name a distorted candidate or one that never reached the top. The line is located by the key and its
+        // score is parsed back out of the SAME line, so the check does not depend on the log's prose.
+        CrossoverCandidate head = candidates[0];
+        string key = $"{KeyOf(head.LowerLowPass)}|{KeyOf(head.UpperHighPass)}";
+        string prefix = $"Junção {JunctionClass.MidTweeter.Name}: o candidato minimax é {key} (pior lado ";
+        string named = Assert.Single(
+            plan.Log.Split(Environment.NewLine),
+            line => line.StartsWith(prefix, StringComparison.Ordinal));
+        // The log writes its numbers the way the app speaks (pt-BR, comma decimal), so the score is parsed in that culture.
+        double logged = double.Parse(
+            named[prefix.Length..named.IndexOf(").", StringComparison.Ordinal)],
+            new System.Globalization.CultureInfo("pt-BR"));
+        Assert.Equal(Math.Round(worstOfTop, 3), Math.Round(logged, 3), 9);
+
+        static string KeyOf(FilterSetting filter) => $"{filter.Family}|{filter.SlopeDbPerOctave}|{filter.FrequencyHz:F3}";
+    }
+
     [Property(MaxTest = 100, Arbitrary = new[] { typeof(CrossoverPlannerGenerators) })]
     public void TheDeliveredOffsetsOfEveryRole_MatchTheMinimaxAndCancelTheArrivalDifference(BothSignsCase sample)
     {
@@ -504,40 +627,37 @@ public sealed class CrossoverPlannerPropertyTests
     // Feature: car-audio-alignment-wizard, Property 31: Soma plana do LR24 ideal
     // **Validates: Requirements 15.12**
     //
-    // SCOPE, narrowed on MEASUREMENT, not convenience. Req. 15.12 is asserted through the real CrossoverPlanner.Plan(...)
-    // and on the candidate's own delivered PredictedSum, for the MID<->TWEETER class. The other two cannot carry this
-    // property without fabricating their proposal:
-    //   - BASS: the sub solver RANKS its pairs and delivers the best, so feeding it the ideal coincident LR24 does not make
-    //     it return that pair (a plausible bass plant at 80 Hz yields LP=HP at 45/50 Hz), and truly unit bass plants yield
-    //     NOTHING because a flat sub reaches into the midbass band and the leak gate refuses every pair.
-    //   - MIDBASS<->MID: every candidate is re-read against the bass junction and refused if it costs more than 0.1 octave
-    //     of Margin. Measured on a real LR24 plant at 80 Hz, adding ANY midbass low-pass drops that Margin from 2.79 oct to
-    //     0.00, a 2.79-octave cost, so the gate rejects the whole junction. That is the engine being right - a second
-    //     low-pass at 370 Hz really does destroy an 80 Hz bass junction - not a defect to route around.
-    // Covering either class here would need a stubbed solver handing back the ideal pair, the tautology this property exists
-    // to prevent. Their real rules are Properties 26 and 29.
+    // TWO halves, and every draw of both asserts — there is no `return;`, no skipped sample and no relaxed gate.
+    //
+    //  1. The PIPELINE half below runs the real CrossoverPlanner.Plan(...) over the MID↔TWEETER class at the default 24 dB
+    //     separation gate and reads the candidate's own delivered PredictedSum. The generator draws only that class, whose
+    //     corner is taken inside [2000, 5000] Hz — the intersection of its two windows — so every draw is a case the engine
+    //     accepts. Measured, the coincident LR24 at every corner of that window clears the default gate (its ways are 24 dB
+    //     apart one octave out by construction), and the previous relaxation to 0 dB plus the `return;` on the other two
+    //     classes are both gone.
+    //
+    //  2. The PHYSICAL half (the next property) reads the pair itself over the design's whole 40 Hz–5 kHz domain at all
+    //     three rates, through an INDEPENDENT complex sum, so Req. 15.12 is covered where the pipeline cannot carry it (the
+    //     bass and the midbass↔mid junctions deliver what their own rules rank, not a pinned pair).
     [Property(MaxTest = 100, Arbitrary = new[] { typeof(CrossoverPlannerGenerators) })]
     public void TheIdealLinkwitzRiley24Pair_SumsFlatWithinHalfADecibel(Lr24Case sample)
     {
-        JunctionClass junction = sample.Junction;
         int rate = sample.ProcessorSampleRateHz;
         double cornerHz = sample.CrossingHz;
 
-        // Only the class this property can honestly read; the draw carries its class, so the skip is explicit and counted.
-        if (junction != JunctionClass.MidTweeter)
-        {
-            return;
-        }
-
-        Assert.InRange(cornerHz, junction.LowPassBounds.Lo, junction.LowPassBounds.Hi);
+        // The generator only draws the class this property can honestly read through the pipeline, and every draw is a
+        // whole hertz inside that class's admissible intersection — so these two assertions are the contract with the
+        // generator, not a filter that could discard a case.
+        Assert.Equal(JunctionClass.MidTweeter, sample.Junction);
+        Assert.InRange(cornerHz, 2_000.0, 5_000.0);
         Assert.True(cornerHz < rate / 2.0, $"the corner {cornerHz} Hz is at or above Nyquist at {rate} Hz");
 
         DeviceProfile profile = NarrowProfile(rate);
         UpperJunctionInputs upper = CrossoverPlannerGenerators
-            .BuildUpper(junction, cornerHz, cornerHz, 0.0, 0.0, 3).ToInputs() with
+            .BuildUpper(sample.Junction, cornerHz, cornerHz, 0.0, 0.0, 3).ToInputs() with
             {
-                Left = UnitPoints(0.0, rate, junction),
-                Right = UnitPoints(0.0, rate, junction),
+                Left = UnitPoints(0.0, rate, sample.Junction),
+                Right = UnitPoints(0.0, rate, sample.Junction),
                 TuneSides = Array.AsReadOnly(new[]
                 {
                     new JunctionTuneSide("esquerdo", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate),
@@ -547,40 +667,85 @@ public sealed class CrossoverPlannerPropertyTests
 
         PlannerInputs inputs = MinimalBassInputs() with { MidTweeter = upper };
 
-        // The separation gate is relaxed to 0 dB HERE, for a physical reason: the property's subject is the ideal pair's FLAT
-        // SUM, and that sum is flat precisely because both ways run the same corner and overlap through the handover.
-        // Measured, the coincident LR24 fails the default 24 dB gate at several corners (1600, 3000 and 4592 Hz read false).
-        // The gate itself is Property 29's subject, exercised there at its real threshold.
-        CrossoverPlan plan = CrossoverPlanner.Plan(
-            inputs,
-            profile,
-            new PlannerOptions(BassFullEvaluations: 1),
-            PinnedProposal(cornerHz));
+        // The DEFAULT options: the 24 dB separation gate of Req. 15.8 stays at its real threshold, never 0.0.
+        CrossoverPlan plan = CrossoverPlanner.Plan(inputs, profile, new PlannerOptions(BassFullEvaluations: 1), PinnedProposal(cornerHz));
 
         IReadOnlyList<CrossoverCandidate> candidates = Junction(plan, CrossoverPlanner.MidrangeTweeter);
-        Assert.NotEmpty(candidates);
+        CrossoverCandidate candidate = Assert.Single(candidates);
 
-        foreach (CrossoverCandidate candidate in candidates)
+        // The delivered pair IS the ideal coincident LR24 at the drawn corner, and its sum carries the Grade_Log's points.
+        Assert.Equal(CrossoverFilterFamily.LinkwitzRiley, candidate.LowerLowPass.Family);
+        Assert.Equal(CrossoverFilterFamily.LinkwitzRiley, candidate.UpperHighPass.Family);
+        Assert.Equal(24, candidate.LowerLowPass.SlopeDbPerOctave);
+        Assert.Equal(24, candidate.UpperHighPass.SlopeDbPerOctave);
+        Assert.Equal(cornerHz, candidate.LowerLowPass.FrequencyHz, 9);
+        Assert.Equal(cornerHz, candidate.UpperHighPass.FrequencyHz, 9);
+        Assert.Equal(LogGrid.Default.Count, candidate.PredictedSum.Count);
+
+        // Every bin of the Grade_Log inside [corner/2, corner·2] must be a FINITE reading within ±0.5 dB — a null there is a
+        // failure, not a point to skip, because the sum of two real filters is never undefined in its own band.
+        int inside = 0;
+        foreach (CurveValue point in candidate.PredictedSum)
         {
-            Assert.Equal(LogGrid.Default.Count, candidate.PredictedSum.Count);
-
-            int inside = 0;
-            foreach (CurveValue point in candidate.PredictedSum)
+            if (point.X < cornerHz / 2.0 || point.X > cornerHz * 2.0)
             {
-                if (point.Y is not { } db || !double.IsFinite(db) ||
-                    point.X < cornerHz / 2.0 || point.X > cornerHz * 2.0)
-                {
-                    continue;
-                }
-
-                inside++;
-                Assert.True(
-                    Math.Abs(db) <= 0.5,
-                    $"{junction.Name} at {cornerHz} Hz and {rate} Hz delivers {db:F3} dB at {point.X:F1} Hz");
+                continue;
             }
 
-            Assert.True(inside >= 3, $"the delivered sum at {cornerHz} Hz has too few points around the corner");
+            inside++;
+            Assert.True(
+                point.Y is { } db && double.IsFinite(db),
+                $"{sample.Junction.Name} at {cornerHz} Hz and {rate} Hz has no reading at {point.X:F1} Hz");
+            Assert.True(
+                Math.Abs(point.Y!.Value) <= 0.5,
+                $"{sample.Junction.Name} at {cornerHz} Hz and {rate} Hz delivers {point.Y:F3} dB at {point.X:F1} Hz");
         }
+
+        // One octave either side of any corner of the window holds at least 200 Grade_Log bins; anything close to empty means
+        // the loop above asserted on almost nothing.
+        Assert.True(inside >= 200, $"the delivered sum at {cornerHz} Hz has only {inside} points around the corner");
+    }
+
+    // Feature: car-audio-alignment-wizard, Property 31 (physical half): Soma plana do LR24 ideal no domínio de 40 Hz a 5 kHz
+    // **Validates: Requirements 15.12**
+    //
+    // The independent oracle: a Linkwitz-Riley 24 dB/oct low-pass and high-pass at the SAME corner, levelled at 0 dB and
+    // with zero delay between them, summed bin by bin as complex numbers, on the app's own Grade_Log. This is the pair the
+    // design states sums flat, read nowhere near the planner — no candidate field, no resampled curve — so a gain or a
+    // phase error anywhere in the planner's path cannot make it pass or fail.
+    [Property(MaxTest = 100, Arbitrary = new[] { typeof(CrossoverPlannerGenerators) })]
+    public void TheIdealLinkwitzRiley24Pair_SumsFlatAcrossItsWholePhysicalDomain(Lr24SumCase sample)
+    {
+        double cornerHz = sample.CrossingHz;
+        int rate = sample.ProcessorSampleRateHz;
+        Assert.InRange(cornerHz, 40.0, 5_000.0);
+        Assert.True(cornerHz * 2.0 < rate / 2.0, $"the corner {cornerHz} Hz doubles past Nyquist at {rate} Hz");
+
+        var lowPass = new CrossoverSpec(
+            CrossoverKind.LowPass,
+            LowPassEdge: new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, cornerHz, 24));
+        var highPass = new CrossoverSpec(
+            CrossoverKind.HighPass,
+            HighPassEdge: new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, cornerHz, 24));
+
+        int inside = 0;
+        foreach (double hz in LogGrid.Default)
+        {
+            if (hz < cornerHz / 2.0 || hz > cornerHz * 2.0)
+            {
+                continue;
+            }
+
+            inside++;
+            Complex sum = CrossoverFilter.Response(lowPass, hz, rate) + CrossoverFilter.Response(highPass, hz, rate);
+            Assert.True(sum.Magnitude > 0.0, $"the ideal pair cancels exactly at {hz:F1} Hz, corner {cornerHz} Hz");
+            double db = 20.0 * Math.Log10(sum.Magnitude);
+            Assert.True(
+                Math.Abs(db) <= 0.5,
+                $"the ideal LR24 pair at {cornerHz} Hz and {rate} Hz sums to {db:F4} dB at {hz:F1} Hz");
+        }
+
+        Assert.True(inside >= 200, $"the corner {cornerHz} Hz has only {inside} Grade_Log points in its octave either side");
     }
 
     // The STEG with its filter grid reduced to ONE family/slope — Linkwitz-Riley 24 dB/oct — so the lattice over the

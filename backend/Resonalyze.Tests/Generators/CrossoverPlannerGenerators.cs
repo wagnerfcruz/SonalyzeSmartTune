@@ -31,6 +31,11 @@ public sealed record MinimaxCase(IReadOnlyList<SideScores> Candidates);
 /// <see cref="Junction"/> is the class the corner belongs to, so the test never has to guess or discard a draw.</summary>
 public sealed record Lr24Case(JunctionClass Junction, double CrossingHz, int ProcessorSampleRateHz);
 
+/// <summary>A crossing inside the ideal pair's whole physical domain (40 Hz–5 kHz) and one of the processor's rates, as
+/// Property 31's second half reads it. No junction class is named because that half reads the sum of the pair itself,
+/// which the design states for the whole domain (<c>design.md</c>: the 40 Hz–5 kHz span of an aligned LR24).</summary>
+public sealed record Lr24SumCase(double CrossingHz, int ProcessorSampleRateHz);
+
 /// <summary>
 /// One arrival per role and side, in ms, covering BOTH signs of the left/right difference — the left channel earlier than
 /// the right and later than it — so Property 30's offset rule is exercised on both.
@@ -90,17 +95,33 @@ public static class CrossoverPlannerGenerators
                 (baseMs + tweeterDelta) / 10.0));
 
     /// <summary>
-    /// A corner inside one of the three junctions' own windows and one of the processor's rates. The class is DRAWN, not
-    /// inferred: every generated case is valid for the class it names, so a property reading it can assert on every draw
-    /// instead of discarding the ones outside a single junction's band (Req. 15.12 covers all three classes, not only the
-    /// top one). The corner is a whole hertz, which is the STEG's own crossover step, so the lattice offers it exactly.
+    /// A corner inside the MID↔TWEETER class's admissible intersection and one of the three rates, as Property 31's
+    /// pipeline half reads it. The class is fixed to the one the real <c>Plan(...)</c> can honestly deliver the ideal pair
+    /// from (see the property's own scope note): drawing the bass or the midbass↔mid class here would hand the property a
+    /// draw the engine refuses under its own rules, and the only ways out of that are a silent <c>return;</c> — which
+    /// asserts on nothing — or a stubbed solver, which is the tautology the property exists to prevent. Every draw is
+    /// therefore a valid case, and all 100 of them assert.
+    ///
+    /// The corner is a whole hertz inside the INTERSECTION of the class's two windows ([2000, 5000] Hz, not the low-pass
+    /// window's [1600, 5000]): a coincident pair puts the same corner on both edges, so a high-pass at 1944 Hz is correctly
+    /// refused by the class's own <see cref="JunctionClass.HighPassBounds"/> (design C3) and must not be drawn.
     /// </summary>
     public static Arbitrary<Lr24Case> Lr24Pairs() =>
         Arb.From(
-            from junction in Gen.Elements(JunctionClass.Bass, JunctionClass.MidbassMid, JunctionClass.MidTweeter)
             from rate in Gen.Elements(Rates)
-            from crossing in CrossingWithin(junction, rate)
-            select new Lr24Case(junction, crossing, rate));
+            from crossing in CrossingWithin(JunctionClass.MidTweeter, rate)
+            select new Lr24Case(JunctionClass.MidTweeter, crossing, rate));
+
+    /// <summary>
+    /// A corner anywhere in the ideal pair's physical domain, 40 Hz to 5 kHz, and one of the three rates. This is the
+    /// DOMAIN the design states for an aligned Linkwitz-Riley 24 dB/oct pair, independent of which junction class the
+    /// corner would serve, so the property reads the pair's own sum instead of the pipeline's.
+    /// </summary>
+    public static Arbitrary<Lr24SumCase> Lr24Sums() =>
+        Arb.From(
+            from rate in Gen.Elements(Rates)
+            from crossing in Gen.Choose(40, 5_000)
+            select new Lr24SumCase(crossing, rate));
 
     // A whole-hertz corner inside the INTERSECTION of the class's two windows, below Nyquist. A coincident pair puts the same
     // corner on both edges, so the corner has to be legal for the low-pass AND the high-pass: for the mid↔tweeter class that

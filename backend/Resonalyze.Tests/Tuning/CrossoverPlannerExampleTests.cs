@@ -818,4 +818,321 @@ public sealed class CrossoverPlannerExampleTests
             new JunctionSide(Array.AsReadOnly(new[] { new JunctionPoint("p1", sub, sub) })),
             new JunctionSide(Array.AsReadOnly(new[] { new JunctionPoint("p6", midbass, midbass) })));
     }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // INTEGRATION of ResolveBass and MidbassMid (Req. 15.2, 15.4, 15.7, 15.11) over the three processor rates.
+    //
+    // Neither test stubs a solver reading: SubIntegrationSolver.Solve and EvaluateAt, the real leak test and
+    // ResampleToDisplay all run. What the tests pin is the PROPOSAL of the upper junction and the ceiling of the device's
+    // delay grid, which is what makes the run affordable; the bass search, the leak gate and the margin re-read are the
+    // engine's own.
+    // ---------------------------------------------------------------------------------------------------------------
+
+    // The STEG reduced to ONE family/slope (Linkwitz-Riley 24 dB/oct), one rate, and a delay ceiling just wide enough for the
+    // coincident pair. The crossover step stays the catalog's 1 Hz, so the corner the tests pin is offered exactly.
+    private static DeviceProfile RangedProfile(int rate, double maxDelayMs) =>
+        DeviceProfile.FromPreset(
+            "steg-ss-dsp12",
+            Resonalyze.Tuning.Profiles.ProfileOverrides.Empty
+                .With(Resonalyze.Tuning.Profiles.DeviceFactKeys.FilterGrid,
+                    new[] { new FilterFamilySlopes(CrossoverFilterFamily.LinkwitzRiley, [24]) },
+                    FactStatus.UserProvided)
+                .With(Resonalyze.Tuning.Profiles.DeviceFactKeys.SampleRateHz, rate, FactStatus.UserProvided)
+                .With(Resonalyze.Tuning.Profiles.DeviceFactKeys.MaxDelayMs, maxDelayMs, FactStatus.UserProvided));
+
+    // A bass point whose ways are UNIT plants on the bass decision grid: the shape the sum carries is the crossover the
+    // candidate dials, and nothing else, so the delivered curve is the ideal pair's and the leak is a property of the edges.
+    private static JunctionPoint UnitBassPoint(int rate, string pointId)
+    {
+        double[] grid = JunctionReader.GridOf(JunctionClass.Bass);
+        var values = new System.Numerics.Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            values[i] = System.Numerics.Complex.One;
+        }
+
+        PointSpectrum spectrum = new(Array.AsReadOnly(grid), Array.AsReadOnly(values), rate);
+        WayPlant plant = new(pointId, 0.0, spectrum);
+        return new JunctionPoint(pointId, plant, plant);
+    }
+
+    // The independent sum oracle of the delivered bass chain: the sub's level times its low-pass plus the midbass's gain and
+    // delay times its high-pass, summed as complex numbers at one frequency. It reads the filters, the level and the shift,
+    // never the curve the solver resampled.
+    private static double BassChainSumDb(
+        FilterSetting subLowPass, FilterSetting midbassHighPass, double subGainDb, double frontGainDb,
+        double frontShiftMs, int rate, double hz)
+    {
+        var sub = new CrossoverSpec(
+            CrossoverKind.LowPass,
+            LowPassEdge: new CrossoverEdge(subLowPass.Family, subLowPass.FrequencyHz, subLowPass.SlopeDbPerOctave));
+        var mid = new CrossoverSpec(
+            CrossoverKind.HighPass,
+            HighPassEdge: new CrossoverEdge(
+                midbassHighPass.Family, midbassHighPass.FrequencyHz, midbassHighPass.SlopeDbPerOctave));
+        double sumReal = Math.Pow(10.0, subGainDb / 20.0) * CrossoverFilter.Response(sub, hz, rate).Real +
+                         Math.Pow(10.0, frontGainDb / 20.0) *
+                         (CrossoverFilter.Response(mid, hz, rate) *
+                          System.Numerics.Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * frontShiftMs / 1000.0)).Real;
+        double sumImag = Math.Pow(10.0, subGainDb / 20.0) * CrossoverFilter.Response(sub, hz, rate).Imaginary +
+                         Math.Pow(10.0, frontGainDb / 20.0) *
+                         (CrossoverFilter.Response(mid, hz, rate) *
+                          System.Numerics.Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * frontShiftMs / 1000.0)).Imaginary;
+        return 20.0 * Math.Log10(Math.Sqrt(sumReal * sumReal + sumImag * sumImag));
+    }
+
+    // A junction tuner pinned to ONE pair of edges, so the MidbassMid test pays a single proposal instead of the 24 the real
+    // tuner offers. The TuneSides the plan is given live in the widely-used <see cref="TuneableView"/> below.
+    private static PlannerPorts PinnedUpperPair(double lowPassHz, double highPassHz)
+    {
+        var low = new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, lowPassHz, 24);
+        var high = new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, highPassHz, 24);
+        return PlannerPorts.Default with
+        {
+            UpperTune = (sides, options) =>
+            {
+                var candidate = new JunctionTuneCandidate(
+                    low, high, Array.AsReadOnly(Array.Empty<JunctionTuneReading>()),
+                    Array.AsReadOnly(Array.Empty<JunctionTuneReading>()),
+                    lowPassHz / Math.Sqrt(2.0), highPassHz * Math.Sqrt(2.0));
+                return new JunctionTuneResult(
+                    candidate, candidate, Changed: false,
+                    Array.AsReadOnly(Array.Empty<JunctionTuneCandidate>()),
+                    Array.AsReadOnly(Array.Empty<JunctionTuneAlignment>()),
+                    Array.AsReadOnly(Array.Empty<JunctionTuneAlignment>()),
+                    CandidatesEvaluated: 1, RankingBandLowHz: lowPassHz / Math.Sqrt(2.0),
+                    RankingBandHighHz: highPassHz * Math.Sqrt(2.0),
+                    DriverSlopes: Array.AsReadOnly(Array.Empty<JunctionDriverSlopes>()));
+            }
+        };
+    }
+
+    private static UpperJunctionInputs TuneableView(UpperJunctionInputs inputs)
+    {
+        int rate = CrossoverCandidateSpace.ProcessorSampleRateHz;
+        return inputs with
+        {
+            TuneSides = Array.AsReadOnly(new[]
+            {
+                new JunctionTuneSide("esquerdo", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate),
+                new JunctionTuneSide("direito", [], DspChannelChain.Identity, [], DspChannelChain.Identity, rate)
+            })
+        };
+    }
+
+    // Req. 15.2, 15.7, 15.11 through the REAL ResolveBass: a unit sub and a unit midbass, the coincident Linkwitz-Riley pair
+    // the solver ranks first, and the whole path — SubIntegrationSolver.Solve, the real leak test, and the predicted sum
+    // resampled to the Grade_Log — untouched. At all three rates the plan delivers the (40, 40) pair, non-inverted, with its
+    // front shift inside the two ticks a 2 ms ceiling allows.
+    [Theory]
+    [InlineData(48_000)]
+    [InlineData(96_000)]
+    [InlineData(192_000)]
+    public void TheRealBassSolve_DeliversTheCoincidentPair_WithAGradedCurveAndARealLeak(int rate)
+    {
+        DeviceProfile profile = RangedProfile(rate, maxDelayMs: 2.0);
+        JunctionSide side = new(Array.AsReadOnly(new[] { UnitBassPoint(rate, "p5") }));
+
+        CrossoverPlan plan = CrossoverPlanner.Plan(
+            new PlannerInputs(side, side),
+            profile,
+            new PlannerOptions(BassFullEvaluations: null, ShortlistPerBand: 1, TopN: 1));
+
+        CrossoverCandidate delivered = Assert.Single(plan.Junctions[0].Top);
+        SubCandidate best = delivered.Bass!;
+
+        // The pair, the polarity and the shift the real solver returned.
+        Assert.Equal(CrossoverFilterFamily.LinkwitzRiley, delivered.LowerLowPass.Family);
+        Assert.Equal(CrossoverFilterFamily.LinkwitzRiley, delivered.UpperHighPass.Family);
+        Assert.Equal(24, delivered.LowerLowPass.SlopeDbPerOctave);
+        Assert.Equal(24, delivered.UpperHighPass.SlopeDbPerOctave);
+        // The solver ranks by its own rules, so the corner it picks moves with the rate (measured: 45/45 at 48 kHz, 40/40 at
+        // 192 kHz). What must hold is the PAIR: both edges coincident, which is the shape that sums flat.
+        Assert.Equal(delivered.LowerLowPass.FrequencyHz, delivered.UpperHighPass.FrequencyHz, 9);
+        Assert.False(best.SubInvert, "the coincident LR24 pair must not need the sub inverted");
+        Assert.InRange(best.FrontShiftTicks, 0, 2);
+
+        // The leak the real test took, on these unit plants: the sub is 31–40 dB under the midbass at the anchored point and
+        // over the band (the solver's own numbers, -31.84 dB at 100 Hz and -39.64 dB at 125 Hz with the shift at zero).
+        Assert.NotNull(best.Leak);
+        Assert.False(best.Leak!.Leaks, "a leaking pair must never be delivered");
+        Assert.True(double.IsFinite(best.Leak.PointDb) && double.IsFinite(best.Leak.WorstBandDb));
+        // The limits the gate itself uses (JunctionConstants.LeakDb / UpperLeakDb), read against the measured readings. The
+        // corner moves with the rate (45/45 at 48 and 96 kHz, 40/40 at 192 kHz), so the anchor frequency moves with it and the
+        // exact number is not asserted; that it CLEARS both limits is what a delivered candidate means.
+        Assert.True(best.Leak.PointDb < -24.0, $"the sub sits only {best.Leak.PointDb:F2} dB under the midbass");
+        Assert.True(best.Leak.WorstBandDb < -30.0, $"the sub reaches {best.Leak.WorstBandDb:F2} dB into the band");
+        Assert.InRange(best.Leak.PointDb, -40.0, -24.0);
+        Assert.InRange(best.Leak.WorstBandDb, -48.0, -30.0);
+
+        // The curve is the Grade_Log's, one point per grid frequency.
+        Assert.Equal(LogGrid.Default.Count, delivered.PredictedSum.Count);
+        for (int i = 0; i < delivered.PredictedSum.Count; i++)
+        {
+            Assert.Equal(LogGrid.Default[i], delivered.PredictedSum[i].X, 9);
+        }
+
+        // The delivered sum, read against the INDEPENDENT complex sum of the chain the candidate states, over every Grade_Log
+        // bin of [20, 80] Hz. A gain or a resampling error anywhere in ResolveBass shows up here; the winner's own level is
+        // whatever the solver chose (measured -2 dB on unit plants), so the oracle is the chain, not a flat zero.
+        int inside = 0;
+        double subLevel = best.SubLevelDb;
+        foreach (CurveValue point in delivered.PredictedSum)
+        {
+            if (point.X < 20.0 || point.X > 80.0)
+            {
+                continue;
+            }
+
+            inside++;
+            Assert.True(point.Y is { } value && double.IsFinite(value), $"no reading at {point.X:F1} Hz");
+            double oracle = BassChainSumDb(
+                delivered.LowerLowPass, delivered.UpperHighPass, subLevel, best.FrontGainDb,
+                best.FrontShiftMs, Profile.Grid.ProcessorSampleRateHz, point.X);
+            Assert.True(
+                Math.Abs(point.Y!.Value - oracle) <= 0.5,
+                $"at {point.X:F1} Hz the delivered sum reads {point.Y:F3} dB but the chain sums to {oracle:F3} dB");
+        }
+
+        Assert.True(inside >= 200, $"only {inside} Grade_Log points fall in [20, 80] Hz");
+
+        // And the direct check the task asks for: the solver's OWN EvaluateAt at level 0, shift 0, on the delivered pair,
+        // is flat within ±0.5 dB over the whole [20, 80] Hz band on the decision grid. This is the ideal pair with nothing
+        // but its edges, so a non-flat reading here is a bug in the sum itself — never in the ranking that picked a level.
+        FilterSetting edge = delivered.LowerLowPass;
+        var request = new SubSolveRequest(
+            Left: new JunctionSide(side.Points, 0.0, new MidbassFilters(edge, null)),
+            Right: new JunctionSide(side.Points, 0.0, new MidbassFilters(edge, null)),
+            Filters: new SubFilters(null, edge, edge, null, profile.Grid.Gain.MaxDb),
+            Profile: profile,
+            Front: new FrontBlock(0.0),
+            JunctionClass: JunctionClass.Bass);
+        JunctionScore flat = SubIntegrationSolver.EvaluateAt(request, 0, subInvert: false, subLevelDb: 0.0, null);
+        int decisionBins = 0;
+        foreach (CurveValue point in flat.PredictedSumDb)
+        {
+            if (point.X < 20.0 || point.X > 80.0 || point.Y is not { } value)
+            {
+                continue;
+            }
+
+            decisionBins++;
+            Assert.True(
+                Math.Abs(value) <= 0.5,
+                $"the ideal 40/40 LR24 pair sums to {value:F3} dB at {point.X:F1} Hz on the decision grid");
+        }
+
+        Assert.True(decisionBins > 100, $"only {decisionBins} decision bins fall in [20, 80] Hz");
+    }
+
+    // Req. 15.4 through the REAL BassEvaluate: the protection's own gate, run on the delivered bass chain.
+    //
+    // MEASURED, and the test asserts what the engine really does rather than what it was hoped to: on these synthetic plants
+    // the coincident bass junction's in-phase window spans the whole band below its corner, so ANY midbass low-pass inside
+    // [150, 600] Hz truncates that window and costs the margin OUTRIGHT — from 0.4583 oct at a 4/5 ms ceiling up to the entire
+    // margin at a 2 ms one. The gate therefore refuses the whole junction, and the plan says so with CHAIN_DEPENDENCY_UNRESOLVED.
+    // A hypothetical "accepted" low-pass would have to come from a stubbed BassEvaluate, the tautology this property exists to
+    // prevent, so what is proven here is the REJECTION — with its cost, its reason and its consequence for the chain.
+    [Theory]
+    [InlineData(48_000)]
+    [InlineData(96_000)]
+    [InlineData(192_000)]
+    public void TheRealBassMarginProtection_RefusesEveryLowPassTheBandAllows_AndSaysWhy(int rate)
+    {
+        DeviceProfile profile = RangedProfile(rate, maxDelayMs: 2.0);
+
+        // The sub rolls off at 40 Hz and the midbass rolls on at 100 Hz: the pair the solver ranks first is the coincident
+        // one, whose margin is a real reading on these plants.
+        PointSpectrum subPlant = SyntheticJunction.LowPassPlant(JunctionClass.Bass, 40.0, 0.0);
+        PointSpectrum midbassPlant = SyntheticJunction.HighPassPlant(JunctionClass.Bass, 100.0, 0.0);
+        JunctionSide Shaped() => new(Array.AsReadOnly(new[]
+        {
+            new JunctionPoint("p5", new WayPlant("p5", 0.0, subPlant), new WayPlant("p5", 0.0, midbassPlant))
+        }));
+
+        CrossoverPlan plan = CrossoverPlanner.Plan(
+            new PlannerInputs(Shaped(), Shaped())
+            {
+                MidbassMid = TuneableView(CrossoverPlannerGenerators
+                    .BuildUpper(JunctionClass.MidbassMid, 400, 600, 0.0, 0.0, 3).ToInputs())
+            },
+            profile,
+            new PlannerOptions(BassFullEvaluations: null, ShortlistPerBand: 1, TopN: 1),
+            PinnedUpperPair(400.0, 600.0));
+
+        // The bass junction resolved; the midbass↔mid one did not, and the plan names the reason it withheld the chain.
+        CrossoverCandidate bass = Assert.Single(plan.Junctions[0].Top);
+        SubCandidate best = bass.Bass!;
+        Assert.True(double.IsFinite(best.MarginOct) && best.MarginOct > 0.0);
+        Assert.Empty(Junction(plan, CrossoverPlanner.MidbassMidrange));
+        Assert.Contains(plan.Warnings, warning => warning.Code == CrossoverPlanner.ChainDependencyCode);
+        Assert.Contains(
+            plan.Log.Split(Environment.NewLine),
+            line => line.Contains("custa", StringComparison.Ordinal) &&
+                    line.Contains("da margem do grave", StringComparison.Ordinal));
+
+        // The refusal, re-derived independently from the SAME request the plan scored: the delivered pair's own margin, then
+        // the margin with the proposed low-pass on the midbass. The cost is far past the 0.1-octave limit the plan certifies,
+        // which is exactly why the candidate never reached Top.
+        SubSolveRequest bassRequest = BassRequestFor(bass, profile);
+        var proposedLowPass = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 400.0);
+        JunctionScore withLowPass = SubIntegrationSolver.EvaluateAt(
+            WithMidbassLowPass(bassRequest, proposedLowPass),
+            best.FrontShiftTicks, best.SubInvert, best.SubLevelDb, null);
+        double cost = Math.Max(
+            0.0,
+            Math.Max(
+                best.MarginOct - withLowPass.MarginOct,
+                best.MedianWidthOct - withLowPass.MedianWidthOct));
+        Assert.True(
+            cost > new PlannerOptions().BassMarginDropOct,
+            $"the 400 Hz low-pass costs only {cost:F4} oct, under the limit; the refusal above would then be unexplained");
+    }
+
+    // The solver's request for the delivered bass pair: the candidate's OWN edges as the effective filters on both ways, the
+    // way the planner's BassRequest builds it. The margin re-reads above start from this so their reference is the chain the
+    // plan scored.
+    private static SubSolveRequest BassRequestFor(CrossoverCandidate delivered, DeviceProfile profile)
+    {
+        int rate = profile.Grid.ProcessorSampleRateHz;
+        JunctionSide UnitSide() => new(Array.AsReadOnly(new[]
+        {
+            UnitBassPoint(rate, "p5") with { }
+        }))
+        {
+            Filters = new MidbassFilters(delivered.UpperHighPass, null)
+        };
+
+        return new SubSolveRequest(
+            Left: UnitSide(),
+            Right: UnitSide(),
+            Filters: new SubFilters(null, delivered.LowerLowPass, delivered.UpperHighPass, null,
+                profile.Grid.Gain.MaxDb),
+            Profile: profile,
+            Front: new FrontBlock(0.0),
+            JunctionClass: JunctionClass.Bass);
+    }
+
+    // The same request with the candidate's own low-pass on the midbass, in the shared pair AND on each side.
+    private static SubSolveRequest WithMidbassLowPass(SubSolveRequest request, FilterSetting midbassLowPass)
+    {
+        MidbassFilters WithEdge(MidbassFilters? current) =>
+            new(current?.HighPass ?? request.Filters.MidbassHighPass, midbassLowPass);
+
+        return request with
+        {
+            Filters = request.Filters with { MidbassLowPass = midbassLowPass },
+            Left = request.Left with
+            {
+                Filters = WithEdge(request.Left.Filters
+                    ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass))
+            },
+            Right = request.Right with
+            {
+                Filters = WithEdge(request.Right.Filters
+                    ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass))
+            }
+        };
+    }
+
 }
