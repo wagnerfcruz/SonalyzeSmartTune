@@ -72,8 +72,12 @@ public static class RearFillPlanner
 
         options ??= new RearFillOptions();
         DeviceGrid grid = profile.Grid;
-        FilterSetting highPass = ProtectionHighPass(grid, options.HighPass);
-        double gainDb = QuantizeRearGain(grid, frontLevelDb + options.GainDb) - frontLevelDb;
+        var highPass = grid.CheckFilter(options.HighPass ?? RearFillOptions.DefaultHighPass);
+        if (!highPass.IsAccepted)
+            return Unavailable("REAR_FILTER_UNAVAILABLE", highPass.Message ?? "O passa-altas traseiro está fora da grade.");
+        double? gain = QuantizeRearGain(grid, frontLevelDb, options.GainDb);
+        if (gain is null)
+            return Unavailable("REAR_GAIN_UNAVAILABLE", "A grade de ganho não permite o nível relativo do traseiro.");
 
         // Stable order, so two identical inputs always produce the same report (Req. 16.6).
         var ordered = new List<RearArrival>(rears.Count);
@@ -84,7 +88,8 @@ public static class RearFillPlanner
         var warnings = new List<WizardMessage>();
         foreach (RearArrival rear in ordered)
         {
-            RearChannelPlan plan = PlanOne(frontArrivalMs, rear, gainDb, highPass, grid, options);
+            RearChannelPlan plan = PlanOne(frontArrivalMs, rear, gain.Value - frontLevelDb, highPass.Value, grid, options)
+                with { AbsoluteGainDb = gain.Value };
             channels.Add(plan);
 
             if (plan.Capped)
@@ -144,25 +149,20 @@ public static class RearFillPlanner
             invades);
     }
 
-    // The rear's gain on the device's gain grid: the front's level plus the design's −12 dB, clamped to [−15, −10] ON THE
-    // GRID's own range first, then quantized, so the delivered gain never leaves the design's band or the device's (Req.
-    // 17.2). The returned value is already relative to the front, i.e. frontLevel + gain − frontLevel.
-    private static double QuantizeRearGain(DeviceGrid grid, double absoluteDb)
-    {
-        double clamped = Math.Clamp(
-            absoluteDb,
-            Math.Max(RearFillOptions.MinGainDb, grid.Gain.MinDb),
-            Math.Min(RearFillOptions.MaxGainDb, grid.Gain.MaxDb));
-        return grid.QuantizeGainDb(clamped);
-    }
+    private static RearFillReport Unavailable(string code, string reason) =>
+        new([], [new WizardMessage(code, WizardMessageSeverity.Warning, reason)]);
 
-    // The protection high-pass, on the profile's frequency grid when it has one; the default is accepted as long as the
-    // profile's own filter grid allows it, otherwise the nearest allowed family/slope is not invented here — the caller's
-    // filter is used and checked, so a profile that cannot host it says so through the grid's own verdict.
-    private static FilterSetting ProtectionHighPass(DeviceGrid grid, FilterSetting? requested)
+    private static double? QuantizeRearGain(DeviceGrid grid, double frontLevelDb, double relativeDb)
     {
-        FilterSetting filter = requested ?? RearFillOptions.DefaultHighPass;
-        double hz = grid.QuantizeFrequencyHz(filter.FrequencyHz);
-        return filter with { FrequencyHz = hz };
+        double low = Math.Max(grid.Gain.MinDb, frontLevelDb + RearFillOptions.MinGainDb);
+        double high = Math.Min(grid.Gain.MaxDb, frontLevelDb + RearFillOptions.MaxGainDb);
+        if (low > high) return null;
+        double first = Math.Ceiling(low / grid.Gain.StepDb - 1e-9);
+        double last = Math.Floor(high / grid.Gain.StepDb + 1e-9);
+        if (first > last) return null;
+        double wanted = Math.Clamp(frontLevelDb + relativeDb, first * grid.Gain.StepDb, last * grid.Gain.StepDb);
+        double absolute = grid.QuantizeGainDb(wanted);
+        double relative = absolute - frontLevelDb;
+        return relative >= RearFillOptions.MinGainDb && relative <= RearFillOptions.MaxGainDb ? absolute : null;
     }
 }

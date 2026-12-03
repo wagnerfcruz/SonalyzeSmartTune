@@ -27,7 +27,10 @@ public sealed record RearChannelPlan(
     double RearArrivalMs,
     double EffectiveOffsetMs,
     bool Capped,
-    bool InvadesStage);
+    bool InvadesStage)
+{
+    public double AbsoluteGainDb { get; init; }
+}
 
 /// <summary>The rear fill's answer (Req. 17): one plan per rear channel, plus what the user should know about the ones the
 /// ceiling could not satisfy.</summary>

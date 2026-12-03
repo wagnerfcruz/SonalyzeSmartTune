@@ -10,6 +10,7 @@ using Resonalyze.Api;
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Synthetic;
 using Resonalyze.Tuning.Quality;
 using System.Collections.Generic;
 using System.Numerics;
@@ -302,10 +303,17 @@ app.MapPost("/api/measure/check-level", async (MeasureRequest req, CancellationT
     }
 });
 
-app.MapPost("/api/measure/simulate-car", ([FromBody] SimulateCarRequest? req) =>
+app.MapPost("/api/measure/simulate-car", ([FromBody] SimulateCarRequest? req, WizardSessionState state) =>
 {
     int sr = req?.SampleRate is > 0 ? req.SampleRate : 48000;
     bool rhd = req?.RightHandDrive ?? false;
+    if (req?.Variant == SyntheticSuiteVariant.StegTrunkCar)
+    {
+        var demo = MeasurementSessionStore.CreateTrunkRound(sr, rhd, includePassenger: req.IncludePassenger);
+        if (!state.TryInstallTrunkRound(demo)) return Results.Conflict("Abra um projeto novo para carregar o carro sintético.");
+        return Results.Ok(new { success = true, isSyntheticDemo = true, roundId = demo.Round.Id,
+            configVersionId = demo.Baseline.Id, measurements = demo.Captures.Select(c => MeasurementSessionStore.BuildDisplayDto(c.Record)) });
+    }
     List<MeasurementDisplayDto> suite = MeasurementSessionStore.GenerateAutomotiveSuite(sr, rhd);
     return Results.Ok(new { success = true, isSyntheticDemo = true, measurements = suite });
 });
@@ -350,6 +358,8 @@ public class MeasureRequest
 
 public class SimulateCarRequest
 {
+    public SyntheticSuiteVariant Variant { get; set; }
+    public bool IncludePassenger { get; set; }
     public int SampleRate { get; set; } = 48000;
     public bool RightHandDrive { get; set; } = false;
 }

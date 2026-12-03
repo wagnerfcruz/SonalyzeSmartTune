@@ -4,7 +4,7 @@ namespace Resonalyze.Tuning;
 
 /// <summary>Numbers and lists for user-facing Brazilian Portuguese messages: decimal comma and "a, b e c". Built on an
 /// invariant-derived format, so it does not depend on the machine's culture data.</summary>
-internal static class PtBr
+public static class PtBr
 {
     private static readonly NumberFormatInfo NumberFormat = new()
     {

@@ -4,6 +4,7 @@ namespace Resonalyze.Tuning.Synthetic;
 
 /// <summary>Which driver set <see cref="MeasurementSuiteVariants"/> hands out. The default is the demonstration's own
 /// ten-channel suite, unchanged.</summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<SyntheticSuiteVariant>))]
 public enum SyntheticSuiteVariant
 {
     /// <summary>The demonstration's ten-channel suite, byte for byte what it always was (Req. 16.7).</summary>
@@ -112,7 +113,7 @@ public static class StegTrunkCarFactory
     // seat, mirrored across the centre line.
     private static readonly (double X, double Y, double Z)[] DriverRing =
     {
-        (0.00, 0.10, 0.02), // p1  centre, slightly left and up
+        (0.00, 0.00, 0.02), // p1  centre, slightly up
         (0.10, 0.24, 0.00), // p2  front-left
         (0.00, 0.28, 0.00), // p3  left
         (-0.12, 0.24, 0.00), // p4  rear-left
@@ -269,7 +270,9 @@ public static class StegTrunkCarFactory
             double x = ((NextUnit() * 2.0) - 1.0) * MicJitterMetres;
             double y = ((NextUnit() * 2.0) - 1.0) * MicJitterMetres;
             double z = ((NextUnit() * 2.0) - 1.0) * MicJitterMetres;
-            return (x, y, z);
+            double length = Math.Sqrt(x * x + y * y + z * z);
+            double scale = length > MicJitterMetres ? MicJitterMetres / length : 1;
+            return (x * scale, y * scale, z * scale);
         }
 
         private double NextUnit()

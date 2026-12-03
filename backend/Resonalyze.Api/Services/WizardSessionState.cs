@@ -357,6 +357,24 @@ public sealed class WizardSessionState
         }
     }
 
+    public bool TryInstallTrunkRound(MeasurementSessionStore.SyntheticTrunkRound demo)
+    {
+        gate.Wait();
+        try
+        {
+            if (configVersions.Count != 0 || rounds.Count != 0) return false;
+            foreach (var capture in demo.Captures) captureSession.AddOrUpdate(capture.Record);
+            car = demo.Car;
+            configVersions = [demo.Baseline];
+            rounds = [demo.Round];
+            return true;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>Registers a measurement round referencing an existing configuration version.</summary>
     public void AddRound(RoundDocument round)
     {

@@ -37,10 +37,10 @@ public static class WizardPlannerInputs
 
         JunctionSide empty = JunctionSide.Empty;
         JunctionSide bassLeft = subWay is not null && leftMidbass is not null
-            ? BassSide(subWay, leftMidbass)
+            ? BassSide(subWay, leftMidbass, profile)
             : empty;
         JunctionSide bassRight = subWay is not null && rightMidbass is not null
-            ? BassSide(subWay, rightMidbass)
+            ? BassSide(subWay, rightMidbass, profile)
             : empty;
 
         UpperJunctionInputs? midbassMid = leftMidbass is not null && rightMidbass is not null &&
@@ -83,7 +83,7 @@ public static class WizardPlannerInputs
         IReadOnlyList<WizardWay> front,
         WizardWay subWay,
         PlannerInputs plannerInputs,
-        CrossoverPlan crossovers)
+        CrossoverPlan crossovers, int topN = 3, double maxMarginDropOct = 0.1)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(front);
@@ -97,56 +97,63 @@ public static class WizardPlannerInputs
             return null;
         }
 
-        // The bass junction's own best edges, when the plan resolved them, are the filters the sub's solution must run in;
-        // without them the channels' declared filters are used, which is the raw configuration.
-        FilterSetting? subLowPass = null;
-        FilterSetting? midbassHighPass = null;
-        foreach (JunctionCandidates junction in crossovers.Junctions)
-        {
-            if (junction.Junction != CrossoverPlanner.SubMidbass || junction.Top.Count == 0)
-            {
-                continue;
-            }
+        var bass = crossovers.Junctions.FirstOrDefault(j => j.Junction == CrossoverPlanner.SubMidbass)?.Top.FirstOrDefault();
+        if (bass?.Bass is null || !CertifiedBass(bass.Bass)) return null;
+        var upper = crossovers.Junctions.FirstOrDefault(j => j.Junction == CrossoverPlanner.MidbassMidrange)?.Top.FirstOrDefault();
+        if (plannerInputs.MidbassMid is not null && (upper is null || !double.IsFinite(upper.BassMarginDropOct) ||
+            upper.BassMarginDropOct > maxMarginDropOct)) return null;
 
-            subLowPass = junction.Top[0].LowerLowPass;
-            midbassHighPass = junction.Top[0].UpperHighPass;
-            break;
-        }
-
-        var filters = new SubFilters(
-            SubHighPass: subWay.Config?.HighPass,
-            SubLowPass: subLowPass ?? subWay.Config?.LowPass,
-            MidbassHighPass: midbassHighPass ?? leftMidbass.Config?.HighPass,
-            MidbassLowPass: leftMidbass.Config?.LowPass,
-            SubLevelHighDb: inputs.Profile.Grid.Gain.MaxDb);
+        var filters = new SubFilters(subWay.Config?.HighPass, bass.LowerLowPass, bass.UpperHighPass,
+            upper?.LowerLowPass, inputs.Profile.Grid.Gain.MaxDb);
 
         return new SubSolveRequest(
-            Left: BassSideOf(subWay, leftMidbass, filters.MidbassHighPass, filters.MidbassLowPass),
-            Right: BassSideOf(subWay, rightMidbass, filters.MidbassHighPass, filters.MidbassLowPass),
+            Left: FinalSide(leftMidbass),
+            Right: FinalSide(rightMidbass),
             Filters: filters,
             Profile: inputs.Profile,
-            Front: new FrontBlock(plannerInputs.FrontLargestInternalDelayMs),
+            Front: new FrontBlock(LargestInternalDelayMs(front)),
             JunctionClass: JunctionClass.Bass,
             Tape: null,
             TargetDb: plannerInputs.TargetDb,
-            TopN: 3);
+            TopN: topN,
+            SubArrival: SubArrivalOf(subWay));
+
+        JunctionSide FinalSide(WizardWay midbass) => BassSideOf(subWay, midbass, bass.UpperHighPass,
+            upper?.LowerLowPass ?? midbass.Config?.LowPass, inputs.Profile);
     }
 
-    private static JunctionSide BassSideOf(
-        WizardWay subWay, WizardWay midbass, FilterSetting? highPass, FilterSetting? lowPass)
+    private static ArrivalReading SubArrivalOf(WizardWay sub)
     {
-        var points = new List<JunctionPoint>(midbass.PlantsByPoint.Count);
-        foreach ((string pointId, PointSpectrum midPlant) in midbass.PlantsByPoint.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        var measured = sub.Measurements.GetValueOrDefault("p5") ?? sub.Measurements.Values.FirstOrDefault();
+        if (measured is null || measured.Capture.SampleRateHz / 2.0 <= ArrivalTriangulation.Band.Hi)
+            return ArrivalReading.Unavailable("Não há impulso do sub na banda de leitura da chegada.");
+        return ArrivalTriangulation.Read(Float32Base64.DecodeToDoubles(measured.Capture.ImpulseFloat32Base64),
+            measured.Capture.SampleRateHz);
+    }
+
+    public static bool CertifiedBass(SubCandidate candidate) =>
+        double.IsFinite(candidate.CrossingHz) && double.IsFinite(candidate.MarginOct) &&
+        double.IsFinite(candidate.MedianWidthOct) && candidate.Leak is { Leaks: false } leak &&
+        double.IsFinite(leak.PointDb) && leak.PointDb <= JunctionConstants.LeakDb &&
+        double.IsFinite(leak.WorstBandDb) && leak.WorstBandDb <= JunctionConstants.UpperLeakDb;
+
+    private static JunctionSide BassSideOf(
+        WizardWay subWay, WizardWay midbass, FilterSetting? highPass, FilterSetting? lowPass, DeviceProfile profile)
+    {
+        var points = new List<JunctionPoint>(midbass.Measurements.Count);
+        foreach ((string pointId, PointSpectrum midPlant) in midbass.Spectra(JunctionClass.Bass).OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            if (!subWay.PlantsByPoint.TryGetValue(pointId, out PointSpectrum? subPlant))
+            if (!subWay.Measurements.TryGetValue(pointId, out var subMeasurement))
             {
                 continue;
             }
 
             points.Add(new JunctionPoint(
                 pointId,
-                new WayPlant(pointId, ArrivalOf(midbass, pointId), subPlant),
-                new WayPlant(pointId, ArrivalOf(midbass, pointId), midPlant)));
+                new WayPlant(pointId, subMeasurement.ArrivalMs, WizardChains.Simulate(subMeasurement.Spectra[JunctionClass.Bass],
+                    new ChannelChain(PeqBank: subWay.Config?.PeqBank), profile)),
+                new WayPlant(pointId, midbass.ArrivalAt(pointId), WizardChains.Simulate(midPlant,
+                    WizardChains.FixedFrontStages(midbass), profile))));
         }
 
         return new JunctionSide(
@@ -155,31 +162,31 @@ public static class WizardPlannerInputs
             Filters: highPass is null && lowPass is null ? null : new MidbassFilters(highPass, lowPass));
     }
 
-    private static JunctionSide BassSide(WizardWay subWay, WizardWay midbass) =>
-        BassSideOf(subWay, midbass, midbass.Config?.HighPass, midbass.Config?.LowPass);
+    private static JunctionSide BassSide(WizardWay subWay, WizardWay midbass, DeviceProfile profile) =>
+        BassSideOf(subWay, midbass, midbass.Config?.HighPass, midbass.Config?.LowPass, profile);
 
     private static UpperJunctionInputs Upper(
         JunctionClass junction, WizardWay lowerLeft, WizardWay lowerRight, WizardWay upperLeft, WizardWay upperRight)
     {
         var left = new List<UpperJunctionPoint>();
-        foreach ((string pointId, PointSpectrum lowerPlant) in lowerLeft.PlantsByPoint.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        foreach ((string pointId, PointSpectrum lowerPlant) in lowerLeft.Spectra(junction).OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            if (upperLeft.PlantsByPoint.TryGetValue(pointId, out PointSpectrum? upperPlant))
+            if (upperLeft.Measurements.TryGetValue(pointId, out var upperMeasurement))
             {
                 left.Add(new UpperJunctionPoint(
-                    new WayPlant(pointId, ArrivalOf(lowerLeft, pointId), lowerPlant),
-                    new WayPlant(pointId, ArrivalOf(upperLeft, pointId), upperPlant)));
+                    new WayPlant(pointId, lowerLeft.ArrivalAt(pointId), lowerPlant),
+                    new WayPlant(pointId, upperLeft.ArrivalAt(pointId), upperMeasurement.Spectra[junction])));
             }
         }
 
         var right = new List<UpperJunctionPoint>();
-        foreach ((string pointId, PointSpectrum lowerPlant) in lowerRight.PlantsByPoint.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        foreach ((string pointId, PointSpectrum lowerPlant) in lowerRight.Spectra(junction).OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            if (upperRight.PlantsByPoint.TryGetValue(pointId, out PointSpectrum? upperPlant))
+            if (upperRight.Measurements.TryGetValue(pointId, out var upperMeasurement))
             {
                 right.Add(new UpperJunctionPoint(
-                    new WayPlant(pointId, ArrivalOf(lowerRight, pointId), lowerPlant),
-                    new WayPlant(pointId, ArrivalOf(upperRight, pointId), upperPlant)));
+                    new WayPlant(pointId, lowerRight.ArrivalAt(pointId), lowerPlant),
+                    new WayPlant(pointId, upperRight.ArrivalAt(pointId), upperMeasurement.Spectra[junction])));
             }
         }
 
@@ -190,35 +197,6 @@ public static class WizardPlannerInputs
             Array.AsReadOnly(new[] { lowerLeft.ChannelId, lowerRight.ChannelId }),
             Array.AsReadOnly(new[] { upperLeft.ChannelId, upperRight.ChannelId }),
             TuneSides: null);
-    }
-
-    private static WayPlant Plant(WizardWay way, string pointId) =>
-        new(pointId, ArrivalOf(way, pointId), way.PlantsByPoint[pointId]);
-
-    // A way's arrival at one point, in ms: the plant's phase slope at the bottom of its band. The planner uses it only for
-    // the left/right offset and the symmetry, never as a decision about the junction itself.
-    private static double ArrivalOf(WizardWay way, string pointId) =>
-        way.PlantsByPoint.TryGetValue(pointId, out PointSpectrum? plant) ? ArrivalFromPlant(plant) : double.NaN;
-
-    private static double ArrivalFromPlant(PointSpectrum plant)
-    {
-        int count = Math.Min(plant.Count, 8);
-        if (count < 3)
-        {
-            return double.NaN;
-        }
-
-        double firstHz = plant.FrequenciesHz[1];
-        double lastHz = plant.FrequenciesHz[count - 1];
-        if (!(lastHz > firstHz) || plant.Values[0] is not { } first || plant.Values[count - 1] is not { } last)
-        {
-            return double.NaN;
-        }
-
-        double phase0 = Math.Atan2(first.Imaginary, first.Real);
-        double phaseN = Math.Atan2(last.Imaginary, last.Real);
-        double slope = (phaseN - phase0) / (lastHz - firstHz);
-        return -slope / (2.0 * Math.PI) * 1000.0;
     }
 
     private static IReadOnlyList<RoleArrivals> ArrivalsOf(
@@ -243,18 +221,18 @@ public static class WizardPlannerInputs
         var leftArrivals = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (string point in CrossoverPlanner.ArrivalPoints)
         {
-            if (left.PlantsByPoint.ContainsKey(point))
+            if (left.Measurements.ContainsKey(point))
             {
-                leftArrivals[point] = ArrivalOf(left, point);
+                leftArrivals[point] = left.Measurements[point].OffsetArrivalMs;
             }
         }
 
         var rightArrivals = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (string point in CrossoverPlanner.ArrivalPoints)
         {
-            if (right.PlantsByPoint.ContainsKey(point))
+            if (right.Measurements.ContainsKey(point))
             {
-                rightArrivals[point] = ArrivalOf(right, point);
+                rightArrivals[point] = right.Measurements[point].OffsetArrivalMs;
             }
         }
 

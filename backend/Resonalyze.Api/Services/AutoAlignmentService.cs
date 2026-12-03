@@ -16,6 +16,7 @@ public sealed class VirtualChannelDto
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? MeasurementId { get; set; }
+    internal double[]? FullImpulse { get; set; }
     public List<double[]>? Impulse { get; set; }
     public List<double[]>? Coherence { get; set; }
     public int SampleRate { get; set; } = 48000;
@@ -333,10 +334,12 @@ public static class AutoAlignmentService
         public double WorkingGainDb { get; set; }
     }
 
-    public static AutoAlignStudioResponse RunAutoAlign(AutoAlignStudioRequest request)
+    public static AutoAlignStudioResponse RunAutoAlign(AutoAlignStudioRequest request) =>
+        RunAutoAlign(request, ResolveProfile(request));
+
+    internal static AutoAlignStudioResponse RunAutoAlign(AutoAlignStudioRequest request, DeviceProfile? profile)
     {
         var log = new StringBuilder();
-        DeviceProfile? profile = ResolveProfile(request);
         ListeningPosition listeningPosition = RequireListeningPosition(request.ListeningPosition);
         try
         {
@@ -1761,7 +1764,7 @@ public static class AutoAlignmentService
             double[]? fallbackTimes = dto.Impulse?.Count > 0 ? dto.Impulse.Select(p => p[0]).ToArray() : null;
             var resolved = MeasurementSessionStore.ResolveForDsp(
                 dto.MeasurementId,
-                fallbackIr,
+                dto.FullImpulse ?? fallbackIr,
                 fallbackTimes,
                 dto.SampleRate > 0 ? dto.SampleRate : 48000);
 

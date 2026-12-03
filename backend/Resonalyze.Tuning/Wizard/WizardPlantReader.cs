@@ -1,4 +1,5 @@
 using System.Numerics;
+using Resonalyze.Dsp;
 using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
@@ -7,149 +8,114 @@ using Resonalyze.Tuning.Quality;
 
 namespace Resonalyze.Tuning.Wizard;
 
-/// <summary>One channel's plant per canonical point, the delay it starts from and the filters it runs (Req. 16.1).</summary>
-/// <param name="ChannelId">The channel's id.</param>
-/// <param name="Channel">The channel's setup.</param>
-/// <param name="Config">Its configuration in the round's version; null when the version says nothing about it.</param>
-/// <param name="PlantsByPoint">Its plant per canonical point, already de-chained.</param>
-public sealed record WizardWay(
-    string ChannelId,
-    ChannelSetup Channel,
-    ChannelConfig? Config,
-    IReadOnlyDictionary<string, PointSpectrum> PlantsByPoint)
+public sealed record WizardMeasurement(CaptureDocument Capture, double ArrivalMs, double OffsetArrivalMs,
+    IReadOnlyDictionary<JunctionClass, PointSpectrum> Spectra);
+
+public sealed record WizardWay(string ChannelId, ChannelSetup Channel, ChannelConfig? Config,
+    IReadOnlyDictionary<string, WizardMeasurement> Measurements)
 {
-    /// <summary>The channel's own side.</summary>
-    public ChannelSide Side => this.Channel.Side;
+    public ChannelSide Side => Channel.Side;
+    public ChannelRole Role => Channel.Role;
+    public double DelayMs => Config?.DelayMs ?? 0;
+    public WizardWay At(IReadOnlyList<string> points) => this with
+    {
+        Measurements = Measurements.Where(pair => points.Contains(pair.Key)).ToDictionary()
+    };
 
-    /// <summary>The channel's role.</summary>
-    public ChannelRole Role => this.Channel.Role;
-
-    /// <summary>Its delay in the round's version, in ms.</summary>
-    public double DelayMs => this.Config?.DelayMs ?? 0.0;
-
-    /// <summary>The canonical points it was measured at, in protocol order.</summary>
-    public IReadOnlyList<string> Points => this.PlantsByPoint.Keys.OrderBy(point => point, StringComparer.Ordinal).ToArray();
+    public double ArrivalAt(string point) => Measurements[point].ArrivalMs;
+    public IReadOnlyDictionary<string, PointSpectrum> Spectra(JunctionClass junction) =>
+        Measurements.ToDictionary(pair => pair.Key, pair => pair.Value.Spectra[junction]);
 }
 
-/// <summary>
-/// Reads the round's plants (Req. 11.6, 13.15, 16.1): one <see cref="WizardWay"/> per front and subwoofer channel, the
-/// plant divided by the residual chain, the same reading the junction endpoints perform. A capture that fails a gate, is
-/// minimum-phase, is a statistical magnitude, has an unknown PEQ bank or a rotation without a verified law simply does not
-/// belong to its way — the blockage list already told the user which captures to redo.
-/// </summary>
 public static class WizardPlantReader
 {
-    /// <summary>Reads every channel of the round <paramref name="roles"/> names.</summary>
-    /// <param name="project">The project's record.</param>
-    /// <param name="documents">The round's capture documents.</param>
-    /// <param name="roundId">The round being solved.</param>
-    /// <param name="configVersionId">The configuration version the round ran under.</param>
-    /// <param name="profile">The device profile.</param>
-    /// <param name="roles">The roles to read.</param>
-    public static IReadOnlyList<WizardWay> Read(
-        ProjectSnapshot project,
-        IReadOnlyList<CaptureDocument> documents,
-        string roundId,
-        string? configVersionId,
-        DeviceProfile profile,
-        IReadOnlyList<ChannelRole> roles)
+    public static IReadOnlyList<WizardWay> Read(ProjectSnapshot project, IReadOnlyList<CaptureDocument> documents,
+        string roundId, string? configVersionId, DeviceProfile profile, IReadOnlyList<ChannelRole> roles,
+        ICollection<CaptureIssue>? refusals = null)
     {
-        ArgumentNullException.ThrowIfNull(project);
-        ArgumentNullException.ThrowIfNull(documents);
-        ArgumentNullException.ThrowIfNull(profile);
-        ArgumentNullException.ThrowIfNull(roles);
-
         var ways = new List<WizardWay>();
-        foreach (ChannelSetup channel in project.Car.Channels.OrderBy(channel => channel.ChannelId, StringComparer.Ordinal))
+        foreach (var channel in project.Car.Channels.Where(c => roles.Contains(c.Role)).OrderBy(c => c.ChannelId, StringComparer.Ordinal))
         {
-            if (!roles.Contains(channel.Role))
+            var config = project.ChannelConfigFor(configVersionId, channel.ChannelId);
+            var measurements = new Dictionary<string, WizardMeasurement>(StringComparer.Ordinal);
+            foreach (var capture in documents.Where(c => c.RoundId == roundId && c.ChannelId == channel.ChannelId &&
+                         c.Kind == CaptureKind.Acoustic).OrderBy(c => c.CreatedUtc).ThenBy(c => c.Id, StringComparer.Ordinal))
             {
-                continue;
-            }
-
-            var plants = new Dictionary<string, PointSpectrum>(StringComparer.Ordinal);
-            foreach (CaptureDocument capture in documents)
-            {
-                if (!string.Equals(capture.RoundId, roundId, StringComparison.Ordinal) ||
-                    !string.Equals(capture.ChannelId, channel.ChannelId, StringComparison.Ordinal) ||
-                    capture.Kind != CaptureKind.Acoustic ||
-                    !TryAdmissible(capture) ||
-                    !WizardPoints.TryCanonical(capture.PointId, channel.ChannelId, out string point))
+                if (!WizardPoints.TryCanonical(capture.PointId, channel.ChannelId, out string point)) continue;
+                var residual = project.ResidualChainFor(roundId, channel.ChannelId, capture.Id, documents);
+                var refusal = Refusal(capture, residual, profile);
+                if (refusal is null && config?.FiltersDeclared != true)
+                    refusal = new("FILTERS_UNDECLARED", "Os filtros ativos da via não foram declarados para a rodada.");
+                if (refusal is null && project.Round(roundId) is { } round && capture.SampleRateHz != round.SampleRateHz)
+                    refusal = new("SAMPLE_RATE_MISMATCH", "A taxa da captura difere da taxa declarada na rodada.");
+                if (refusal is null)
                 {
-                    continue;
+                    try
+                    {
+                        var impulse = Float32Base64.DecodeToDoubles(capture.ImpulseFloat32Base64);
+                        if (capture.SampleRateHz <= 0 || capture.PeakIndex < 0 || capture.PeakIndex >= impulse.Length ||
+                            !impulse.All(double.IsFinite) || !impulse.Any(x => x != 0))
+                            throw new FormatException();
+                        var complex = Array.ConvertAll(impulse, x => new Complex(x, 0));
+                        var spectra = Classes(channel.Role).ToDictionary(j => j,
+                            j => ReadDivided(complex, capture.SampleRateHz, residual, profile, j));
+                        double arrival = VirtualCrossoverAnalysis.FindPeakIndex(complex) * 1000.0 / capture.SampleRateHz;
+                        double offset = double.NaN;
+                        if (channel.Role is ChannelRole.Midbass or ChannelRole.Midrange or ChannelRole.Tweeter &&
+                            CrossoverPlanner.ArrivalPoints.Contains(point) &&
+                            CrossoverPlanner.ArrivalBandOf(channel.Role).Hi < capture.SampleRateHz / 2.0)
+                            offset = CrossoverPlanner.ReadArrivalMs(impulse, capture.SampleRateHz, channel.Role);
+                        measurements[point] = new WizardMeasurement(capture, arrival, offset, spectra);
+                        continue;
+                    }
+                    catch (FormatException)
+                    {
+                        refusal = new("INVALID_IMPULSE", "O impulso da captura não pôde ser lido.");
+                    }
                 }
-
-                PointSpectrum? plant = ReadDivided(project, documents, roundId, capture, profile, out _);
-                if (plant is not null)
-                {
-                    plants[point] = plant;
-                }
+                refusals?.Add(new CaptureIssue(channel.ChannelId, point, refusal.Message, refusal.Code));
             }
-
-            ChannelConfig? config = project.ChannelConfigFor(configVersionId, channel.ChannelId);
-            ways.Add(new WizardWay(channel.ChannelId, channel, config, plants));
+            ways.Add(new WizardWay(channel.ChannelId, channel, config, measurements));
         }
-
-        return Array.AsReadOnly(ways.ToArray());
+        return ways;
     }
 
-    // The capture's own admissibility, the same the junction endpoints apply: no failure, no minimum-phase IR and no
-    // statistical magnitude (Req. 13.15).
-    private static bool TryAdmissible(CaptureDocument capture)
+    public static WizardInputProblem? Refusal(CaptureDocument capture, DeclaredChain residual, DeviceProfile profile)
     {
-        if (capture.Quality?.Overall == CheckStatus.Failed || capture.IsMinimumPhase)
+        if (!capture.HasLoopbackReference) return new("LOOPBACK", "A captura não tem referência de loopback.");
+        if (capture.IsMinimumPhase) return new("MINIMUM_PHASE", "A captura de fase mínima não preserva a chegada.");
+        if (capture.Quantity?.Contains("MMM", StringComparison.OrdinalIgnoreCase) == true)
+            return new("MMM", "A magnitude estatística MMM não preserva a fase.");
+        if (capture.Quality?.Checks.FirstOrDefault(c => c.Status == CheckStatus.Failed) is { } failed)
+            return new(failed.Code, failed.Message);
+        if (capture.Quality?.Overall == CheckStatus.Failed)
+            return new("QUALITY_FAILED", "A captura foi reprovada pelos portões de qualidade.");
+        if (residual.ResolvedPeqBank.State == PeqDeclarationState.Unknown)
+            return new("PEQ_UNKNOWN", $"O banco PEQ do canal '{capture.ChannelId}' não foi declarado.");
+        if (residual.RotationDegrees is > 0)
         {
-            return false;
+            if (!profile.CanProposeRotation)
+                return new("ROTATION_UNVERIFIED", "A rotação de fase exige uma lei verificada.");
+            if (capture.Processing?.RotationLawRevision != PhaseRotationLaws.RevisionOf(profile))
+                return new("ROTATION_REVISION_MISMATCH", "A revisão da lei de rotação da captura difere da lei do perfil.");
         }
-
-        return string.IsNullOrWhiteSpace(capture.Quantity) ||
-               !capture.Quantity.Contains("MMM", StringComparison.OrdinalIgnoreCase);
+        return null;
     }
 
-    /// <summary>
-    /// The plant of <paramref name="capture"/> on the bass decision grid, with its residual declared chain divided out
-    /// before the 1/6-octave average, realized with the profile's verified law — the same reader the sub-candidates
-    /// endpoint uses. Null when the chain makes the prediction indeterminate.
-    /// </summary>
-    public static PointSpectrum? ReadDivided(
-        ProjectSnapshot project,
-        IReadOnlyList<CaptureDocument> documents,
-        string roundId,
-        CaptureDocument capture,
-        DeviceProfile profile,
-        out string? reason)
+    public static PointSpectrum ReadDivided(Complex[] impulse, int rate, DeclaredChain residual,
+        DeviceProfile profile, JunctionClass junction)
     {
-        reason = null;
-        try
-        {
-            double[] impulse = Float32Base64.DecodeToDoubles(capture.ImpulseFloat32Base64);
-            var complex = new Complex[impulse.Length];
-            for (int i = 0; i < impulse.Length; i++)
-            {
-                complex[i] = new Complex(impulse[i], 0.0);
-            }
-
-            DeclaredChain residual = project.ResidualChainFor(roundId, capture.ChannelId, capture.Id, documents);
-            if (residual.ResolvedPeqBank.State == PeqDeclarationState.Unknown)
-            {
-                reason = $"O banco PEQ do canal '{capture.ChannelId}' não foi declarado.";
-                return null;
-            }
-
-            double[] grid = JunctionReader.GridOf(JunctionClass.Bass);
-            IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
-            double besselScale = ChainSimulator.BesselCornerScaleOf(profile);
-            Complex[] divisor = residual.IsTransparent
-                ? []
-                : ChainDeembedder.ChainResponse(
-                    grid, residual, profile.Grid.ProcessorSampleRateHz, besselScale, law);
-
-            return JunctionReader.ReadDivided(complex, capture.SampleRateHz, JunctionClass.Bass, divisor);
-        }
-        catch (FormatException)
-        {
-            reason = $"A captura '{capture.Id}' não pôde ser lida.";
-            return null;
-        }
+        Complex[] divisor = residual.IsTransparent ? [] : ChainDeembedder.ChainResponse(
+            JunctionReader.GridOf(junction), residual, profile.Grid.ProcessorSampleRateHz,
+            ChainSimulator.BesselCornerScaleOf(profile), ChainSimulator.LawFor(profile));
+        return JunctionReader.ReadDivided(impulse, rate, junction, divisor);
     }
+
+    private static JunctionClass[] Classes(ChannelRole role) => role switch
+    {
+        ChannelRole.Midbass => [JunctionClass.Bass, JunctionClass.MidbassMid],
+        ChannelRole.Midrange => [JunctionClass.MidbassMid, JunctionClass.MidTweeter],
+        ChannelRole.Tweeter => [JunctionClass.MidTweeter],
+        _ => [JunctionClass.Bass]
+    };
 }

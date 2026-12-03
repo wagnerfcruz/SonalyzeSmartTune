@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -82,107 +81,55 @@ public sealed record WizardBlocking(IReadOnlyList<CaptureIssue> Issues, bool Mis
 /// </summary>
 public static class WizardBlockage
 {
-    /// <summary>Checks the round. The answer is empty when every channel the solution needs has its captures accepted.</summary>
-    /// <param name="project">The project's record.</param>
-    /// <param name="documents">The round's full capture documents, which carry the impulses and the verdicts.</param>
-    /// <param name="roundId">The round being solved.</param>
-    /// <param name="listeningPosition">The seat the solution is for.</param>
-    public static WizardBlocking Check(
-        ProjectSnapshot project,
-        IReadOnlyList<CaptureDocument> documents,
-        string roundId,
-        ListeningPosition listeningPosition)
+    public static WizardBlocking Check(ProjectSnapshot project, IReadOnlyList<CaptureDocument> documents,
+        string roundId, ListeningPosition listeningPosition, DeviceProfile profile, bool includeRearFill = false)
     {
-        ArgumentNullException.ThrowIfNull(project);
-        ArgumentNullException.ThrowIfNull(documents);
+        var refusals = new List<CaptureIssue>();
+        var roles = Enum.GetValues<ChannelRole>().Where(r => includeRearFill || r != ChannelRole.Rear).ToArray();
+        var ways = WizardPlantReader.Read(project, documents, roundId, project.ConfigVersionOfRound(roundId)?.Id,
+            profile, roles, refusals);
+        return Check(ways, refusals, listeningPosition);
+    }
 
+    public static WizardBlocking Check(IReadOnlyList<WizardWay> ways, IReadOnlyList<CaptureIssue> refusals,
+        ListeningPosition position)
+    {
         var issues = new List<CaptureIssue>();
-
-        foreach (ChannelSetup channel in project.Car.Channels.OrderBy(channel => channel.ChannelId, StringComparer.Ordinal))
+        bool missingPassenger = false;
+        foreach (var role in new[] { ChannelRole.Subwoofer, ChannelRole.Midbass })
         {
-            // The rear is never required to solve the front (Req. 17.1): a missing rear capture means no rear fill, not a
-            // blocked solution.
-            if (channel.Role == ChannelRole.Rear)
-            {
-                continue;
-            }
-
-            IReadOnlyList<string> required = CaptureProtocol.RequiredPoints(channel.Role);
-            var present = new HashSet<string>(StringComparer.Ordinal);
-            var failed = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (CaptureDocument capture in documents)
-            {
-                if (!string.Equals(capture.RoundId, roundId, StringComparison.Ordinal) ||
-                    !string.Equals(capture.ChannelId, channel.ChannelId, StringComparison.Ordinal) ||
-                    capture.Kind != CaptureKind.Acoustic ||
-                    !TryCanonicalPoint(capture.PointId, channel.ChannelId, out string point))
-                {
-                    continue;
-                }
-
-                if (capture.Quality?.Overall == CheckStatus.Failed)
-                {
-                    failed[point] = "a captura foi reprovada pelos portões de qualidade.";
-                    continue;
-                }
-
-                present.Add(point);
-            }
-
-            foreach (string point in required)
-            {
-                if (failed.TryGetValue(point, out string? reason))
-                {
-                    issues.Add(new CaptureIssue(channel.ChannelId, point, reason));
-                }
-                else if (!present.Contains(point))
-                {
-                    // The subwoofer needs a minimum of its points, not every one (Req. 11.2).
-                    if (channel.Role == ChannelRole.Subwoofer &&
-                        present.Count >= CaptureProtocol.SubwooferMinimumPoints)
-                    {
-                        continue;
-                    }
-
-                    issues.Add(new CaptureIssue(
-                        channel.ChannelId, point, "a captura falta nesta rodada."));
-                }
-            }
+            if (!ways.Any(w => w.Role == role))
+                issues.Add(new CaptureIssue(role.ToString(), "p5", "A topologia não contém a via obrigatória.", "MISSING_ROLE"));
         }
 
-        // "Ambos" without the passenger's points is not a block — the driver's preset is still delivered — but the answer
-        // must say what is missing (Req. 3.7).
-        bool missingPassenger = listeningPosition == ListeningPosition.Both &&
-            !HasPassengerPoints(documents, roundId);
-
-        return new WizardBlocking(Array.AsReadOnly(issues.ToArray()), missingPassenger);
-    }
-
-    private static bool HasPassengerPoints(IReadOnlyList<CaptureDocument> documents, string roundId)
-    {
-        foreach (CaptureDocument capture in documents)
+        foreach (var group in ways.Where(w => w.Role != ChannelRole.Rear).GroupBy(w => w.Role))
         {
-            if (!string.Equals(capture.RoundId, roundId, StringComparison.Ordinal) ||
-                capture.Kind != CaptureKind.Acoustic ||
-                !WizardPoints.IsProtocolPoint(capture.PointId ?? string.Empty))
-            {
-                continue;
-            }
-
-            if (capture.PointId is { } point && ListeningPresetEvaluator.PassengerPoints.Contains(point, StringComparer.Ordinal) &&
-                capture.Quality?.Overall != CheckStatus.Failed)
-            {
-                return true;
-            }
+            bool ambiguous = group.Key == ChannelRole.Subwoofer ? group.Count() != 1 :
+                group.Count() != 2 || group.Count(w => w.Side == ChannelSide.Left) != 1 ||
+                group.Count(w => w.Side == ChannelSide.Right) != 1;
+            if (ambiguous)
+                issues.Add(new CaptureIssue(group.Key.ToString(), "p5",
+                    "A junção requer um subwoofer e um canal de cada lado por par frontal.", "INVALID_TOPOLOGY"));
         }
 
-        return false;
+        foreach (var way in ways)
+        {
+            var required = CaptureProtocol.RequiredPoints(way.Role);
+            int accepted = required.Count(way.Measurements.ContainsKey);
+            foreach (var point in required.Where(p => !way.Measurements.ContainsKey(p)))
+            {
+                var refusal = refusals.LastOrDefault(r => r.ChannelId == way.ChannelId && r.PointId == point);
+                if (refusal is not null) issues.Add(refusal);
+                else if (way.Role != ChannelRole.Subwoofer || accepted < CaptureProtocol.SubwooferMinimumPoints)
+                    issues.Add(new CaptureIssue(way.ChannelId, point, "Falta a captura nesta rodada.", "MISSING_CAPTURE"));
+            }
+            if (position == ListeningPosition.Both && way.Role != ChannelRole.Rear &&
+                !ListeningPresetEvaluator.PassengerPoints.All(way.Measurements.ContainsKey))
+                missingPassenger = true;
+        }
+        return new WizardBlocking(issues, missingPassenger);
     }
 
-    // The canonical physical point of a capture, with the same prefix proof the junction endpoints read: the suffix must
-    // follow the capture's own channel id, so "mb-l-p5" is p5 for "mb-l" and never for anyone else.
-    private static bool TryCanonicalPoint(string? pointId, string channelId, out string canonical) =>
-        WizardPoints.TryCanonical(pointId, channelId, out canonical);
 }
 
 /// <summary>
@@ -193,7 +140,7 @@ public static class SolutionIds
 {
     /// <summary>The id of a solution over the given inputs.</summary>
     public static string For(
-        string roundId, string profileId, ListeningPosition listeningPosition, PresetIntent intent, string? presetVersionId)
+        string roundId, string profileId, ListeningPosition listeningPosition, PresetIntent intent, string? presetVersionId, string? variantId = null)
     {
         string seed = string.Join(
             '\u001f',
@@ -202,6 +149,8 @@ public static class SolutionIds
             listeningPosition.ToString(),
             intent.ToString(),
             presetVersionId ?? string.Empty);
+
+        if (variantId is not null) seed = string.Concat(seed, '\u001f', variantId);
 
         ulong hash = 1469598103934665603UL;
         foreach (byte b in Encoding.UTF8.GetBytes(seed))

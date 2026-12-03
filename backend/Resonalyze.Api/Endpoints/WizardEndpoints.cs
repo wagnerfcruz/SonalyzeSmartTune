@@ -1,3 +1,4 @@
+using Resonalyze.Tuning.Wizard;
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -725,25 +726,7 @@ public static partial class WizardEndpoints
     {
         DeclaredChain residual = project.ResidualChainFor(roundId, capture.ChannelId, capture.Id, documents);
 
-        if (residual.ResolvedPeqBank.State == PeqDeclarationState.Unknown)
-        {
-            return $"O banco PEQ do canal '{capture.ChannelId}' não foi declarado: declare vazio ou os slots ativos " +
-                   "antes de prever a junção.";
-        }
-
-        if (residual.RotationDegrees is { } degrees && degrees > 0.0 && !profile.CanProposeRotation)
-        {
-            return $"O canal '{capture.ChannelId}' toca uma rotação de fase sem lei verificada: meça a impressão " +
-                   "elétrica antes de prever a junção.";
-        }
-
-        if (residual.RotationDegrees is > 0.0 &&
-            !string.Equals(capture.Processing?.RotationLawRevision, PhaseRotationLaws.RevisionOf(profile), StringComparison.Ordinal))
-        {
-            return $"A revisão da lei de rotação da captura '{capture.Id}' está ausente ou difere da lei do perfil atual.";
-        }
-
-        return null;
+        return WizardPlantReader.Refusal(capture, residual, profile)?.Message;
     }
 
     /// <summary>
@@ -778,20 +761,7 @@ public static partial class WizardEndpoints
 
             DeclaredChain residual = project.ResidualChainFor(roundId, capture.ChannelId, capture.Id, documents);
 
-            // The divisor is the residual chain's own response on the SAME grid the reader uses, realized with the
-            // profile's verified law and its verified Bessel corner scale — the SAME law object the synthesis multiplies
-            // the plant by, passed explicitly. A divisor realized with a different law than the simulator's would model a
-            // device nobody dialled, because a rotation's realized filter depends on the law's order, Q and reference
-            // (Req. 11.6, 11.12, 12.7).
-            double[] grid = JunctionReader.GridOf(junction);
-            IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
-            double besselScale = ChainSimulator.BesselCornerScaleOf(profile);
-            Complex[] divisor = residual.IsTransparent
-                ? []
-                : Resonalyze.Tuning.Quality.ChainDeembedder.ChainResponse(
-                    grid, residual, profile.Grid.ProcessorSampleRateHz, besselScale, law);
-
-            return JunctionReader.ReadDivided(complex, capture.SampleRateHz, junction, divisor);
+            return WizardPlantReader.ReadDivided(complex, capture.SampleRateHz, residual, profile, junction);
         }
         catch (FormatException)
         {

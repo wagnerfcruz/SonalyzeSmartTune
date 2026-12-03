@@ -48,7 +48,6 @@ public static class ListeningPresetEvaluator
 
         double worstMargin = double.PositiveInfinity;
         double worstLoss = double.PositiveInfinity;
-        bool any = false;
         foreach (string point in allowed)
         {
             if (!points.TryGetValue(point, out PointMetrics? metrics))
@@ -58,18 +57,17 @@ public static class ListeningPresetEvaluator
 
             if (double.IsFinite(metrics.MarginOct))
             {
-                any = true;
                 worstMargin = Math.Min(worstMargin, metrics.MarginOct);
             }
 
             if (double.IsFinite(metrics.SumLossDb))
             {
-                any = true;
                 worstLoss = Math.Min(worstLoss, metrics.SumLossDb);
             }
         }
 
-        return any ? (worstMargin, worstLoss) : (double.NaN, double.NaN);
+        return (double.IsFinite(worstMargin) ? worstMargin : double.NaN,
+            double.IsFinite(worstLoss) ? worstLoss : double.NaN);
     }
 
     /// <summary>

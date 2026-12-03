@@ -22,7 +22,7 @@ public sealed record SolveRequest(
     string? PresetConfigVersionId = null,
     bool IncludeRearFill = true,
     int? TopN = null,
-    int? BassPairs = null);
+    int? BassPairs = null, string? VariantId = null);
 
 /// <summary>One sheet row as the API shows it (design C4).</summary>
 public sealed record SheetRowDto(
@@ -35,7 +35,7 @@ public sealed record SheetRowDto(
     AllPassDto? AllPass,
     FilterDto? HighPass,
     FilterDto? LowPass,
-    double GainDb);
+    double GainDb, DeclaredPeqBank? PeqBank);
 
 /// <summary>One junction's metrics as the API shows them (Req. 16.5).</summary>
 public sealed record JunctionReportDto(
@@ -46,7 +46,7 @@ public sealed record JunctionReportDto(
     double MedianWidthOct,
     double WorstLossDb,
     double MedianLossDb,
-    int Candidates);
+    int Candidates, double? PowerSumDb, IReadOnlyList<CurveValue> PredictedSumDb);
 
 /// <summary>The driver's loss at one junction under the "Ambos" preset (Req. 3.6).</summary>
 public sealed record DriverLossDto(string Junction, double MarginLossOct, double SumLossDeltaDb);
@@ -56,10 +56,10 @@ public sealed record PresetDto(
     string Kind,
     IReadOnlyList<SheetRowDto> Sheet,
     IReadOnlyList<JunctionReportDto> Junctions,
-    IReadOnlyList<DriverLossDto>? DriverLoss);
+    IReadOnlyList<DriverLossDto>? DriverLoss, RearFillDto? RearFill);
 
 /// <summary>A capture to redo (Req. 16.2).</summary>
-public sealed record CaptureIssueDto(string ChannelId, string PointId, string Reason);
+public sealed record CaptureIssueDto(string ChannelId, string PointId, string Reason, string Code);
 
 /// <summary>One rear channel's plan as the API shows it (Req. 17).</summary>
 public sealed record RearChannelPlanDto(
@@ -69,7 +69,7 @@ public sealed record RearChannelPlanDto(
     FilterDto HighPass,
     double EffectiveOffsetMs,
     bool Capped,
-    bool InvadesStage);
+    bool InvadesStage, double AbsoluteGainDb, double FrontArrivalMs, double RearArrivalMs);
 
 /// <summary>The rear fill as the API shows it.</summary>
 public sealed record RearFillDto(IReadOnlyList<RearChannelPlanDto> Channels);
@@ -87,7 +87,7 @@ public sealed record SolveDto(
     string DecisionLog,
     string Intent,
     string? PresetConfigVersionId,
-    string? RoundConfigVersionId);
+    string? RoundConfigVersionId, string? BaseConfigVersionId, string? VariantId, IReadOnlyDictionary<string, IReadOnlyList<string>>? PredictionGroups);
 
 /// <summary>
 /// <c>POST /api/wizard/solve</c> (Req. 16.5): builds the round's inputs from the open project and hands them to
@@ -130,11 +130,11 @@ public static partial class WizardEndpoints
         ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
 
         string? roundId = request.RoundId ?? project.Rounds.OrderBy(round => round.CreatedUtc).LastOrDefault()?.Id;
-        if (string.IsNullOrWhiteSpace(roundId))
+        if (string.IsNullOrWhiteSpace(roundId) || project.Round(roundId) is null)
         {
             return ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Sem rodada", SolveNoRoundCode,
-                "O projeto ainda não tem nenhuma rodada de medição.");
+                "A rodada de medição solicitada não existe no projeto.");
         }
 
         // An existing preset must name its version explicitly, independently of the round's raw version (Req. 16.9).
@@ -155,6 +155,27 @@ public static partial class WizardEndpoints
             }
         }
 
+        if (request.BassPairs is <= 0)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Orçamento inválido", SolveNoBassEvaluationCode,
+                "A junção do grave precisa de ao menos uma avaliação completa: sem pares a proteção de 0,1 oitava " +
+                "não pode ser conferida.");
+        }
+
+        if (request.TopN is <= 0)
+            return ApiProblems.Create(StatusCodes.Status400BadRequest, "Quantidade inválida", "SOLVE_INVALID_TOP_N",
+                "A quantidade de candidatos precisa ser positiva.");
+
+        VariantDocument? variant = null;
+        if (request.VariantId is { } variantId)
+        {
+            variant = snapshot.Variants.FirstOrDefault(v => v.Id == variantId);
+            if (variant is null)
+                return ApiProblems.Create(StatusCodes.Status400BadRequest, "Variante desconhecida", "SOLVE_UNKNOWN_VARIANT",
+                    "A variante solicitada não existe no projeto.");
+        }
+
         IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
 
         var inputs = new WizardInputs(
@@ -165,20 +186,12 @@ public static partial class WizardEndpoints
             snapshot.Car.ListeningPosition,
             request.IncludeRearFill);
 
-        if (request.BassPairs is 0)
-        {
-            return ApiProblems.Create(
-                StatusCodes.Status400BadRequest, "Orçamento inválido", SolveNoBassEvaluationCode,
-                "A junção do grave precisa de ao menos uma avaliação completa: com zero pares a proteção de 0,1 oitava " +
-                "não pode ser conferida.");
-        }
-
         var options = new PlannerOptions(
-            TopN: request.TopN is { } top && top > 0 ? top : 3,
+            TopN: request.TopN ?? 3,
             BassFullEvaluations: request.BassPairs);
 
         WizardSolution solution = TuningWizardService.Solve(
-            inputs, documents, request.Intent, request.PresetConfigVersionId, ports, options);
+            inputs, documents, request.Intent, request.PresetConfigVersionId, ports, options, variant);
 
         return TypedResults.Json(ToSolveDto(solution), JsonOptions, statusCode: StatusCodes.Status200OK);
     }
@@ -204,7 +217,7 @@ public static partial class WizardEndpoints
                     row.AllPass is { } allPass ? new AllPassDto(allPass.Order, allPass.FrequencyHz, allPass.Q) : null,
                     row.HighPass is { } hp ? new FilterDto(hp.Family.ToString(), hp.SlopeDbPerOctave, hp.FrequencyHz) : null,
                     row.LowPass is { } lp ? new FilterDto(lp.Family.ToString(), lp.SlopeDbPerOctave, lp.FrequencyHz) : null,
-                    row.GainDb));
+                    row.GainDb, row.PeqBank));
             }
 
             var junctions = new List<JunctionReportDto>(preset.Junctions.Count);
@@ -213,12 +226,12 @@ public static partial class WizardEndpoints
                 junctions.Add(new JunctionReportDto(
                     junction.Junction,
                     junction.Name,
-                    Fn(junction.CrossingHz) ?? 0.0,
+                    junction.CrossingHz,
                     junction.Score.MarginOct,
                     junction.Score.MedianWidthOct,
                     junction.Score.WorstLossDb,
                     junction.Score.MedianLossDb,
-                    junction.Candidates));
+                    junction.Candidates, junction.PowerSumDb, junction.Score.PredictedSumDb));
             }
 
             IReadOnlyList<DriverLossDto>? loss = preset.DriverLoss is { } entries
@@ -228,7 +241,7 @@ public static partial class WizardEndpoints
                 : null;
 
             presets.Add(new PresetDto(preset.Kind.ToString(), Array.AsReadOnly(sheet.ToArray()),
-                Array.AsReadOnly(junctions.ToArray()), loss));
+                Array.AsReadOnly(junctions.ToArray()), loss, RearDto(preset.RearFill)));
         }
 
         var subCandidates = new List<SubCandidateDto>(solution.SubCandidates.Count);
@@ -243,19 +256,6 @@ public static partial class WizardEndpoints
             crossovers.Add(ToJunctionCandidatesDto(junction));
         }
 
-        RearFillDto? rearFill = solution.RearFill is { } fill
-            ? new RearFillDto(Array.AsReadOnly(fill.Channels
-                .Select(plan => new RearChannelPlanDto(
-                    plan.ChannelId,
-                    plan.DelayMs,
-                    plan.GainDb,
-                    new FilterDto(plan.HighPass.Family.ToString(), plan.HighPass.SlopeDbPerOctave, plan.HighPass.FrequencyHz),
-                    plan.EffectiveOffsetMs,
-                    plan.Capped,
-                    plan.InvadesStage))
-                .ToArray()))
-            : null;
-
         var warnings = new List<WizardMessageDto>(solution.Warnings.Count);
         foreach (WizardMessage message in solution.Warnings)
         {
@@ -265,7 +265,7 @@ public static partial class WizardEndpoints
         var blocking = new List<CaptureIssueDto>(solution.Blocking.Count);
         foreach (CaptureIssue issue in solution.Blocking)
         {
-            blocking.Add(new CaptureIssueDto(issue.ChannelId, issue.PointId, issue.Reason));
+            blocking.Add(new CaptureIssueDto(issue.ChannelId, issue.PointId, issue.Reason, issue.Code));
         }
 
         return new SolveDto(
@@ -274,12 +274,25 @@ public static partial class WizardEndpoints
             Array.AsReadOnly(presets.ToArray()),
             Array.AsReadOnly(subCandidates.ToArray()),
             Array.AsReadOnly(crossovers.ToArray()),
-            rearFill,
+            RearDto(solution.RearFill),
             Array.AsReadOnly(warnings.ToArray()),
             Array.AsReadOnly(blocking.ToArray()),
             solution.DecisionLog,
             solution.SessionIntent.ToString(),
             solution.PresetConfigVersionId,
-            solution.RoundConfigVersionId);
+            solution.RoundConfigVersionId, solution.BaseConfigVersionId, solution.VariantId, solution.PredictionGroups);
     }
+
+    private static RearFillDto? RearDto(RearFillReport? report) => report is { } fill
+            ? new RearFillDto(Array.AsReadOnly(fill.Channels
+                .Select(plan => new RearChannelPlanDto(
+                    plan.ChannelId,
+                    plan.DelayMs,
+                    plan.GainDb,
+                    new FilterDto(plan.HighPass.Family.ToString(), plan.HighPass.SlopeDbPerOctave, plan.HighPass.FrequencyHz),
+                    plan.EffectiveOffsetMs,
+                    plan.Capped,
+                    plan.InvadesStage, plan.AbsoluteGainDb, plan.FrontArrivalMs, plan.RearArrivalMs))
+                .ToArray()))
+            : null;
 }

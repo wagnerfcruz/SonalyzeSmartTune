@@ -59,7 +59,7 @@ public sealed record SheetRow(
     AllPassSetting? AllPass,
     FilterSetting? HighPass,
     FilterSetting? LowPass,
-    double GainDb);
+    double GainDb, DeclaredPeqBank? PeqBank = null);
 
 /// <summary>How much of the driver's own margin the "Ambos" preset costs, per junction (Req. 3.6).</summary>
 /// <param name="Junction">The junction's id.</param>
@@ -73,7 +73,7 @@ public sealed record DriverLoss(string Junction, double MarginLossOct, double Su
 /// <param name="Score">Its score at the preset's own points.</param>
 /// <param name="CrossingHz">The acoustic crossing, in Hz.</param>
 /// <param name="Candidates">How many candidates the planner delivered for it.</param>
-public sealed record JunctionReport(string Junction, string Name, JunctionScore Score, double CrossingHz, int Candidates);
+public sealed record JunctionReport(string Junction, string Name, JunctionScore Score, double CrossingHz, int Candidates, double? PowerSumDb = null);
 
 /// <summary>One preset: the sheet, the junctions and, for the "Ambos" preset, what the driver loses.</summary>
 /// <param name="Kind">The preset's listening position.</param>
@@ -84,13 +84,13 @@ public sealed record Preset(
     PresetKind Kind,
     IReadOnlyList<SheetRow> Sheet,
     IReadOnlyList<JunctionReport> Junctions,
-    IReadOnlyList<DriverLoss>? DriverLoss);
+    IReadOnlyList<DriverLoss>? DriverLoss, RearFillReport? RearFill = null);
 
 /// <summary>A capture the wizard needs and does not have, or has and cannot use (Req. 16.2).</summary>
 /// <param name="ChannelId">The channel whose capture it is.</param>
 /// <param name="PointId">The physical point.</param>
 /// <param name="Reason">Why it must be redone, in Portuguese.</param>
-public sealed record CaptureIssue(string ChannelId, string PointId, string Reason);
+public sealed record CaptureIssue(string ChannelId, string PointId, string Reason, string Code);
 
 /// <summary>The wizard's answer (design C4, Req. 16.5).</summary>
 /// <param name="SolutionId">A stable id for this solution, derived from the inputs so two identical requests agree (Req.
@@ -120,6 +120,12 @@ public sealed record WizardSolution(
     string? PresetConfigVersionId,
     string? RoundConfigVersionId)
 {
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? PredictionGroups { get; init; }
+    public string? VariantId { get; init; }
+    public string? VariantBaseConfigVersionId { get; init; }
+    public string? BaseConfigVersionId => VariantBaseConfigVersionId ??
+        (SessionIntent == PresetIntent.ExistingPreset ? PresetConfigVersionId : RoundConfigVersionId);
+
     /// <summary>The preset of <paramref name="kind"/>, or null when the solution carries none.</summary>
     public Preset? PresetOf(PresetKind kind) =>
         Presets.FirstOrDefault(preset => preset.Kind == kind);

@@ -130,7 +130,8 @@ public static class MeasurementSessionStore
         CaptureProcessing? processing = null,
         string? quantity = null,
         string? groupId = null,
-        IReadOnlyList<string>? memberChannelIds = null)
+        IReadOnlyList<string>? memberChannelIds = null,
+        bool storeInSession = true)
     {
         string recordId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id;
         Complex[] complexIr = ToComplexImpulseResponse(impulseResponse);
@@ -184,7 +185,7 @@ public static class MeasurementSessionStore
             GroupId: groupId,
             MemberChannelIds: memberChannelIds);
 
-        AddOrUpdate(record);
+        if (storeInSession) AddOrUpdate(record);
         return record;
     }
 
@@ -821,6 +822,9 @@ public static class MeasurementSessionStore
 
     /// <summary>One synthetic capture of the user's car, tied to its channel and point.</summary>
     /// <param name="Record">The session record the suite hands back.</param>
+    public sealed record SyntheticTrunkRound(CarSetup Car, ConfigVersion Baseline, RoundDocument Round,
+        IReadOnlyList<SyntheticTrunkCarCapture> Captures);
+
     public sealed record SyntheticTrunkCarCapture(StoredMeasurementRecord Record);
 
     /// <summary>
@@ -838,6 +842,14 @@ public static class MeasurementSessionStore
         bool rightHandDrive,
         int seed = StegTrunkCarFactory.DefaultSeed,
         bool includePassenger = false)
+    {
+        var result = CreateTrunkRound(sampleRate, rightHandDrive, seed, includePassenger);
+        foreach (var capture in result.Captures) AddOrUpdate(capture.Record);
+        return result.Captures;
+    }
+
+    public static SyntheticTrunkRound CreateTrunkRound(int sampleRate, bool rightHandDrive,
+        int seed = StegTrunkCarFactory.DefaultSeed, bool includePassenger = false)
     {
         TrunkCar car = StegTrunkCarFactory.Build(seed, rightHandDrive, includePassenger);
         var captures = new List<SyntheticTrunkCarCapture>(car.Channels.Count * car.AllPoints.Count);
@@ -875,13 +887,20 @@ public static class MeasurementSessionStore
                     source: CaptureSource.Synthetic,
                     kind: CaptureKind.Acoustic,
                     distortion: distortion,
-                    quality: PassingVerdict());
+                    quality: PassingVerdict(), createdAtUtc: DateTime.UnixEpoch, storeInSession: false);
 
                 captures.Add(new SyntheticTrunkCarCapture(record));
             }
         }
 
-        return Array.AsReadOnly(captures.ToArray());
+        var channels = car.Channels.Select((c, i) => new ChannelSetup(c.ChannelId, c.Name, i + 1, c.Role, c.Side, null)).ToArray();
+        var setup = new CarSetup(includePassenger ? Tuning.ListeningPosition.Both : Tuning.ListeningPosition.Driver,
+            rightHandDrive ? SteeringSide.Rhd : SteeringSide.Lhd, channels);
+        var baseline = new ConfigVersion(SyntheticConfigVersionId, 0, ConfigKind.Raw, DateTimeOffset.UnixEpoch,
+            "Medição sintética sem processamento elétrico.", null, channels.Select(c =>
+                new ChannelConfig(c.ChannelId, 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)).ToArray());
+        var round = new RoundDocument(SyntheticRoundId, baseline.Id, sampleRate, CaptureSource.Synthetic, baseline.CreatedUtc);
+        return new SyntheticTrunkRound(setup, baseline, round, captures);
     }
 
     // The verdict an accepted capture carries: every gate's own code at the passing status, so the protocol and the
