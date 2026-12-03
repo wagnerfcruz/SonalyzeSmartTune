@@ -339,30 +339,30 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 15.12**
 
-- [ ] 12. Marco C — Orquestração e preenchimento traseiro
-  - [ ] 12.1 Estender a suíte sintética com o carro do usuário
+- [x] 12. Marco C — Orquestração e preenchimento traseiro
+  - [x] 12.1 Estender a suíte sintética com o carro do usuário
     - `SyntheticCabin.StegTrunkCar` (TW/MID/MB L/R, sub realista no porta-malas, traseiros, p1–p9 e pa1–pa3 com ±1 cm e v0 declarada) e o parâmetro `variant` em `GenerateAutomotiveSuite`, com a variante padrão de 10 canais inalterada
     - _Requirements: 16.7_
-  - [ ] 12.2 Implementar o `FrontJunctionRefiner`
+  - [x] 12.2 Implementar o `FrontJunctionRefiner`
     - Semente do `AutoAlignmentService` em p5 com o perfil; refino por lado do mid (±0,5 ms pela Margem da Largura_30) e do tweeter (±1,0 ms pela soma de potência) em ticks; diferença L−R dentro de ±0,10 ms
     - _Requirements: 15.6, 16.4_
-  - [ ] 12.3 Implementar o `RearFillPlanner`
+  - [x] 12.3 Implementar o `RearFillPlanner`
     - Traseiros fora das junções, da simetria e do balanço da frente; ganho de −12 dB dentro de [−15, −10]; passa-altas de proteção; delay = chegada da frente + 15 ms − chegada do traseiro, limitado ao teto; deslocamento efetivo e aviso abaixo de 10 ms
     - _Requirements: 17.1, 17.2, 17.3, 17.4_
-  - [ ] 12.4 Implementar o `TuningWizardService` e o endpoint `POST /api/wizard/solve`
+  - [x] 12.4 Implementar o `TuningWizardService` e o endpoint `POST /api/wizard/solve`
     - `backend/Resonalyze.Api/Services/TuningWizardService.cs`: portões → crossovers → frente → sub → normalização → traseiros → reavaliação, com o perfil e a Posicao_de_Escuta; bloqueio com a lista de capturas; inviabilidade; Preset_Motorista e Preset_Ambos (união dos pontos) com a perda do motorista; mensagem quando faltam pa1–pa3; registro de decisões; ordenação determinística
     - Receber a intenção da sessão e a referência ao preset atual separadamente da versão da rodada bruta (v0). Propagar ambas e a composição dos canais/grupos da previsão para a folha e a verificação.
     - _Requirements: 3.4, 3.5, 3.6, 3.7, 16.1, 16.2, 16.3, 16.5, 16.6, 16.9_
-  - [ ] 12.5 Escrever os testes de ponta a ponta e de exemplo da orquestração
+  - [x] 12.5 Escrever os testes de ponta a ponta e de exemplo da orquestração
     - Carro sintético com duas sementes: delays entre 0 e 20 ms, sub com o menor delay, Perda_de_Soma melhor que na v0 e traseiros pelo menos 10 ms depois da frente; solução com e sem traseiros dá a mesma frente e o mesmo sub; "Ambos" com e sem pa1–pa3; tweeter sem p7 bloqueia; a mesma entrada duas vezes dá o mesmo resultado; mudar a Suavizacao_de_Exibicao não muda a solução; teto de 15 ms no perfil muda a viabilidade
     - _Requirements: 3.5, 3.7, 5.10, 16.1, 16.2, 16.3, 16.6, 16.8, 17.1, 17.5_
-  - [ ] 12.6 Escrever o teste de propriedade do preenchimento traseiro
+  - [x] 12.6 Escrever o teste de propriedade do preenchimento traseiro
     - **Property 32: Preenchimento traseiro**
     - **Validates: Requirements 17.2, 17.3, 17.4**
-  - [ ] 12.7 Escrever o teste de propriedade do preset Ambos
+  - [x] 12.7 Escrever o teste de propriedade do preset Ambos
     - **Property 33: Pior caso do preset Ambos**
     - **Validates: Requirements 3.4, 3.6**
-  - [ ] 12.8 Escrever o teste de propriedade da repetibilidade
+  - [x] 12.8 Escrever o teste de propriedade da repetibilidade
     - **Property 28: Repetibilidade sob jitter**
     - Fica nesta tarefa porque depende do `FrontJunctionRefiner`; rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 16.4, 25.1**
