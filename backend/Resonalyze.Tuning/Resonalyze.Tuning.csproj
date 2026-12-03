@@ -15,4 +15,10 @@
     <ProjectReference Include="..\Resonalyze.Dsp\Resonalyze.Dsp.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The tests exercise internal helpers such as CrossoverPlanner.SeparatePairsInOrder directly, instead of widening the
+         public surface of the engine for them. -->
+    <InternalsVisibleTo Include="Resonalyze.Tests" />
+  </ItemGroup>
+
 </Project>
