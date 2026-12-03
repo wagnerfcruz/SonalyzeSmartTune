@@ -315,26 +315,26 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 14.5**
 
-- [ ] 11. Marco C — Crossovers de baixo para cima na grade do STEG
-  - [ ] 11.1 Implementar o `CrossoverCandidateSpace`
+- [x] 11. Marco C — Crossovers de baixo para cima na grade do STEG
+  - [x] 11.1 Implementar o `CrossoverCandidateSpace`
     - Reticulado de frequências do perfil (1/6 de oitava com refino de 1/12) arredondado ao passo; sementes BE24 (45–50/65–75 Hz) e LR24 (60–80 Hz); `JunctionTuneOptions` e `CrossoverAutoSetupOptions` restritos às famílias e inclinações do perfil e a 192 kHz
     - _Requirements: 15.1, 15.3_
-  - [ ] 11.2 Implementar o `CrossoverPlanner`
+  - [x] 11.2 Implementar o `CrossoverPlanner`
     - Ordem grave → midbass-mid → mid-tweeter; junção do grave com lista curta em p5 e avaliação completa pelo `SubIntegrationSolver`; junções superiores pelo conjunto do `CrossoverJunctionTuner` reclassificado pela Largura_30 ou pela soma de potência; vazamento (−24/−30 dB escalados; −24 dB a uma oitava); regra de 0,1 oitava da junção do grave; simetria L/R por minimax; diferença L−R em ±0,10 ms; aviso de 130–250 Hz; THD acima de 10 % rebaixa; top-3 com soma prevista
     - _Requirements: 15.2, 15.4, 15.5, 15.6, 15.7, 15.8, 15.9, 15.10, 15.11_
-  - [ ] 11.3 Criar o endpoint `POST /api/wizard/crossovers`
+  - [x] 11.3 Criar o endpoint `POST /api/wizard/crossovers`
     - Em `WizardEndpoints.cs`, devolvendo os candidatos por junção e os avisos
     - _Requirements: 15.11_
-  - [ ] 11.4 Escrever os testes de exemplo do planejador
+  - [x] 11.4 Escrever os testes de exemplo do planejador
     - LR24 ideal soma plana; lados assimétricos levam à escolha minimax; aviso de 130–250 Hz com o passa-altas do midbass em 200 Hz e sem aviso em 80 Hz; candidato com THD de 12 % abaixo do equivalente limpo; sementes presentes; ordem das junções no registro
     - _Requirements: 15.2, 15.3, 15.5, 15.9, 15.10, 15.12_
-  - [ ] 11.5 Escrever o teste de propriedade dos candidatos de crossover
+  - [x] 11.5 Escrever o teste de propriedade dos candidatos de crossover
     - **Property 29: Candidatos de crossover válidos**
     - **Validates: Requirements 15.1, 15.4, 15.7, 15.8, 15.13**
-  - [ ] 11.6 Escrever o teste de propriedade da simetria
+  - [x] 11.6 Escrever o teste de propriedade da simetria
     - **Property 30: Simetria esquerda/direita**
     - **Validates: Requirements 15.5, 15.6**
-  - [ ] 11.7 Escrever o teste de propriedade da soma LR24
+  - [x] 11.7 Escrever o teste de propriedade da soma LR24
     - **Property 31: Soma plana do LR24 ideal**
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 15.12**
