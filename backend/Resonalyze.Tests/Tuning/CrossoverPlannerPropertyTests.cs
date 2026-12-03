@@ -26,9 +26,7 @@ public sealed class CrossoverPlannerPropertyTests
     {
         // The plans are real ones over plants that make the rules bite: a sub that rolls off at the crossing, a midbass
         // that rolls on at it, a level lift that skews the acoustic separation away from the electrical one, and
-        // asymmetric sides. The bass port evaluates each pair exactly (SubIntegrationSolver.EvaluateAt, the solver's own
-        // metrics) and reads the leak with an INDEPENDENT oracle below, so neither the leak gate nor any other invariant is
-        // bypassed — only the solver's own delay search is skipped, and that search is the solver's subject, not this one's.
+        // asymmetric sides. The production solver measures the leak with a constrained front shift.
         double liftDb = (seed % 3) switch { 0 => 0.0, 1 => 3.0, _ => 6.0 };
         double subCorner = 55.0 + Math.Abs(seed % 40);
         double midCorner = 55.0 + Math.Abs((seed / 7) % 40);
@@ -105,7 +103,7 @@ public sealed class CrossoverPlannerPropertyTests
                 {
                     Assert.NotNull(candidate.Bass);
                     (double pointDb, double bandDb) = LeakOracle(
-                        request, candidate.LowerLowPass, candidate.UpperHighPass, candidate.CrossingHz);
+                        request, candidate.LowerLowPass, candidate.UpperHighPass, candidate.CrossingHz, candidate.Bass!);
 
                     // Mandatory, never conditional: a reading that could not be taken is a FAILURE here, not a check that
                     // quietly does not run. The 1e-6 nearest-bin match this replaced always fell into that hole.
@@ -218,67 +216,55 @@ public sealed class CrossoverPlannerPropertyTests
         }
 
         IReadOnlyList<double> grid = pairs[0].Lower.FrequenciesHz;
-        int column = -1;
-        for (int i = 1; i < grid.Count; i++)
+        double crossing = double.NaN;
+        double previousHz = double.NaN;
+        double previousRatio = double.NaN;
+        for (int i = 0; i < grid.Count; i++)
         {
-            double previous = 0.0;
-            double current = 0.0;
-            int counted = 0;
+            if (grid[i] < junction.Junction.CrossingWindow.Lo || grid[i] > junction.Junction.CrossingWindow.Hi)
+            {
+                continue;
+            }
+
+            double lowerPower = 0.0;
+            double upperPower = 0.0;
             foreach ((PointSpectrum lower, PointSpectrum upper) in pairs)
             {
-                double a = lower.Values[i - 1]?.Magnitude ?? double.NaN;
-                double b = upper.Values[i - 1]?.Magnitude ?? double.NaN;
-                if (a > 0.0 && b > 0.0)
+                if (lower.Values[i] is { } a && upper.Values[i] is { } b)
                 {
-                    previous += 20.0 * Math.Log10(a / b);
-                    counted++;
-                }
-
-                a = lower.Values[i]?.Magnitude ?? double.NaN;
-                b = upper.Values[i]?.Magnitude ?? double.NaN;
-                if (a > 0.0 && b > 0.0)
-                {
-                    current += 20.0 * Math.Log10(a / b);
+                    lowerPower += a.Magnitude * a.Magnitude;
+                    upperPower += b.Magnitude * b.Magnitude;
                 }
             }
 
-            if (counted > 0 && previous / counted >= 0.0 && current / counted < 0.0)
+            if (!(lowerPower > 0.0 && upperPower > 0.0))
             {
-                column = i;
+                continue;
+            }
+
+            double ratio = 10.0 * Math.Log10(lowerPower / upperPower);
+            if (previousRatio >= 0.0 && ratio < 0.0)
+            {
+                double fraction = previousRatio / (previousRatio - ratio);
+                crossing = previousHz * Math.Pow(grid[i] / previousHz, fraction);
                 break;
             }
+
+            previousRatio = ratio;
+            previousHz = grid[i];
         }
 
-        if (column < 0)
+        if (!double.IsFinite(crossing))
         {
             return (double.NaN, double.NaN);
         }
 
-        double crossing = grid[column];
         double separation = double.PositiveInfinity;
-        foreach (double hz in new[] { crossing / 2.0, crossing * 2.0 })
+        foreach ((PointSpectrum lower, PointSpectrum upper) in pairs)
         {
-            int nearest = 0;
-            for (int i = 1; i < grid.Count; i++)
-            {
-                if (Math.Abs(Math.Log(grid[i] / hz)) < Math.Abs(Math.Log(grid[nearest] / hz)))
-                {
-                    nearest = i;
-                }
-            }
-
-            foreach ((PointSpectrum lower, PointSpectrum upper) in pairs)
-            {
-                double a = lower[nearest].MagnitudeDb;
-                double b = upper[nearest].MagnitudeDb;
-                if (!double.IsFinite(a) || !double.IsFinite(b))
-                {
-                    continue;
-                }
-
-                double difference = hz < crossing ? a - b : b - a;
-                separation = Math.Min(separation, difference);
-            }
+            double below = InterpolateLog(lower, crossing / 2) - InterpolateLog(upper, crossing / 2);
+            double above = InterpolateLog(upper, crossing * 2) - InterpolateLog(lower, crossing * 2);
+            separation = Math.Min(separation, Math.Min(below, above));
         }
 
         return (crossing, separation);
@@ -288,7 +274,7 @@ public sealed class CrossoverPlannerPropertyTests
     // 100·s Hz and as the worst bin of [125·s, 200·s], with s = max(1, fx/65) and the WORST side deciding. Computed here
     // from the plant and the filters, never read from the planner.
     private static (double PointDb, double BandDb) LeakOracle(
-        SubSolveRequest request, FilterSetting subLowPass, FilterSetting midbassHighPass, double crossingHz)
+        SubSolveRequest request, FilterSetting subLowPass, FilterSetting midbassHighPass, double crossingHz, SubCandidate bass)
     {
         double fx = double.IsFinite(crossingHz) ? crossingHz : 80.0;
         double scale = Math.Max(1.0, fx / 65.0);
@@ -296,8 +282,8 @@ public sealed class CrossoverPlannerPropertyTests
         double bandLow = 125.0 * scale;
         double bandHigh = 200.0 * scale;
 
-        var subChain = new ChannelChain(LowPass: subLowPass);
-        var midChain = new ChannelChain(HighPass: midbassHighPass);
+        var subChain = new ChannelChain(LowPass: subLowPass, GainDb: bass.SubGainDb);
+        var midChain = new ChannelChain(HighPass: midbassHighPass, GainDb: bass.FrontGainDb);
         double worstPoint = double.NegativeInfinity;
         double worstBand = double.NegativeInfinity;
         foreach (JunctionSide side in new[] { request.Left, request.Right })
@@ -412,52 +398,24 @@ public sealed class CrossoverPlannerPropertyTests
         return sorted.Length % 2 == 1 ? sorted[middle] : 0.5 * (sorted[middle - 1] + sorted[middle]);
     }
 
-    // The bass port of Property 29: each pair is evaluated EXACTLY by the solver's own metrics (EvaluateAt at the zero
-    // shift), and its leak is computed by the oracle in this test and attached — never left null. The planner's own leak
-    // gate then runs on a real reading, and the assertion above re-derives it independently. The request the port is handed
-    // is passed to <paramref name="observe"/> first, so a test can re-read the margin from the chain the plan really scored.
-    private static PlannerPorts ExactPorts(Action<SubSolveRequest>? observe = null) => PlannerPorts.Default with
+    // The front block occupies the delay budget in this fixture. Solve still evaluates the real
+    // polarities, levels and leak. The independent oracle never supplies a solver reading.
+    private static PlannerPorts ExactPorts(Action<SubSolveRequest>? observe = null)
     {
-        BassSolve = request =>
+        static SubSolveRequest FixedShift(SubSolveRequest request) =>
+            request with { Front = new FrontBlock(request.Profile.Grid.MaxDelayMs) };
+
+        return PlannerPorts.Default with
         {
-            observe?.Invoke(request);
-            JunctionScore score = SubIntegrationSolver.EvaluateAt(request, 0, subInvert: false, subLevelDb: 0.0, null);
-            FilterSetting? subLowPass = request.Filters.SubLowPass;
-            FilterSetting? midbassHighPass = request.Filters.MidbassHighPass;
-            LeakReading? leak = subLowPass is not null && midbassHighPass is not null
-                ? LeakOf(request, subLowPass, midbassHighPass, score.CrossingHz)
-                : null;
-
-            var candidate = new SubCandidate(
-                FrontShiftTicks: 0, FrontShiftMs: 0.0, FrontShiftCm: 0.0, SubInvert: false, SubLevelDb: 0.0,
-                SubGainDb: 0.0, FrontGainDb: 0.0, MarginOct: score.MarginOct, WorstWidthOct: score.WorstWidthOct,
-                MedianWidthOct: score.MedianWidthOct, WorstLossDb: score.WorstLossDb, MedianLossDb: score.MedianLossDb,
-                MedianDipDb: score.MedianDipDb, MeetsDipLimit: score.MeetsDipLimit, RobustNullDb: score.RobustNullDb,
-                CrossingHz: score.CrossingHz, ResidualGroupDelayMs: double.NaN, ResidualGroupDelayDispersionMs: double.NaN,
-                ResidualGroupDelayWorstMs: double.NaN, ResidualGroupDelayReason: "não lido",
-                ResidualGroupDelays: Array.AsReadOnly(Array.Empty<SideGroupDelay>()), PowerSumDb: double.NaN, Leak: leak,
-                CycleSkips: Array.AsReadOnly(Array.Empty<CycleSkip>()), TapeSigmas: double.NaN, TapeDeltaCm: double.NaN,
-                RotationDegrees: null, RotationCostMs: 0.0, AllPass: null, AllPassCostMs: 0.0,
-                PredictedSumDb: score.PredictedSumDb);
-            return new SubSolveResult(
-                Array.AsReadOnly(new[] { candidate }), Array.Empty<string>(),
-                ArrivalReading.Unavailable("não lido"), string.Empty);
-        }
-    };
-
-    private static LeakReading LeakOf(
-        SubSolveRequest request, FilterSetting subLowPass, FilterSetting midbassHighPass, double crossingHz)
-    {
-        (double pointDb, double bandDb) = LeakOracle(request, subLowPass, midbassHighPass, crossingHz);
-        double fx = double.IsFinite(crossingHz) ? crossingHz : 80.0;
-        double anchor = 100.0 * Math.Max(1.0, fx / 65.0);
-        bool leaks = pointDb > JunctionConstants.LeakDb || bandDb > JunctionConstants.UpperLeakDb;
-        return new LeakReading(
-            double.IsFinite(pointDb) ? pointDb : double.NaN,
-            double.IsFinite(bandDb) ? bandDb : double.NaN,
-            anchor,
-            leaks,
-            null);
+            BassSolve = request =>
+            {
+                SubSolveRequest constrained = FixedShift(request);
+                observe?.Invoke(constrained);
+                return SubIntegrationSolver.Solve(constrained);
+            },
+            BassEvaluate = (request, ticks, invert, level, rotation) =>
+                SubIntegrationSolver.EvaluateAt(FixedShift(request), ticks, invert, level, rotation)
+        };
     }
 
     [Fact]
@@ -524,8 +482,24 @@ public sealed class CrossoverPlannerPropertyTests
         }
     }
 
-    [Fact]
-    public void TheDeliveredUpperTopOfAPlan_IsTheLargestWorstSide_AndTheLogNamesThatSameCandidate()
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("pt-BR")]
+    public void TheDeliveredUpperTopOfAPlan_IsTheLargestWorstSide_AndTheLogNamesThatSameCandidate(string culture)
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(culture);
+            AssertMinimaxLog();
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    private static void AssertMinimaxLog()
     {
         // Req. 15.5 THROUGH THE REAL Plan(...), not the helper: OrderUpper ranks the accepted candidates, Top[0] must be the
         // one with the largest minimax of the junction's own ruler, and the log line that names the minimax candidate must
@@ -574,10 +548,12 @@ public sealed class CrossoverPlannerPropertyTests
         // The log writes its numbers the way the app speaks (pt-BR, comma decimal), so the score is parsed in that culture.
         double logged = double.Parse(
             named[prefix.Length..named.IndexOf(").", StringComparison.Ordinal)],
-            new System.Globalization.CultureInfo("pt-BR"));
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
         Assert.Equal(Math.Round(worstOfTop, 3), Math.Round(logged, 3), 9);
 
-        static string KeyOf(FilterSetting filter) => $"{filter.Family}|{filter.SlopeDbPerOctave}|{filter.FrequencyHz:F3}";
+        static string KeyOf(FilterSetting filter) =>
+            FormattableString.Invariant($"{filter.Family}|{filter.SlopeDbPerOctave}|{filter.FrequencyHz:F3}");
     }
 
     [Property(MaxTest = 100, Arbitrary = new[] { typeof(CrossoverPlannerGenerators) })]

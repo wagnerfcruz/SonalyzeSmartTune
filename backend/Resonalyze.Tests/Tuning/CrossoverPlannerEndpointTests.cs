@@ -104,6 +104,86 @@ public sealed class CrossoverPlannerEndpointTests
         }
     }
 
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData(null, null, 1400)]
+    [InlineData(60, 90, null)]
+    public void EndpointPublishesTheEvaluatedHighPassAndChangesOnlyTheLowPass(
+        int? leftHz, int? rightHz, int? leftLowPassHz)
+    {
+        static FilterSetting? Edge(int? hz) =>
+            hz.HasValue ? new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, hz.Value) : null;
+
+        ProjectDocument project = Project(includeSubwoofer: true);
+        ConfigVersion baseline = project.ConfigVersions.Single();
+        var version = baseline with
+        {
+            Channels = baseline.Channels.Select(channel => channel.ChannelId switch
+            {
+                "mb-l" => channel with { HighPass = Edge(leftHz), LowPass = Edge(leftLowPassHz) },
+                "mb-r" => channel with { HighPass = Edge(rightHz) },
+                _ => channel
+            }).ToArray()
+        };
+        SubSolveRequest? reference = null;
+        var rereads = new List<SubSolveRequest>();
+        var ports = PlannerPorts.Default with
+        {
+            BassSolve = request =>
+            {
+                reference = request;
+                return SubIntegrationSolver.Solve(request);
+            },
+            BassEvaluate = (request, ticks, invert, level, rotation) =>
+            {
+                rereads.Add(request);
+                return SubIntegrationSolver.EvaluateAt(request, ticks, invert, level, rotation);
+            }
+        };
+        var state = State(project with { ConfigVersions = [version] });
+        var response = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 1, BassPairs: 1), state, ports);
+        var dto = Assert.IsType<JsonHttpResult<CrossoversDto>>(response.Result).Value!;
+        var published = Assert.Single(dto.Junctions[0].Top).UpperHighPass;
+        var hp = new FilterSetting(Enum.Parse<CrossoverFilterFamily>(published.Family),
+            published.SlopeDbPerOctave, published.FrequencyHz);
+        Assert.NotNull(reference);
+        Assert.Equal(hp, reference.Filters.MidbassHighPass);
+        Assert.Equal(new MidbassFilters(hp, Edge(leftLowPassHz)), reference.Left.Filters);
+        Assert.Equal(new MidbassFilters(hp, null), reference.Right.Filters);
+        Assert.NotEmpty(rereads);
+        foreach (var request in rereads)
+        {
+            var lp = Assert.IsType<FilterSetting>(request.Filters.MidbassLowPass);
+            Assert.Equal(reference.Filters with { MidbassLowPass = lp }, request.Filters);
+            Assert.Equal(reference.Left with { Filters = reference.Left.Filters! with { LowPass = lp } }, request.Left);
+            Assert.Equal(reference.Right with { Filters = reference.Right.Filters! with { LowPass = lp } }, request.Right);
+        }
+    }
+
+    [Theory]
+    [InlineData(20.04, 2000)]
+    [InlineData(21.00, null)]
+    public void OffsetFeasibilityIsSharedByThePlanAndHttpResponse(double rightArrival, int? expectedTicks)
+    {
+        var role = new RoleArrivals(ChannelRole.Midbass,
+            new Dictionary<string, double> { ["p5"] = 0 },
+            new Dictionary<string, double> { ["p5"] = rightArrival });
+        var basis = SyntheticJunction.Request(subLpHz: 80, midHpHz: 80, pointsPerSide: 1);
+        var plan = CrossoverPlanner.Plan(new PlannerInputs(basis.Left, basis.Right, Arrivals: [role]),
+            SyntheticJunction.Profile, new PlannerOptions(TopN: 1, BassFullEvaluations: 1));
+        var response = WizardEndpoints.ToCrossoversDto(plan);
+        var candidate = Assert.Single(plan.Junctions[0].Top);
+        var dto = Assert.Single(response.Junctions[0].Top);
+        double? expectedMs = expectedTicks.HasValue ? 20.0 : null;
+        Assert.Equal(expectedTicks, candidate.LeftMinusRightDelayTicks);
+        Assert.Equal(expectedMs, candidate.LeftMinusRightDelayMs);
+        Assert.Equal(expectedTicks, dto.LeftMinusRightDelayTicks);
+        Assert.Equal(expectedMs, dto.LeftMinusRightDelayMs);
+        Assert.Equal(expectedTicks, plan.OffsetOf(ChannelRole.Midbass)?.LeftMinusRightDelayTicks);
+        Assert.Equal(expectedTicks, response.Offsets.SingleOrDefault()?.LeftMinusRightDelayTicks);
+        Assert.Equal(!expectedTicks.HasValue, response.Warnings.Any(w => w.Code == CrossoverPlanner.OffsetInfeasibleCode));
+    }
+
     [Fact]
     public void TheEndpoint_RefusesTheMidbassMidJunction_WhenTheLowPassCostsMoreThanPointOneOctave()
     {

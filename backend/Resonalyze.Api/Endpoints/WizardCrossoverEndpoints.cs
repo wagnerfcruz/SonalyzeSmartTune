@@ -30,7 +30,7 @@ public sealed record CrossoverCandidateDto(
     bool ThdWarning,
     double? ThdPercent,
     double? BassMarginDropOct,
-    int LeftMinusRightDelayTicks,
+    int? LeftMinusRightDelayTicks,
     double? LeftMinusRightDelayMs,
     IReadOnlyList<string> Labels,
     List<double?[]> PredictedSum);
@@ -294,6 +294,12 @@ public static partial class WizardEndpoints
             BassFullEvaluations: request.BassPairs is { } pairs ? pairs : null);
         CrossoverPlan plan = CrossoverPlanner.Plan(inputs, profile, options, ports);
 
+        return TypedResults.Json(ToCrossoversDto(plan), JsonOptions, statusCode: StatusCodes.Status200OK);
+    }
+
+    /// <summary>Projects the planner's applicable settings and diagnostics onto the wizard response.</summary>
+    public static CrossoversDto ToCrossoversDto(CrossoverPlan plan)
+    {
         var junctions = new List<JunctionCandidatesDto>(plan.Junctions.Count);
         foreach (JunctionCandidates junction in plan.Junctions)
         {
@@ -321,7 +327,7 @@ public static partial class WizardEndpoints
                     candidate.ThdPercent,
                     Fn(candidate.BassMarginDropOct),
                     candidate.LeftMinusRightDelayTicks,
-                    Fn(candidate.LeftMinusRightDelayMs),
+                    candidate.LeftMinusRightDelayMs,
                     Array.AsReadOnly(labels.ToArray()),
                     CurveValue.ToPairs(candidate.PredictedSum)));
             }
@@ -344,14 +350,11 @@ public static partial class WizardEndpoints
                 offset.Role.ToString(), offset.LeftMinusRightDelayTicks, Fn(offset.LeftMinusRightDelayMs)));
         }
 
-        return TypedResults.Json(
-            new CrossoversDto(
-                Array.AsReadOnly(junctions.ToArray()),
-                Array.AsReadOnly(warnings.ToArray()),
-                plan.Log,
-                Array.AsReadOnly(offsets.ToArray())),
-            JsonOptions,
-            statusCode: StatusCodes.Status200OK);
+        return new CrossoversDto(
+            Array.AsReadOnly(junctions.ToArray()),
+            Array.AsReadOnly(warnings.ToArray()),
+            plan.Log,
+            Array.AsReadOnly(offsets.ToArray()));
     }
 
     private static Results<JsonHttpResult<CrossoversDto>, ProblemHttpResult> JunctionUnavailable(

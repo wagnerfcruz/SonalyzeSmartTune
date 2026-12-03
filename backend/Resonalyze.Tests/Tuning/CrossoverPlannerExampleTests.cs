@@ -828,6 +828,119 @@ public sealed class CrossoverPlannerExampleTests
     // engine's own.
     // ---------------------------------------------------------------------------------------------------------------
 
+    [Theory]
+    [InlineData(0.01, 2)]
+    [InlineData(0.012, 1)]
+    [InlineData(0.05, 1)]
+    public void UpperReachUsesOnlyAdmissibleTicks(double stepMs, int expected)
+    {
+        Assert.Equal(expected, CrossoverPlanner.ReachTicks(0.02, stepMs));
+        Assert.Equal(0, CrossoverPlanner.ReachTicks(0.0, stepMs));
+    }
+
+    [Fact]
+    public void BassRefinementMeasuresNewNeighboursAtP5()
+    {
+        const int rate = 48_000;
+        DeviceProfile profile = RangedProfile(rate, 0.1);
+        double[] grid = JunctionReader.GridOf(JunctionClass.Bass).Where(hz => hz >= 70 && hz <= 83).ToArray();
+        var flat = new PointSpectrum(grid, grid.Select(_ => (Complex?)Complex.One).ToArray(), rate);
+        var way = new WayPlant("p5", 0, flat);
+        var side = new JunctionSide([new JunctionPoint("p5", way, way)]);
+        var evaluated = new List<(double, double)>();
+        var ports = PlannerPorts.Default with
+        {
+            BassSolve = request =>
+            {
+                evaluated.Add((request.Filters.SubLowPass!.FrequencyHz, request.Filters.MidbassHighPass!.FrequencyHz));
+                return new SubSolveResult([], [], ArrivalReading.Unavailable("fixture"), string.Empty);
+            }
+        };
+
+        CrossoverPlanner.Plan(new PlannerInputs(side, side), profile, new PlannerOptions(), ports);
+        Assert.Contains((80.0, 80.0), evaluated);
+        Assert.Contains((76.0, 76.0), evaluated);
+        Assert.DoesNotContain((85.0, 85.0), evaluated);
+        Assert.Equal(evaluated.Count, evaluated.Distinct().Count());
+    }
+
+    [Fact]
+    public void AcousticSeparationOfAMidbassMidPairUsesItsClassEvenInsideTheBassCrossingWindow()
+    {
+        const int rate = 192_000;
+        double[] grid = JunctionReader.GridOf(JunctionClass.MidbassMid);
+        WayPlant Flat(double gain) => new("p5", 0, new PointSpectrum(grid,
+            grid.Select(_ => (Complex?)new Complex(gain, 0)).ToArray(), rate));
+        var point = new UpperJunctionPoint(Flat(16), Flat(1));
+        var edge = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 175);
+        // A 16:1 plant ratio pushes this LR24 acoustic crossing to about 350 Hz.
+        Assert.True(CrossoverPlanner.MeetsSeparation(edge, edge, rate, left: [point], right: [point]));
+    }
+
+    [Fact]
+    public void UpperSeparationAndPublishedFrequencyUseTheSameInClassCrossing()
+    {
+        const int rate = 192_000;
+        const double crossing = 3023.0;
+        double[] grid = JunctionReader.GridOf(JunctionClass.MidTweeter);
+        var edge = new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, 3000, 24);
+        var lp = new CrossoverSpec(CrossoverKind.LowPass, LowPassEdge: edge);
+        var hp = new CrossoverSpec(CrossoverKind.HighPass, HighPassEdge: edge);
+        // After the electrical filters there is a second, out-of-class handover at 1 kHz.
+        // Only the crossing at 3023 Hz satisfies the separation on both sides.
+        Complex?[] lower = grid.Select(hz =>
+        {
+            double db = hz < 1150 ? 30 * Math.Log2(1000 / hz) : 30 * Math.Log2(crossing / hz);
+            return (Complex?)(Math.Pow(10, db / 20) / CrossoverFilter.Response(lp, hz, rate));
+        }).ToArray();
+        Complex?[] upper = grid.Select(hz => (Complex?)(1.0 / CrossoverFilter.Response(hp, hz, rate))).ToArray();
+        var point = new UpperJunctionPoint(
+            new WayPlant("p5", 0, new PointSpectrum(grid, lower, rate)),
+            new WayPlant("p5", 0, new PointSpectrum(grid, upper, rate)));
+        var inputs = MinimalInputs() with
+        {
+            MidTweeter = TuneableView(new UpperJunctionInputs(JunctionClass.MidTweeter, [point], [point]))
+        };
+
+        var plan = CrossoverPlanner.Plan(inputs, RangedProfile(rate, 0.1), new PlannerOptions(BassFullEvaluations: 0),
+            PinnedUpperPair(3000, 3000));
+        var candidate = Assert.Single(Junction(plan, CrossoverPlanner.MidrangeTweeter));
+        Assert.Equal(crossing, candidate.CrossingHz, 5);
+        Assert.Equal(candidate.CrossingHz,
+            Assert.Single(WizardEndpoints.ToCrossoversDto(plan).Junctions.Last().Top).CrossingHz);
+    }
+
+    [Fact]
+    public void VerifiedBesselScaleControlsElectricalSeparationAndThePublishedAcousticSum()
+    {
+        const double scale = 0.8;
+        const int rate = 192_000;
+        DeviceProfile profile = Profile.WithFingerprint(DeviceFactKeys.BesselCornerScale, scale, new FitError(0.1, 0.2, 1, 2));
+        var lp = new FilterSetting(CrossoverFilterFamily.Bessel, 24, 2000);
+        var hp = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 4500);
+        var low = new CrossoverSpec(CrossoverKind.LowPass,
+            LowPassEdge: new CrossoverEdge(lp.Family, lp.FrequencyHz * scale, 24));
+        var high = new CrossoverSpec(CrossoverKind.HighPass,
+            HighPassEdge: new CrossoverEdge(hp.Family, hp.FrequencyHz, 24));
+        double Ratio(double hz) => 20 * Math.Log10(
+            CrossoverFilter.Response(low, hz, rate).Magnitude / CrossoverFilter.Response(high, hz, rate).Magnitude);
+        double center = Math.Sqrt(lp.FrequencyHz * hp.FrequencyHz);
+        double limit = Math.Min(Ratio(center / 2), -Ratio(center * 2));
+        Assert.True(CrossoverPlanner.MeetsSeparation(lp, hp, rate, limit - 0.001, besselCornerScale: scale));
+        Assert.False(CrossoverPlanner.MeetsSeparation(lp, hp, rate, limit + 0.001, besselCornerScale: scale));
+
+        var unit = UnitOn(JunctionClass.MidTweeter, rate);
+        var upper = TuneableView(new UpperJunctionInputs(JunctionClass.MidTweeter, unit, unit));
+        var plan = CrossoverPlanner.Plan(MinimalInputs() with { MidTweeter = upper }, profile,
+            new PlannerOptions(BassFullEvaluations: 0), PinnedUpperPair(lp.FrequencyHz, hp.FrequencyHz, lp.Family));
+        var candidate = Assert.Single(Junction(plan, CrossoverPlanner.MidrangeTweeter));
+        var point = candidate.PredictedSum.MinBy(p => Math.Abs(p.X - lp.FrequencyHz))!;
+        double db = 20 * Math.Log10((CrossoverFilter.Response(low, point.X, rate) +
+            CrossoverFilter.Response(high, point.X, rate)).Magnitude);
+        Assert.True(point.Y.HasValue);
+        Assert.InRange(Math.Abs(point.Y.Value - db), 0, 0.02);
+    }
+
     // The STEG reduced to ONE family/slope (Linkwitz-Riley 24 dB/oct), one rate, and a delay ceiling just wide enough for the
     // coincident pair. The crossover step stays the catalog's 1 Hz, so the corner the tests pin is offered exactly.
     private static DeviceProfile RangedProfile(int rate, double maxDelayMs) =>
@@ -883,9 +996,10 @@ public sealed class CrossoverPlannerExampleTests
 
     // A junction tuner pinned to ONE pair of edges, so the MidbassMid test pays a single proposal instead of the 24 the real
     // tuner offers. The TuneSides the plan is given live in the widely-used <see cref="TuneableView"/> below.
-    private static PlannerPorts PinnedUpperPair(double lowPassHz, double highPassHz)
+    private static PlannerPorts PinnedUpperPair(double lowPassHz, double highPassHz,
+        CrossoverFilterFamily lowerFamily = CrossoverFilterFamily.LinkwitzRiley)
     {
-        var low = new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, lowPassHz, 24);
+        var low = new CrossoverEdge(lowerFamily, lowPassHz, 24);
         var high = new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, highPassHz, 24);
         return PlannerPorts.Default with
         {
@@ -936,7 +1050,7 @@ public sealed class CrossoverPlannerExampleTests
         CrossoverPlan plan = CrossoverPlanner.Plan(
             new PlannerInputs(side, side),
             profile,
-            new PlannerOptions(BassFullEvaluations: null, ShortlistPerBand: 1, TopN: 1));
+            new PlannerOptions(BassFullEvaluations: 8, ShortlistPerBand: 1, TopN: 1));
 
         CrossoverCandidate delivered = Assert.Single(plan.Junctions[0].Top);
         SubCandidate best = delivered.Bass!;
@@ -976,7 +1090,7 @@ public sealed class CrossoverPlannerExampleTests
         // bin of [20, 80] Hz. A gain or a resampling error anywhere in ResolveBass shows up here; the winner's own level is
         // whatever the solver chose (measured -2 dB on unit plants), so the oracle is the chain, not a flat zero.
         int inside = 0;
-        double subLevel = best.SubLevelDb;
+        double subGain = best.SubGainDb;
         foreach (CurveValue point in delivered.PredictedSum)
         {
             if (point.X < 20.0 || point.X > 80.0)
@@ -987,8 +1101,8 @@ public sealed class CrossoverPlannerExampleTests
             inside++;
             Assert.True(point.Y is { } value && double.IsFinite(value), $"no reading at {point.X:F1} Hz");
             double oracle = BassChainSumDb(
-                delivered.LowerLowPass, delivered.UpperHighPass, subLevel, best.FrontGainDb,
-                best.FrontShiftMs, Profile.Grid.ProcessorSampleRateHz, point.X);
+                delivered.LowerLowPass, delivered.UpperHighPass, subGain, best.FrontGainDb,
+                best.FrontShiftMs, rate, point.X);
             Assert.True(
                 Math.Abs(point.Y!.Value - oracle) <= 0.5,
                 $"at {point.X:F1} Hz the delivered sum reads {point.Y:F3} dB but the chain sums to {oracle:F3} dB");
@@ -1050,14 +1164,17 @@ public sealed class CrossoverPlannerExampleTests
             new JunctionPoint("p5", new WayPlant("p5", 0.0, subPlant), new WayPlant("p5", 0.0, midbassPlant))
         }));
 
+        JunctionSide side = Shaped();
         CrossoverPlan plan = CrossoverPlanner.Plan(
-            new PlannerInputs(Shaped(), Shaped())
+            new PlannerInputs(side, side)
             {
+                MidTweeter = rate == 96_000 ? TuneableView(CrossoverPlannerGenerators
+                    .BuildUpper(JunctionClass.MidTweeter, 3000, 3000, 0, 0, 1).ToInputs()) : null,
                 MidbassMid = TuneableView(CrossoverPlannerGenerators
                     .BuildUpper(JunctionClass.MidbassMid, 400, 600, 0.0, 0.0, 3).ToInputs())
             },
             profile,
-            new PlannerOptions(BassFullEvaluations: null, ShortlistPerBand: 1, TopN: 1),
+            new PlannerOptions(BassFullEvaluations: 8, ShortlistPerBand: 1, TopN: 1),
             PinnedUpperPair(400.0, 600.0));
 
         // The bass junction resolved; the midbass↔mid one did not, and the plan names the reason it withheld the chain.
@@ -1065,7 +1182,8 @@ public sealed class CrossoverPlannerExampleTests
         SubCandidate best = bass.Bass!;
         Assert.True(double.IsFinite(best.MarginOct) && best.MarginOct > 0.0);
         Assert.Empty(Junction(plan, CrossoverPlanner.MidbassMidrange));
-        Assert.Contains(plan.Warnings, warning => warning.Code == CrossoverPlanner.ChainDependencyCode);
+        Assert.Equal(rate == 96_000, plan.Warnings.Any(warning => warning.Code == CrossoverPlanner.ChainDependencyCode));
+        Assert.Empty(Junction(plan, CrossoverPlanner.MidrangeTweeter));
         Assert.Contains(
             plan.Log.Split(Environment.NewLine),
             line => line.Contains("custa", StringComparison.Ordinal) &&
@@ -1074,7 +1192,7 @@ public sealed class CrossoverPlannerExampleTests
         // The refusal, re-derived independently from the SAME request the plan scored: the delivered pair's own margin, then
         // the margin with the proposed low-pass on the midbass. The cost is far past the 0.1-octave limit the plan certifies,
         // which is exactly why the candidate never reached Top.
-        SubSolveRequest bassRequest = BassRequestFor(bass, profile);
+        SubSolveRequest bassRequest = BassRequestFor(bass, profile, side);
         var proposedLowPass = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 400.0);
         JunctionScore withLowPass = SubIntegrationSolver.EvaluateAt(
             WithMidbassLowPass(bassRequest, proposedLowPass),
@@ -1092,20 +1210,12 @@ public sealed class CrossoverPlannerExampleTests
     // The solver's request for the delivered bass pair: the candidate's OWN edges as the effective filters on both ways, the
     // way the planner's BassRequest builds it. The margin re-reads above start from this so their reference is the chain the
     // plan scored.
-    private static SubSolveRequest BassRequestFor(CrossoverCandidate delivered, DeviceProfile profile)
+    private static SubSolveRequest BassRequestFor(CrossoverCandidate delivered, DeviceProfile profile, JunctionSide side)
     {
-        int rate = profile.Grid.ProcessorSampleRateHz;
-        JunctionSide UnitSide() => new(Array.AsReadOnly(new[]
-        {
-            UnitBassPoint(rate, "p5") with { }
-        }))
-        {
-            Filters = new MidbassFilters(delivered.UpperHighPass, null)
-        };
-
+        JunctionSide effective = side with { Filters = new MidbassFilters(delivered.UpperHighPass, side.Filters?.LowPass) };
         return new SubSolveRequest(
-            Left: UnitSide(),
-            Right: UnitSide(),
+            Left: effective,
+            Right: effective,
             Filters: new SubFilters(null, delivered.LowerLowPass, delivered.UpperHighPass, null,
                 profile.Grid.Gain.MaxDb),
             Profile: profile,
