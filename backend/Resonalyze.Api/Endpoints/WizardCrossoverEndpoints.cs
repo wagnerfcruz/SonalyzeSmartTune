@@ -303,37 +303,7 @@ public static partial class WizardEndpoints
         var junctions = new List<JunctionCandidatesDto>(plan.Junctions.Count);
         foreach (JunctionCandidates junction in plan.Junctions)
         {
-            var candidates = new List<CrossoverCandidateDto>(junction.Top.Count);
-            foreach (CrossoverCandidate candidate in junction.Top)
-            {
-                var labels = new List<string>();
-                if (candidate.ThdWarning)
-                {
-                    labels.Add(CrossoverPlanner.ThdWarningLabel);
-                }
-
-                candidates.Add(new CrossoverCandidateDto(
-                    candidate.Rank,
-                    candidate.Junction,
-                    ToFilterDto(candidate.LowerLowPass),
-                    ToFilterDto(candidate.UpperHighPass),
-                    Fn(candidate.CrossingHz) ?? 0.0,
-                    candidate.WorstMarginOct,
-                    candidate.MedianWidthOct,
-                    candidate.WorstLossDb,
-                    candidate.MedianLossDb,
-                    candidate.PowerSumDb,
-                    candidate.ThdWarning,
-                    candidate.ThdPercent,
-                    Fn(candidate.BassMarginDropOct),
-                    candidate.LeftMinusRightDelayTicks,
-                    candidate.LeftMinusRightDelayMs,
-                    Array.AsReadOnly(labels.ToArray()),
-                    CurveValue.ToPairs(candidate.PredictedSum)));
-            }
-
-            junctions.Add(new JunctionCandidatesDto(
-                junction.Junction, junction.Name, Array.AsReadOnly(candidates.ToArray())));
+            junctions.Add(ToJunctionCandidatesDto(junction));
         }
 
         var warnings = new List<WizardMessageDto>(plan.Warnings.Count);
@@ -355,6 +325,42 @@ public static partial class WizardEndpoints
             Array.AsReadOnly(warnings.ToArray()),
             plan.Log,
             Array.AsReadOnly(offsets.ToArray()));
+    }
+
+    /// <summary>One junction's candidates as the API shows them, shared by the crossovers and solve routes (Req. 15.11).</summary>
+    public static JunctionCandidatesDto ToJunctionCandidatesDto(JunctionCandidates junction)
+    {
+        ArgumentNullException.ThrowIfNull(junction);
+        var candidates = new List<CrossoverCandidateDto>(junction.Top.Count);
+        foreach (CrossoverCandidate candidate in junction.Top)
+        {
+            var labels = new List<string>();
+            if (candidate.ThdWarning)
+            {
+                labels.Add(CrossoverPlanner.ThdWarningLabel);
+            }
+
+            candidates.Add(new CrossoverCandidateDto(
+                candidate.Rank,
+                candidate.Junction,
+                ToFilterDto(candidate.LowerLowPass),
+                ToFilterDto(candidate.UpperHighPass),
+                Fn(candidate.CrossingHz) ?? 0.0,
+                candidate.WorstMarginOct,
+                candidate.MedianWidthOct,
+                candidate.WorstLossDb,
+                candidate.MedianLossDb,
+                candidate.PowerSumDb,
+                candidate.ThdWarning,
+                candidate.ThdPercent,
+                Fn(candidate.BassMarginDropOct),
+                candidate.LeftMinusRightDelayTicks,
+                candidate.LeftMinusRightDelayMs,
+                Array.AsReadOnly(labels.ToArray()),
+                CurveValue.ToPairs(candidate.PredictedSum)));
+        }
+
+        return new JunctionCandidatesDto(junction.Junction, junction.Name, Array.AsReadOnly(candidates.ToArray()));
     }
 
     private static Results<JsonHttpResult<CrossoversDto>, ProblemHttpResult> JunctionUnavailable(

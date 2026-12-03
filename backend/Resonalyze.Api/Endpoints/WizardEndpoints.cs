@@ -248,49 +248,7 @@ public static partial class WizardEndpoints
         var candidates = new List<SubCandidateDto>(result.Top.Count);
         foreach (SubCandidate candidate in result.Top)
         {
-            candidates.Add(new SubCandidateDto(
-                candidate.FrontShiftTicks,
-                candidate.FrontShiftMs,
-                candidate.FrontShiftCm,
-                candidate.SubInvert,
-                candidate.SubLevelDb,
-                candidate.SubGainDb,
-                candidate.FrontGainDb,
-                candidate.MarginOct,
-                candidate.WorstWidthOct,
-                candidate.MedianWidthOct,
-                candidate.WorstLossDb,
-                candidate.MedianLossDb,
-                candidate.MedianDipDb,
-                candidate.MeetsDipLimit,
-                candidate.RequiresConfirmation,
-                Fn(candidate.RobustNullDb),
-                Fn(candidate.CrossingHz),
-                Fn(candidate.ResidualGroupDelayMs),
-                Fn(candidate.ResidualGroupDelayDispersionMs),
-                Fn(candidate.ResidualGroupDelayWorstMs),
-                candidate.ResidualGroupDelayReason,
-                Array.AsReadOnly(candidate.ResidualGroupDelays
-                    .Select(reading => new SideGroupDelayDto(
-                        reading.Side, Fn(reading.MedianMs), Fn(reading.DispersionMs), Fn(reading.WorstMs), reading.Reason))
-                    .ToArray()),
-                Fn(candidate.PowerSumDb),
-                candidate.Leak is { } leak
-                    ? new LeakDto(
-                        Fn(leak.PointDb), Fn(leak.WorstBandDb), Fn(leak.AnchorHz), leak.Leaks, leak.Reason)
-                    : null,
-                Array.AsReadOnly(candidate.CycleSkips
-                    .Select(skip => new CycleSkipDto(skip.IsCycleSkip, skip.Cycles, skip.SubLate, skip.Message))
-                    .ToArray()),
-                Fn(candidate.TapeSigmas),
-                Fn(candidate.TapeDeltaCm),
-                candidate.RotationDegrees,
-                candidate.RotationCostMs,
-                candidate.AllPass is { } allPass
-                    ? new AllPassDto(allPass.Order, allPass.FrequencyHz, allPass.Q)
-                    : null,
-                candidate.AllPassCostMs,
-                CurveValue.ToPairs(candidate.PredictedSumDb)));
+            candidates.Add(ToSubCandidateDto(candidate));
         }
 
         return TypedResults.Json(
@@ -301,6 +259,55 @@ public static partial class WizardEndpoints
                 result.Log),
             JsonOptions,
             statusCode: StatusCodes.Status200OK);
+    }
+
+    /// <summary>One subwoofer candidate as the API shows it (Req. 14.11), shared by the sub-candidates and solve routes.</summary>
+    public static SubCandidateDto ToSubCandidateDto(SubCandidate candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        return new SubCandidateDto(
+            candidate.FrontShiftTicks,
+            candidate.FrontShiftMs,
+            candidate.FrontShiftCm,
+            candidate.SubInvert,
+            candidate.SubLevelDb,
+            candidate.SubGainDb,
+            candidate.FrontGainDb,
+            candidate.MarginOct,
+            candidate.WorstWidthOct,
+            candidate.MedianWidthOct,
+            candidate.WorstLossDb,
+            candidate.MedianLossDb,
+            candidate.MedianDipDb,
+            candidate.MeetsDipLimit,
+            candidate.RequiresConfirmation,
+            Fn(candidate.RobustNullDb),
+            Fn(candidate.CrossingHz),
+            Fn(candidate.ResidualGroupDelayMs),
+            Fn(candidate.ResidualGroupDelayDispersionMs),
+            Fn(candidate.ResidualGroupDelayWorstMs),
+            candidate.ResidualGroupDelayReason,
+            Array.AsReadOnly(candidate.ResidualGroupDelays
+                .Select(reading => new SideGroupDelayDto(
+                    reading.Side, Fn(reading.MedianMs), Fn(reading.DispersionMs), Fn(reading.WorstMs), reading.Reason))
+                .ToArray()),
+            Fn(candidate.PowerSumDb),
+            candidate.Leak is { } leak
+                ? new LeakDto(
+                    Fn(leak.PointDb), Fn(leak.WorstBandDb), Fn(leak.AnchorHz), leak.Leaks, leak.Reason)
+                : null,
+            Array.AsReadOnly(candidate.CycleSkips
+                .Select(skip => new CycleSkipDto(skip.IsCycleSkip, skip.Cycles, skip.SubLate, skip.Message))
+                .ToArray()),
+            Fn(candidate.TapeSigmas),
+            Fn(candidate.TapeDeltaCm),
+            candidate.RotationDegrees,
+            candidate.RotationCostMs,
+            candidate.AllPass is { } allPass
+                ? new AllPassDto(allPass.Order, allPass.FrequencyHz, allPass.Q)
+                : null,
+            candidate.AllPassCostMs,
+            CurveValue.ToPairs(candidate.PredictedSumDb));
     }
 
     /// <summary>One side of the junction, with why the pairs that could not enter it were refused (Req. 13.15).</summary>

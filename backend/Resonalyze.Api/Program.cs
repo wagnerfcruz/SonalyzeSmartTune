@@ -52,6 +52,7 @@ app.MapQualityEndpoints();
 app.MapFingerprintEndpoints();
 app.MapWizardEndpoints();
 app.MapCrossoverEndpoints();
+app.MapSolveEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {
