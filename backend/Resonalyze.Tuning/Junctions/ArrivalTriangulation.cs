@@ -161,6 +161,65 @@ public static class ArrivalTriangulation
         return ArrivalReading.Reliable(peakMs, edge20Ms, edge30Ms, envelopeMs, spread);
     }
 
+    /// <summary>
+    /// The band's own crest of one capture, in ms, on the same zero-phase mask <see cref="Read"/> band-limits with —
+    /// read through the caller's band and a gate of that length around the crest. NaN when the capture cannot supply
+    /// one, exactly as <see cref="Read"/>'s own <see cref="ArrivalReading.Unavailable"/> would report.
+    /// </summary>
+    /// <remarks>
+    /// This is the arrival a role reads in its OWN band (Req. 15.6): the crest of the direct sound, which a zero-phase
+    /// mask does not move (Req. 5.11). It is deliberately NOT the triangulation's verdict: the four estimators of
+    /// Req. 14.4 span the crest AND the two leading edges, so in a narrow band their spread measures the width of the
+    /// band's own lobe — about 1/Δf, roughly 1.7 ms over 200–800 Hz — and not the trustworthiness of the capture. The
+    /// spread verdict belongs to the subwoofer's 30–100 Hz reading, where the onset genuinely is ill-posed; a front
+    /// way's arrival in its own band is well posed, and <see cref="Read"/> would wrongly withhold it. A caller that
+    /// needs the sub's verdict calls <see cref="Read"/>; a caller that needs a role's arrival calls this.
+    /// </remarks>
+    public static double ReadBandPeakMs(
+        IReadOnlyList<double> ir,
+        int sampleRateHz,
+        (double LowHz, double HighHz) band,
+        double gateMs)
+    {
+        ArgumentNullException.ThrowIfNull(ir);
+        if (sampleRateHz <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(sampleRateHz), sampleRateHz, "The arrival reading needs a positive sample rate.");
+        }
+
+        (double lo, double hi) = band;
+        if (!(lo > 0.0) || !(hi > lo) || !(hi < sampleRateHz / 2.0) || !(gateMs > 0.0))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(band), band, "A leitura de chegada precisa de uma banda válida abaixo de Nyquist e de um gate positivo.");
+        }
+
+        if (ir.Count < 8)
+        {
+            return double.NaN;
+        }
+
+        IReadOnlyList<double> bandLimited = BandLimit(ir, sampleRateHz, lo, hi);
+        int peak = Peak(bandLimited);
+        if (peak < 0)
+        {
+            return double.NaN;
+        }
+
+        // The gate is applied exactly as Read applies its own: Read centres it on this very crest, so the crest always
+        // lies inside it and clipping cannot move it. Only a record that carries no crest at all has no arrival.
+        int gateSamples = Math.Max(4, (int)Math.Round(sampleRateHz * gateMs / 1000.0));
+        int gateStart = Math.Max(0, peak - gateSamples / 2);
+        int gateEnd = Math.Min(bandLimited.Count - 1, gateStart + gateSamples - 1);
+        if (gateEnd < gateStart)
+        {
+            return double.NaN;
+        }
+
+        return peak * 1000.0 / sampleRateHz;
+    }
+
     private static IReadOnlyList<double> BandLimit(
         IReadOnlyList<double> ir, int sampleRateHz, double lo, double hi)
     {
