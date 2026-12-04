@@ -188,6 +188,23 @@ public static class FrontJunctionRefiner
         var powerAt = junction.PowerSum ? RefinementPoint.GroupPower(readings) : null;
         int reach = (int)Math.Floor(reachMs / grid.DelayStepMs + 1e-9);
         int radius = CrossoverPlanner.ReachTicks(junction.ReachMs, grid.DelayStepMs);
+
+        // ABOVE 1 kHz the junction's ruler is periodic: the coherent power sum repeats every period of the crossing, so a
+        // window wider than half a period holds more than one lobe with the SAME kind of optimum. Searching the whole
+        // ±reach for the global maximum then lets the answer jump a whole cycle when the geometry nudges the seed — the
+        // cycle-slip that turns 1 cm of microphone jitter into a 0.31 ms move at a 3.2 kHz crossing (Req. 16.4, 25.1).
+        // The studio's alignment already resolves that ambiguity: the seed names WHICH lobe the pair belongs to, so the
+        // search is confined to the seed's own lobe, ±half a period at the crossing. The reach still bounds the move; it is
+        // the period, not the reach, that must not be crossed.
+        if (junction.PowerSum)
+        {
+            double crossingHz = readings.Select(point => point.CrossingHz).Order().ElementAt(readings.Count / 2);
+            if (crossingHz > 0.0)
+            {
+                int halfPeriodTicks = (int)Math.Floor(500.0 / crossingHz / grid.DelayStepMs + 1e-9);
+                if (halfPeriodTicks > 0) reach = Math.Min(reach, halfPeriodTicks);
+            }
+        }
         var scores = new Dictionary<int, double>();
         double ScoreAt(int tick)
         {
