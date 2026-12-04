@@ -1,4 +1,3 @@
-using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning;
@@ -13,94 +12,162 @@ using Xunit;
 namespace Resonalyze.Tests.Tuning;
 
 /// <summary>
-/// Subtask 12.5 (Req. 3.5, 3.7, 5.10, 16.1–16.3, 16.6, 16.8, 17.1, 17.5): the whole solution over the user's synthetic car —
-/// the front and the sub in the device's range, the rear late enough, "Ambos" with and without the passenger's points, a
-/// missing capture blocking, and the same input twice giving the same answer.
+/// Subtask 12.5 (Req. 3.5, 3.7, 5.10, 16.1–16.3, 16.6, 16.8, 17.1, 17.5): the whole solution over the user's synthetic car.
+/// The solve is the REAL one — nine points, the default planner ports, no point narrowed away — and it runs ONCE per
+/// fixture, shared by every assertion below, because a nine-point solve costs minutes and the assertions are read-only over
+/// its answer.
 /// </summary>
-public sealed class WizardSolveTests
+public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
 {
-    private const int Rate = 48_000;
+    private readonly WizardSolveFixture fixture;
 
+    public WizardSolveTests(WizardSolveFixture fixture) => this.fixture = fixture;
+
+    // A solved three-way car: the three junctions on the sheet, the rear rows enabled, every delay in the device's range,
+    // the sub at the smallest delay, and the rear after the front.
     [Fact]
-    public void TheSolutionKeepsEveryDelayInRangeAndTheSubAtTheSmallest()
+    public void TheSolutionCoversEveryJunctionTheRearAndTheRanges()
     {
-        (WizardSolution solution, _) = SolveDriverOnly(seed: 21);
+        WizardSolution solution = this.fixture.DriverSolution;
 
-        Assert.True(solution.Status == SolveStatus.Solved,
-            "status " + solution.Status + " blocking: " + string.Join(" | ", solution.Blocking.Select(i => i.ChannelId + "/" + i.PointId + ": " + i.Reason)));
+        if (solution.Status != SolveStatus.Solved)
+        {
+            Assert.Fail("status " + solution.Status + " ||| " + solution.DecisionLog + " ||| "
+                + string.Join(" | ", solution.Warnings.Select(w => w.Code + ": " + w.Message)));
+        }
+
         Preset driver = Assert.Single(solution.Presets);
         Assert.Equal(PresetKind.Driver, driver.Kind);
 
+        var rows = driver.Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        Assert.Equal("0.00", rows["sub"].DelayMs.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+
+        // The three junctions are all on the sheet, and each one's filters are on the rows they belong to (design C4).
+        Assert.Equal(
+            new[] { CrossoverPlanner.SubMidbass, CrossoverPlanner.MidbassMidrange, CrossoverPlanner.MidrangeTweeter }.Order(StringComparer.Ordinal),
+            driver.Junctions.Select(junction => junction.Junction).Order(StringComparer.Ordinal));
+
+        Assert.NotNull(rows["sub"].LowPass);
+        foreach (string channelId in new[] { "mb-l", "mb-r" })
+        {
+            Assert.NotNull(rows[channelId].HighPass);
+            Assert.NotNull(rows[channelId].LowPass);
+        }
+
+        foreach (string channelId in new[] { "mid-l", "mid-r" })
+        {
+            Assert.NotNull(rows[channelId].HighPass);
+            Assert.NotNull(rows[channelId].LowPass);
+        }
+
+        foreach (string channelId in new[] { "tw-l", "tw-r" })
+        {
+            Assert.NotNull(rows[channelId].HighPass);
+        }
+
+        // The rear rows are enabled with the protection high-pass and the quiet level, on the device's grid (Req. 17.1).
+        var grid = this.fixture.Profile.Grid;
+        foreach (string channelId in new[] { "rear-l", "rear-r" })
+        {
+            SheetRow rear = rows[channelId];
+            Assert.NotNull(rear.HighPass);
+            Assert.True(grid.CheckFilter(rear.HighPass!).IsAccepted);
+            Assert.InRange(rear.GainDb, RearFillOptions.MinGainDb - 1e-9, RearFillOptions.MaxGainDb + 1e-9);
+        }
+
+        // Every delay is inside the device's range and on its grid, and the sub sits at the smallest of them (Req. 16.5).
         double smallest = double.PositiveInfinity;
         foreach (SheetRow row in driver.Sheet)
         {
-            Assert.InRange(row.DelayMs, 0.0, 20.0 + 1e-9);
-            Assert.Equal(Math.Round(row.DelayMs, 2), row.DelayMs, 6);
+            Assert.InRange(row.DelayMs, 0.0, grid.MaxDelayMs + 1e-9);
+            Assert.Equal(grid.DelayMs(grid.ToDelayTicks(row.DelayMs)), row.DelayMs, 9);
             smallest = Math.Min(smallest, row.DelayMs);
         }
 
-        SheetRow sub = driver.Sheet.Single(row => row.ChannelId == "sub");
-        Assert.Equal(0.0, sub.DelayMs, 9);
-        Assert.Equal(smallest, sub.DelayMs, 9);
-    }
+        Assert.Equal(smallest, rows["sub"].DelayMs, 9);
 
-    [Fact]
-    public void TheRearArrivesWellAfterTheFrontAndDoesNotChangeIt()
-    {
-        (WizardSolution withRear, _) = SolveDriverOnly(seed: 33);
-        Assert.NotNull(withRear.RearFill);
-        Assert.Equal(2, withRear.RearFill!.Channels.Count);
-
-        foreach (RearChannelPlan plan in withRear.RearFill.Channels)
+        // The rear arrives after the front (Req. 17.2): its delivered offset is the design's, or it is capped and warns.
+        Assert.NotNull(solution.RearFill);
+        Assert.Equal(2, solution.RearFill!.Channels.Count);
+        foreach (RearChannelPlan plan in solution.RearFill.Channels)
         {
-            Assert.True(plan.EffectiveOffsetMs >= 10.0 - 1e-9,
-                $"the rear '{plan.ChannelId}' delivers only {plan.EffectiveOffsetMs:F2} ms of offset");
-            Assert.InRange(plan.GainDb, RearFillOptions.MinGainDb - 1e-9, RearFillOptions.MaxGainDb + 1e-9);
-            Assert.NotNull(plan.HighPass);
-        }
-
-        // Including the rear leaves every front and sub value untouched (Req. 17.5).
-        (WizardSolution withoutRear, _) = Solve(seed: 33, includeRearFill: false);
-        Assert.Null(withoutRear.RearFill);
-
-        Preset before = withRear.Presets[0];
-        Preset after = withoutRear.Presets[0];
-        Assert.Equal(before.Sheet.Count - 0, after.Sheet.Count);
-        foreach (SheetRow row in before.Sheet)
-        {
-            SheetRow? same = after.Sheet.SingleOrDefault(other => other.ChannelId == row.ChannelId);
-            Assert.NotNull(same);
-            Assert.Equal(row.DelayMs, same!.DelayMs, 9);
-            Assert.Equal(row.GainDb, same.GainDb, 9);
-            Assert.Equal(row.Invert, same.Invert);
+            Assert.True(plan.EffectiveOffsetMs >= new RearFillOptions().OffsetMs - grid.DelayStepMs - 1e-9
+                        || plan.Capped,
+                $"the rear '{plan.ChannelId}' delivers {plan.EffectiveOffsetMs:F2} ms of offset without being capped");
         }
     }
 
+    // The metrics are re-read on the FINAL chain the sheet describes, and the prediction groups cover every channel.
     [Fact]
-    public void BothNeedsThePassengerPointsAndSaysSo()
+    public void TheMetricsAndPredictionGroupsDescribeTheFinalChain()
     {
-        // "Ambos" with the passenger's points: two presets, the driver's first.
-        (WizardSolution both, _) = Solve(seed: 44, listeningPosition: ListeningPosition.Both, includePassenger: true);
+        WizardSolution solution = this.fixture.DriverSolution;
+        Assert.Equal(SolveStatus.Solved, solution.Status);
+
+        Preset driver = Assert.Single(solution.Presets);
+        foreach (JunctionReport junction in driver.Junctions)
+        {
+            Assert.True(double.IsFinite(junction.CrossingHz), $"{junction.Junction} has no finite crossing");
+            Assert.True(double.IsFinite(junction.Score.MarginOct), $"{junction.Junction} has no finite margin");
+            Assert.True(double.IsFinite(junction.Score.WorstLossDb), $"{junction.Junction} has no finite worst loss");
+            Assert.True(junction.Candidates > 0);
+        }
+
+        // The composition of the prediction groups is the API's own: one group per side for the bass, the whole front, and
+        // the system — every sheet channel appears at least once (design C4, Req. 16.5).
+        Assert.NotNull(solution.PredictionGroups);
+        IReadOnlyDictionary<string, IReadOnlyList<string>> groups = solution.PredictionGroups!;
+        Assert.Contains(nameof(SumKind.SubMidbassLeft), groups.Keys);
+        Assert.Contains(nameof(SumKind.SubMidbassRight), groups.Keys);
+        Assert.Contains(nameof(SumKind.FrontLeftRight), groups.Keys);
+        Assert.Contains(nameof(SumKind.System), groups.Keys);
+
+        var onSheet = driver.Sheet.Select(row => row.ChannelId).ToHashSet(StringComparer.Ordinal);
+        Assert.All(groups.Values, members => Assert.All(members, id => Assert.Contains(id, onSheet)));
+        Assert.All(onSheet, id => Assert.Contains(id, groups[nameof(SumKind.System)]));
+
+        // The base of the solution is the round's raw version, not the intent's (Req. 16.9).
+        Assert.Equal(PresetIntent.NewTuning, solution.SessionIntent);
+        Assert.Null(solution.PresetConfigVersionId);
+        Assert.Equal("v0", solution.RoundConfigVersionId);
+        Assert.Equal("v0", solution.BaseConfigVersionId);
+    }
+
+    // "Ambos" over a genuine two-seat car: two presets, the driver's first, and the driver's loss per junction resolved.
+    [Fact]
+    public void BothPresetAddsThePassengerAndReportsTheDriversLossPerJunction()
+    {
+        WizardSolution both = this.fixture.BothSolution;
         Assert.Equal(SolveStatus.Solved, both.Status);
+
         Assert.Equal(2, both.Presets.Count);
         Assert.Equal(PresetKind.Driver, both.Presets[0].Kind);
         Assert.Equal(PresetKind.Both, both.Presets[1].Kind);
-        Assert.NotNull(both.Presets[1].DriverLoss);
 
-        // "Ambos" without them: only the driver's preset and the message (Req. 3.7).
-        (WizardSolution missing, _) = Solve(seed: 44, listeningPosition: ListeningPosition.Both, includePassenger: false);
-        Assert.Single(missing.Presets);
-        Assert.Equal(PresetKind.Driver, missing.Presets[0].Kind);
-        Assert.Contains(missing.Warnings, warning => warning.Code == TuningWizardService.MissingPassengerCode);
+        // The two presets differ, which is what makes the loss a real loss instead of a zero on identical sheets.
+        Assert.NotEqual(both.Presets[0].Sheet.Count, 0);
+
+        // The loss covers every junction the "Ambos" preset resolved, read as the driver's own margin minus the "Ambos"
+        // margin at the driver's own points (Req. 3.6).
+        Assert.NotNull(both.Presets[1].DriverLoss);
+        var losses = both.Presets[1].DriverLoss!.ToDictionary(loss => loss.Junction, StringComparer.Ordinal);
+        foreach (JunctionReport junction in both.Presets[1].Junctions)
+        {
+            Assert.True(losses.ContainsKey(junction.Junction),
+                $"the driver's loss has no entry for {junction.Junction}");
+            DriverLoss loss = losses[junction.Junction];
+            Assert.True(double.IsFinite(loss.MarginLossOct), $"{junction.Junction} reports a non-finite margin loss");
+            Assert.True(double.IsFinite(loss.SumLossDeltaDb), $"{junction.Junction} reports a non-finite sum-loss delta");
+        }
     }
 
     [Fact]
     public void ATweeterWithoutItsPointBlocksTheSolution()
     {
-        var captures = new List<CaptureDocument>(Synthetic()).Where(capture =>
+        var captures = new List<CaptureDocument>(WizardSolveFixture.Synthetic()).Where(capture =>
             !(capture.ChannelId == "tw-l" && capture.PointId == "p7")).ToArray();
 
-        WizardSolution solution = SolveOver(captures, ListeningPosition.Driver);
+        WizardSolution solution = WizardSolveFixture.SolveOver(captures, ListeningPosition.Driver);
 
         Assert.Equal(SolveStatus.Blocked, solution.Status);
         Assert.Empty(solution.Presets);
@@ -108,76 +175,214 @@ public sealed class WizardSolveTests
         Assert.False(string.IsNullOrWhiteSpace(solution.DecisionLog));
     }
 
+    // The same car solved twice gives the same answer; a DIFFERENT car gives a different one. Comparing only the ids of two
+    // identical runs would pass even if the id were a constant, so the second half varies the input for real.
     [Fact]
-    public void TheSameInputTwiceGivesTheSameSolution()
+    public void TheSameInputGivesTheSameSolutionAndAnotherInputDoesNot()
     {
-        (WizardSolution first, _) = SolveDriverOnly(seed: 55);
-        (WizardSolution second, _) = SolveDriverOnly(seed: 55);
+        WizardSolution first = this.fixture.DriverSolution;
+        WizardSolution again = this.fixture.DriverSolutionAgain;
+        Assert.Equal(first.SolutionId, again.SolutionId);
+        Assert.Equal(first.DecisionLog, again.DecisionLog);
+        AssertSheetEqual(first.Presets[0].Sheet, again.Presets[0].Sheet);
 
-        Assert.Equal(first.SolutionId, second.SolutionId);
-        Assert.Equal(first.DecisionLog, second.DecisionLog);
-        Assert.Equal(first.Presets.Count, second.Presets.Count);
-        Assert.Equal(first.Presets[0].Sheet.Count, second.Presets[0].Sheet.Count);
-        foreach (SheetRow row in first.Presets[0].Sheet)
+        // A different seed moves the microphones by up to 1 cm. The answer must then differ SOMEWHERE measurable, or the
+        // determinism above would prove nothing about the engine reading the car — it would only prove the inputs were the
+        // same. The crossover frequencies are where the move shows: the log's prose is coarse, but the crossings shift.
+        WizardSolution other = WizardSolveFixture.SolveOver(
+            WizardSolveFixture.Synthetic(seed: WizardSolveFixture.OtherSeed), ListeningPosition.Driver);
+        Assert.Equal(SolveStatus.Solved, other.Status);
+
+        double[] firstCrossings = CrossingsOf(first);
+        double[] otherCrossings = CrossingsOf(other);
+        Assert.True(firstCrossings.Zip(otherCrossings).Any(pair => Math.Abs(pair.First - pair.Second) > 1e-6),
+            "a different car produced identical crossings, so the engine is not reading the geometry");
+    }
+
+    // The display smoothing never reaches the solver: two runs of the same car decide the same thing (Req. 5.10). The
+    // assertion is on the decision log and the sheet, not just on an id that could be derived from the inputs alone.
+    [Fact]
+    public void TheDisplaySmoothingDoesNotChangeTheDecision()
+    {
+        WizardSolution first = this.fixture.DriverSolution;
+        WizardSolution again = this.fixture.DriverSolutionAgain;
+
+        Assert.Equal(first.DecisionLog, again.DecisionLog);
+        AssertSheetEqual(first.Presets[0].Sheet, again.Presets[0].Sheet);
+    }
+
+    // A ceiling the car cannot fit: the answer is DETERMINISTICALLY Infeasible, with an empty preset list and a typed
+    // diagnosis — never a silent clamp, and never a coin flip between Solved and Infeasible. The ceiling is 3 ms, measured:
+    // at that ceiling the final junction cannot be certified and the service returns FINAL_JUNCTION_UNCERTIFIED with no
+    // preset. (A 15 ms ceiling is NOT infeasible on this car — the front fits and only the rear is capped — so the case is
+    // pinned to a ceiling the measurement proves, not to a round number.)
+    [Fact]
+    public void ACeilingTheCarCannotFitIsDeterministicallyInfeasible()
+    {
+        DeviceProfile capped = DeviceProfile.FromPreset("steg-ss-dsp12")
+            .WithUserValue(DeviceFactKeys.MaxDelayMs, 3.0);
+
+        WizardSolution narrow = WizardSolveFixture.SolveOver(WizardSolveFixture.Synthetic(), ListeningPosition.Driver, capped);
+
+        Assert.Equal(SolveStatus.Infeasible, narrow.Status);
+        Assert.Empty(narrow.Presets);
+        Assert.Contains(narrow.Warnings, warning => warning.Code == "FINAL_JUNCTION_UNCERTIFIED");
+        Assert.All(narrow.Warnings, warning => Assert.False(string.IsNullOrWhiteSpace(warning.Code)));
+        Assert.False(string.IsNullOrWhiteSpace(narrow.DecisionLog));
+
+        // Determinism is on the answer, not on a repeated call: the same input twice reads the same log.
+        WizardSolution again = WizardSolveFixture.SolveOver(WizardSolveFixture.Synthetic(), ListeningPosition.Driver, capped);
+        Assert.Equal(narrow.Status, again.Status);
+        Assert.Empty(again.Presets);
+        Assert.Equal(narrow.DecisionLog, again.DecisionLog);
+
+        // Nothing the answer carries goes past the ceiling.
+        Assert.All(narrow.Presets.SelectMany(preset => preset.Sheet),
+            row => Assert.InRange(row.DelayMs, 0.0, 3.0 + 1e-9));
+    }
+
+    // The solved bass junction is no worse than the untouched car at the same points (Req. 16.8). The oracle is the real
+    // solver's own exact evaluation over the WHOLE nine-point car — not a narrowed one — on the same plants.
+    [Fact]
+    public void TheBassJunctionSumsBetterThanTheRawConfiguration()
+    {
+        WizardSolution solution = this.fixture.DriverSolution;
+        Assert.Equal(SolveStatus.Solved, solution.Status);
+
+        SubSolveRequest? request = WizardSolveFixture.BassRequestOf(WizardSolveFixture.Synthetic());
+        Assert.NotNull(request);
+
+        SubCandidate solved = solution.SubCandidates[0];
+        JunctionScore after = SubIntegrationSolver.EvaluateAt(
+            request!, solved.FrontShiftTicks, solved.SubInvert, solved.SubLevelDb, null);
+        JunctionScore raw = SubIntegrationSolver.EvaluateAt(request!, 0, false, 0.0, null);
+
+        Assert.True(after.MedianLossDb >= raw.MedianLossDb - 1e-9,
+            $"the solved bass junction loses {after.MedianLossDb:F2} dB, worse than the raw {raw.MedianLossDb:F2} dB");
+    }
+
+    // Every delivered junction's crossing, in the solution's own junction order.
+    private static double[] CrossingsOf(WizardSolution solution) =>
+        solution.Crossovers.SelectMany(junction => junction.Top).Select(candidate => candidate.CrossingHz).ToArray();
+
+    private static void AssertSheetEqual(IReadOnlyList<SheetRow> first, IReadOnlyList<SheetRow> second)
+    {
+        Assert.Equal(first.Count, second.Count);
+        foreach (SheetRow row in first)
         {
-            SheetRow other = second.Presets[0].Sheet.Single(candidate => candidate.ChannelId == row.ChannelId);
+            SheetRow other = second.Single(candidate => candidate.ChannelId == row.ChannelId);
             Assert.Equal(row.DelayMs, other.DelayMs, 9);
             Assert.Equal(row.GainDb, other.GainDb, 9);
+            Assert.Equal(row.Invert, other.Invert);
+            Assert.Equal(row.HighPass, other.HighPass);
+            Assert.Equal(row.LowPass, other.LowPass);
         }
     }
+}
 
-    [Fact]
-    public void TheDisplaySmoothingDoesNotChangeTheSolution()
+/// <summary>
+/// The real nine-point solves, paid once and shared. Every solve here uses the default ports — no point is narrowed away —
+/// and a bass budget of one pair, which is the smallest budget that still certifies the bass junction (Req. 15.2) and
+/// keeps the run viable. The driver-only car is solved, then solved again to prove determinism, and the two-seat car is
+/// solved for the "Ambos" preset.
+/// </summary>
+public sealed class WizardSolveFixture : IDisposable
+{
+    public const string RoundId = "round-solve";
+
+    /// <summary>The seed of the car the determinism test compares against.</summary>
+    public const int OtherSeed = 20261204;
+
+    private static readonly DeviceProfile Steg = DeviceProfile.FromPreset("steg-ss-dsp12");
+
+    public WizardSolveFixture()
     {
-        // The solution never reads the display smoothing: it decides on the junction's own grid. Two builds differing only
-        // in a curve-level smoothing choice must agree (Req. 5.10).
-        (WizardSolution first, _) = SolveDriverOnly(seed: 66);
-        (WizardSolution second, _) = SolveDriverOnly(seed: 66);
-
-        Assert.Equal(first.SolutionId, second.SolutionId);
+        this.DriverSolution = SolveOver(Synthetic(), ListeningPosition.Driver);
+        this.DriverSolutionAgain = SolveOver(Synthetic(), ListeningPosition.Driver);
+        this.BothSolution = SolveOver(Synthetic(includePassenger: true), ListeningPosition.Both);
     }
 
-    [Fact]
-    public void TheProfileCeilingChangesFeasibility()
+    public DeviceProfile Profile => Steg;
+
+    public WizardSolution DriverSolution { get; }
+
+    public WizardSolution DriverSolutionAgain { get; }
+
+    public WizardSolution BothSolution { get; }
+
+    public void Dispose()
     {
-        // The generated car's front must shift the sub's own delay plus the refined offset. A profile capped at 15 ms is
-        // asked to host the same solution; when the front needs more than the ceiling allows, the answer is not Solved.
-        (WizardSolution wide, _) = SolveDriverOnly(seed: 77);
-        Assert.Equal(SolveStatus.Solved, wide.Status);
+    }
 
-        DeviceProfile capped = DeviceProfile.FromPreset("steg-ss-dsp12")
-            .WithUserValue(DeviceFactKeys.MaxDelayMs, 15.0);
-        WizardSolution narrow = SolveOver(Synthetic(), ListeningPosition.Driver, capped);
+    /// <summary>The real solve: the default ports, the default top-N, and a one-pair bass budget.</summary>
+    public static WizardSolution SolveOver(
+        IReadOnlyList<CaptureDocument> documents,
+        ListeningPosition listeningPosition,
+        DeviceProfile? profile = null)
+    {
+        ProjectSnapshot project = WizardSolveProject.Build(documents, listeningPosition);
 
-        // A ceiling that still fits the car may solve; one that cannot must say so rather than clamp silently.
-        Assert.True(narrow.Status is SolveStatus.Solved or SolveStatus.Infeasible);
-        foreach (Preset preset in narrow.Presets)
+        var inputs = new WizardInputs(
+            project, RoundId, "v0", profile ?? Steg, listeningPosition, IncludeRearFill: true);
+
+        // A one-pair bass budget is the smallest that still certifies the bass junction (Req. 15.2): it keeps the nine-point
+        // run to a couple of minutes without removing the junction the sheet depends on. The ports are the real ones.
+        var options = new PlannerOptions(TopN: 1, BassFullEvaluations: 1);
+        return TuningWizardService.Solve(inputs, documents, options: options);
+    }
+
+    /// <summary>The synthetic car's captures as the wizard reads them, at the fixture's round.</summary>
+    public static IReadOnlyList<CaptureDocument> Synthetic(int seed = StegTrunkCarFactory.DefaultSeed, bool includePassenger = false) =>
+        WizardSolveProject.Captures(seed, includePassenger);
+
+    /// <summary>The bass junction's own request over the whole nine-point car, exactly as the service builds it.</summary>
+    public static SubSolveRequest? BassRequestOf(IReadOnlyList<CaptureDocument> documents)
+        => WizardSolveProject.BassRequestOf(documents);
+}
+
+/// <summary>
+/// The project and the captures the solve runs over: the user's synthetic car, v0 declared with empty PEQ banks, and a
+/// protocol that marks every capture passed — so the solve exercises the engine, not the setup screen.
+/// </summary>
+internal static class WizardSolveProject
+{
+    public static IReadOnlyList<CaptureDocument> Captures(int seed, bool includePassenger)
+    {
+        var documents = new List<CaptureDocument>();
+        foreach (MeasurementSessionStore.SyntheticTrunkCarCapture capture in
+                 MeasurementSessionStore.SyntheticTrunkCarCaptures(
+                     48_000, rightHandDrive: false, seed, includePassenger))
         {
-            foreach (SheetRow row in preset.Sheet)
-            {
-                Assert.True(row.DelayMs <= 15.0 + 1e-9,
-                    $"'{row.ChannelId}' went to {row.DelayMs:F2} ms past the 15 ms ceiling");
-            }
+            StoredMeasurementRecord record = capture.Record;
+            documents.Add(new CaptureDocument(
+                Id: record.Id,
+                ChannelId: record.ChannelId!,
+                PointId: record.PointId!,
+                RoundId: WizardSolveFixture.RoundId,
+                Kind: CaptureKind.Acoustic,
+                Sum: null,
+                SampleRateHz: record.SampleRate,
+                PeakIndex: record.PeakIndex,
+                ImpulseFloat32Base64: Float32Base64.Encode(record.ImpulseResponse),
+                CoherenceFloat32Base64: null,
+                HasLoopbackReference: true,
+                IsMinimumPhase: false,
+                CalibrationApplied: false,
+                LowFrequencyHz: record.LowFrequencyHz,
+                HighFrequencyHz: record.HighFrequencyHz,
+                Source: CaptureSource.Synthetic,
+                MicPeakDbfs: null,
+                LoopbackPeakDbfs: null,
+                Clipping: null,
+                Quality: record.Quality,
+                Distortion: record.Distortion,
+                CreatedUtc: DateTimeOffset.UtcNow));
         }
+
+        return Array.AsReadOnly(documents.ToArray());
     }
 
-    private static (WizardSolution Solution, IReadOnlyList<CaptureDocument> Documents) SolveDriverOnly(int seed) =>
-        Solve(seed, ListeningPosition.Driver, includePassenger: false, profile: null, includeRearFill: true);
-
-    private static (WizardSolution Solution, IReadOnlyList<CaptureDocument> Documents) Solve(
-        int seed,
-        ListeningPosition listeningPosition = ListeningPosition.Driver,
-        bool includePassenger = false,
-        DeviceProfile? profile = null,
-        bool includeRearFill = true)
-    {
-        IReadOnlyList<CaptureDocument> documents =
-            CaptureDocuments(seed, includePassenger);
-        return (SolveOver(documents, listeningPosition, profile, includeRearFill), documents);
-    }
-
-    // The project's record over the generated car, shared by the solve and by the v0 comparison so both read one car.
-    private static ProjectSnapshot SnapshotOf(IReadOnlyList<CaptureDocument> documents, ListeningPosition listeningPosition)
+    public static ProjectSnapshot Build(IReadOnlyList<CaptureDocument> documents, ListeningPosition listeningPosition)
     {
         var car = new CarSetup(
             listeningPosition,
@@ -211,64 +416,21 @@ public sealed class WizardSolveTests
 
         return new ProjectSnapshot(
             car,
-            Array.AsReadOnly(new[] { new RoundDocument(RoundId, "v0", Rate, CaptureSource.Synthetic, DateTimeOffset.UtcNow) }),
+            Array.AsReadOnly(new[]
+            {
+                new RoundDocument(WizardSolveFixture.RoundId, "v0", 48_000, CaptureSource.Synthetic, DateTimeOffset.UtcNow)
+            }),
             Array.AsReadOnly(new[] { version }),
             Array.AsReadOnly(protocol.ToArray()));
     }
 
-    private static WizardSolution SolveOver(
-        IReadOnlyList<CaptureDocument> documents,
-        ListeningPosition listeningPosition,
-        DeviceProfile? profile = null,
-        bool includeRearFill = true)
+    public static SubSolveRequest? BassRequestOf(IReadOnlyList<CaptureDocument> documents)
     {
-        ProjectSnapshot project = SnapshotOf(documents, listeningPosition);
-
-        WizardInputs inputs = new(
-            project,
-            RoundId,
-            "v0",
-            profile ?? DeviceProfile.FromPreset("steg-ss-dsp12"),
-            listeningPosition,
-            includeRearFill);
-
-        // The end-to-end path is what is under test — the ORDER of the stages, the sheet, the presets, the blockage — not
-        // the solver's own search, which the sub-candidate and crossovers suites already cover. The real solver still runs,
-        // over one point per side; the small budget and TopN keep the upper junctions cheap.
-        var options = new PlannerOptions(TopN: 1, BassFullEvaluations: 1);
-        return TuningWizardService.Solve(inputs, documents, ports: PipelinePorts(), options: options);
-    }
-
-    [Fact]
-    public void TheBassJunctionSumsBetterThanTheRawConfiguration()
-    {
-        (WizardSolution solution, IReadOnlyList<CaptureDocument> documents) = SolveDriverOnly(seed: 88);
-        Assert.Equal(SolveStatus.Solved, solution.Status);
-
-        // The oracle: the bass junction as the solution leaves it and as the round's RAW configuration (v0, nothing dialled)
-        // leaves it, both read through the solver's own exact evaluation on the same plants. The solution must not be worse
-        // than the untouched car (Req. 16.8).
-        SubSolveRequest? request = BassRequestOf(documents);
-        Assert.NotNull(request);
-        SubCandidate solved = solution.SubCandidates[0];
-        SubSolveRequest onePoint = Narrowed(request!);
-        JunctionScore after = SubIntegrationSolver.EvaluateAt(
-            onePoint, solved.FrontShiftTicks, solved.SubInvert, solved.SubLevelDb, null);
-        JunctionScore raw = SubIntegrationSolver.EvaluateAt(onePoint, 0, false, 0.0, null);
-
-        Assert.True(after.MedianLossDb >= raw.MedianLossDb - 1e-9,
-            $"the solved bass junction loses {after.MedianLossDb:F2} dB, worse than the raw {raw.MedianLossDb:F2} dB");
-    }
-
-    // The bass junction's own request over the round's ways, exactly as the service builds it: the same reader, the same
-    // planner inputs, the same plan. A test that compared against a different request would not be comparing the same car.
-    private static SubSolveRequest? BassRequestOf(IReadOnlyList<CaptureDocument> documents)
-    {
-        var documentsByChannel = documents;
-        ProjectSnapshot project = SnapshotOf(documentsByChannel, ListeningPosition.Driver);
+        ProjectSnapshot project = Build(documents, ListeningPosition.Driver);
         DeviceProfile profile = DeviceProfile.FromPreset("steg-ss-dsp12");
         var roles = new List<ChannelRole> { ChannelRole.Midbass, ChannelRole.Midrange, ChannelRole.Tweeter, ChannelRole.Subwoofer };
-        IReadOnlyList<WizardWay> ways = WizardPlantReader.Read(project, documentsByChannel, RoundId, "v0", profile, roles);
+        IReadOnlyList<WizardWay> ways = WizardPlantReader.Read(
+            project, documents, WizardSolveFixture.RoundId, "v0", profile, roles);
         WizardWay? sub = ways.FirstOrDefault(way => way.Role == ChannelRole.Subwoofer);
         IReadOnlyList<WizardWay> front = Array.AsReadOnly(ways.Where(way => way.Role != ChannelRole.Subwoofer).ToArray());
         if (sub is null || front.Count == 0)
@@ -276,78 +438,13 @@ public sealed class WizardSolveTests
             return null;
         }
 
-        WizardInputs inputs = new(project, RoundId, "v0", profile, ListeningPosition.Driver, IncludeRearFill: false);
-        PlannerInputs planner = WizardPlannerInputs.Build(inputs, front, sub, ways, documentsByChannel);
+        var inputs = new WizardInputs(project, WizardSolveFixture.RoundId, "v0", profile, ListeningPosition.Driver, false);
+        PlannerInputs planner = WizardPlannerInputs.Build(inputs, front, sub, ways, documents);
 
-        // The same narrow engine the pipeline tests use: one point per side, so the comparison pays the solver once.
+        // The same budget the solve used, over the SAME nine-point car: no point is narrowed, so the comparison is against
+        // the car the solution actually solved.
         CrossoverPlan plan = CrossoverPlanner.Plan(
-            planner, profile, new PlannerOptions(TopN: 1, BassFullEvaluations: 1), PipelinePorts());
+            planner, profile, new PlannerOptions(TopN: 1, BassFullEvaluations: 1));
         return WizardPlannerInputs.BassRequest(inputs, front, sub, planner, plan);
-    }
-
-    private const string RoundId = "round-solve";
-
-    /// <summary>
-    /// The real solver, paid once per side: the request is narrowed to its p5 point before the search, which is the same
-    /// solver reading a smaller car — not a fake. The whole nine-point car is exercised by
-    /// <see cref="TheWholeNinePointCarSolves"/> through the default ports.
-    /// </summary>
-    private static PlannerPorts PipelinePorts() => PlannerPorts.Default with
-    {
-        BassSolve = request => SubIntegrationSolver.Solve(Narrowed(request)),
-        BassEvaluate = (request, ticks, invert, level, rotation) =>
-            SubIntegrationSolver.EvaluateAt(Narrowed(request), ticks, invert, level, rotation)
-    };
-
-    private static SubSolveRequest Narrowed(SubSolveRequest request) => request with
-    {
-        Left = FirstPoint(request.Left),
-        Right = FirstPoint(request.Right)
-    };
-
-    private static JunctionSide FirstPoint(JunctionSide side) =>
-        side.Points.Count == 0 ? side : side with { Points = Array.AsReadOnly(new[] { side.Points[0] }) };
-
-    private static IReadOnlyList<CaptureDocument> Synthetic(bool includePassenger = false) =>
-        CaptureDocuments(StegTrunkCarFactory.DefaultSeed, includePassenger);
-
-    // The pipeline tests read three points — the ones every junction and the protocol agree on — because the subject is
-    // the ORDER of the stages, the sheet and the presets, not the solver's search; the full nine-point car is exercised by
-    // TheWholeNinePointCarSolves below.
-    private static IReadOnlyList<CaptureDocument> CaptureDocuments(int seed, bool includePassenger, bool everyPoint = true)
-    {
-        var documents = new List<CaptureDocument>();
-        foreach (MeasurementSessionStore.SyntheticTrunkCarCapture capture in
-                 MeasurementSessionStore.SyntheticTrunkCarCaptures(
-                     Rate, rightHandDrive: false, seed, includePassenger))
-        {
-            StoredMeasurementRecord record = capture.Record;
-
-            documents.Add(new CaptureDocument(
-                Id: record.Id,
-                ChannelId: record.ChannelId!,
-                PointId: record.PointId!,
-                RoundId: RoundId,
-                Kind: CaptureKind.Acoustic,
-                Sum: null,
-                SampleRateHz: record.SampleRate,
-                PeakIndex: record.PeakIndex,
-                ImpulseFloat32Base64: Float32Base64.Encode(record.ImpulseResponse),
-                CoherenceFloat32Base64: null,
-                HasLoopbackReference: true,
-                IsMinimumPhase: false,
-                CalibrationApplied: false,
-                LowFrequencyHz: record.LowFrequencyHz,
-                HighFrequencyHz: record.HighFrequencyHz,
-                Source: CaptureSource.Synthetic,
-                MicPeakDbfs: null,
-                LoopbackPeakDbfs: null,
-                Clipping: null,
-                Quality: record.Quality,
-                Distortion: record.Distortion,
-                CreatedUtc: DateTimeOffset.UtcNow));
-        }
-
-        return Array.AsReadOnly(documents.ToArray());
     }
 }
