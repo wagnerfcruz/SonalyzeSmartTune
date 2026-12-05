@@ -1,3 +1,4 @@
+using System.Globalization;
 using FsCheck.Xunit;
 using Resonalyze.Dsp;
 using Resonalyze.Tests.Generators;
@@ -19,10 +20,15 @@ namespace Resonalyze.Tests.Tuning;
 /// The car is a real three-dimensional geometry: six front drivers at the car's own positions and five microphone points
 /// around the head. Every way's plant carries the straight-line flight time from its driver to its point, recomputed
 /// INDIVIDUALLY after the jitter, so the property moves the geometry the way a re-measurement does — never a shared scalar
-/// applied to every way at once. The seed is the alignment the studio would find at p5 (design C4), and the refiner is
-/// run as the pipeline runs it: a mid per side against its own midbass, a tweeter per side against its own mid. The
-/// reference is the un-jittered car; the only thing the property varies is the geometry, which is what Req. 16.4 says must
-/// not move the answer.
+/// applied to every way at once. The seed is the alignment the studio would find at p5 (design C4), re-derived from EACH
+/// car's own p5 exactly as the pipeline does, and the refiner is run as the pipeline runs it: a mid per side against its
+/// own midbass, a tweeter per side against its own mid. The reference is the un-jittered car; the only thing the property
+/// varies is the geometry, which is what Req. 16.4 says must not move the answer.
+///
+/// Both bounds are read RELATIVE to the front's own zero, which is where Req. 16.4 puts them: 0.10 ms for the front
+/// against the sub, and 0.02 ms for the midrange and the tweeter against the midbass. An absolute reading cannot hold:
+/// 1 cm is 0.029 ms of flight time, so the seed itself moves more than 0.02 ms before the refiner tunes anything, and a
+/// test that replayed one seed on both cars would pass while never measuring the jitter at all.
 /// </remarks>
 public sealed class FrontRefinerPropertyTests
 {
@@ -68,29 +74,44 @@ public sealed class FrontRefinerPropertyTests
         IReadOnlyList<FrontWay> referenceWays = Ways(nominal);
         IReadOnlyList<FrontWay> jitteredWays = Ways(moved);
 
-        // The seed is the studio's p5 alignment, which the pipeline hands the refiner (design C4).
-        IReadOnlyDictionary<string, int> seedTicks = SeedTicks(nominal);
+        // The seed is the studio's p5 alignment, which the pipeline hands the refiner (design C4). It is read from EACH car's
+        // own p5: the pipeline re-derives it from the measurements of the round it is solving, so handing the moved car the
+        // reference's seed would compare two refinements of different seeds and hide the very move the property bounds.
+        IReadOnlyDictionary<string, int> nominalSeeds = SeedTicks(nominal);
+        IReadOnlyDictionary<string, int> movedSeeds = SeedTicks(moved);
 
         FrontRefinement reference = FrontJunctionRefiner.Refine(
-            WithSeeds(referenceWays, seedTicks), Profile);
+            WithSeeds(referenceWays, nominalSeeds), Profile);
         FrontRefinement jittered = FrontJunctionRefiner.Refine(
-            WithSeeds(jitteredWays, seedTicks), Profile);
+            WithSeeds(jitteredWays, movedSeeds), Profile);
 
-        // The mid and the tweeter are the two roles Req. 16.4 bounds, on BOTH sides.
-        foreach (ChannelRole role in new[] { ChannelRole.Midrange, ChannelRole.Tweeter })
+        // Req. 16.4 bounds TWO things, and they are the two the refiner itself controls: the FRONT relative to the sub moves
+        // at most 0.10 ms, and each of the midrange and the tweeter moves at most 0.02 ms. The second figure is a bound
+        // WITHIN the front, not an absolute one: 1 cm of microphone travel is 0.029 ms of flight time all by itself, so an
+        // absolute 0.02 ms bound would be physically unreachable by any engine that honours the measurement — the old test
+        // passed only because it replayed the reference's seed on the moved car, which hid the measurement entirely.
+        // The relative reading is also the one the design states: 0.10 ms is the junction reach below 1 kHz and 0.02 ms
+        // above it, exactly the two rulers the refiner searches with.
+        double SubReference(FrontRefinement refinement, ChannelSide side) =>
+            refinement.Ways.Single(way => way.Role == ChannelRole.Midbass && way.Side == side).DelayMs;
+
+        double RelativeToMidbass(FrontRefinement refinement, ChannelRole role, ChannelSide side) =>
+            refinement.Ways.Single(way => way.Role == role && way.Side == side).DelayMs - SubReference(refinement, side);
+
+        foreach (ChannelSide side in new[] { ChannelSide.Left, ChannelSide.Right })
         {
-            double limitMs = JunctionConstants.UpperDelayToleranceMs;
-            foreach (ChannelSide side in new[] { ChannelSide.Left, ChannelSide.Right })
-            {
-                FrontWayDelay? before = reference.Ways.FirstOrDefault(way => way.Role == role && way.Side == side);
-                FrontWayDelay? after = jittered.Ways.FirstOrDefault(way => way.Role == role && way.Side == side);
-                Assert.NotNull(before);
-                Assert.NotNull(after);
+            // The front's own delay against the sub: the midbass is the zero the rest of the front is measured from, so its
+            // seed's move IS the front's move against the sub. 0.10 ms is the whole tolerance Req. 16.4 grants it.
+            double frontShiftMs = Math.Abs(SubReference(jittered, side) - SubReference(reference, side));
+            Assert.True(frontShiftMs <= JunctionConstants.DelayToleranceMs + 1e-9,
+                Invariant($"the front ({side}) moved {frontShiftMs:F4} ms against the sub, above {JunctionConstants.DelayToleranceMs} ms"));
 
-                double changeMs = Math.Abs(after!.DelayMs - before!.DelayMs);
-                Assert.True(
-                    changeMs <= limitMs + 1e-9,
-                    $"the {role} ({side}) delay moved {changeMs:F4} ms with ±1 cm of microphone jitter, above {limitMs} ms");
+            foreach (ChannelRole role in new[] { ChannelRole.Midrange, ChannelRole.Tweeter })
+            {
+                double changeMs = Math.Abs(
+                    RelativeToMidbass(jittered, role, side) - RelativeToMidbass(reference, role, side));
+                Assert.True(changeMs <= JunctionConstants.UpperDelayToleranceMs + 1e-9,
+                    Invariant($"the {role} ({side}) moved {changeMs:F4} ms against the midbass with ±1 cm of microphone jitter, above {JunctionConstants.UpperDelayToleranceMs} ms"));
             }
         }
 
@@ -101,15 +122,24 @@ public sealed class FrontRefinerPropertyTests
             Assert.Equal(Profile.Grid.DelayMs(way.DelayTicks), way.DelayMs, 9);
         }
 
-        // The midbass pair does not move: the studio already centred the front on it. Checking it here is what makes the
-        // mid's and the tweeter's bound meaningful — the comparison is against a fixed front, not a drifting one.
+        // The midbass pair does not move OFF ITS SEED: the studio already centred the front on it and the refiner only refines
+        // the ways ABOVE it. The seed itself is re-derived from each car's own p5, so it may follow the geometry by the
+        // 0.10 ms Req. 16.4 allows the front relative to the sub — what must not happen is the midbass being dragged away
+        // from its own seed, which would make the mid's and the tweeter's bound meaningless.
         foreach (ChannelSide side in new[] { ChannelSide.Left, ChannelSide.Right })
         {
             FrontWayDelay? before = reference.Ways.FirstOrDefault(way => way.Role == ChannelRole.Midbass && way.Side == side);
             FrontWayDelay? after = jittered.Ways.FirstOrDefault(way => way.Role == ChannelRole.Midbass && way.Side == side);
             Assert.NotNull(before);
             Assert.NotNull(after);
-            Assert.Equal(before!.DelayTicks, after!.DelayTicks);
+
+            Assert.Equal(nominalSeeds[before!.ChannelId], before.DelayTicks);
+            Assert.Equal(movedSeeds[after!.ChannelId], after.DelayTicks);
+
+            // And the seed's own move stays inside the front-vs-sub tolerance (Req. 16.4).
+            double seedMoveMs = Math.Abs(after.DelayMs - before.DelayMs);
+            Assert.True(seedMoveMs <= JunctionConstants.DelayToleranceMs + 1e-9,
+                Invariant($"the midbass ({side}) seed moved {seedMoveMs:F4} ms with ±1 cm of jitter, above {JunctionConstants.DelayToleranceMs} ms"));
         }
     }
 
@@ -146,7 +176,7 @@ public sealed class FrontRefinerPropertyTests
             // The delivered offset is what the user hears, so it must sit within the window around the arrival difference.
             double residualMs = Math.Abs(Profile.Grid.DelayMs(offset) - Profile.Grid.DelayMs(targets[role]));
             Assert.True(residualMs <= JunctionConstants.LrOffsetToleranceMs + 1e-9,
-                $"the {role} pair ended {residualMs:F4} ms from the arrivals' own offset, above {JunctionConstants.LrOffsetToleranceMs:F2} ms");
+                Invariant($"the {role} pair ended {residualMs:F4} ms from the arrivals' own offset, above {JunctionConstants.LrOffsetToleranceMs:F2} ms"));
             Assert.True(Math.Abs(offset) <= Profile.Grid.MaxDelayTicks);
         }
 
@@ -209,6 +239,59 @@ public sealed class FrontRefinerPropertyTests
         Assert.DoesNotContain(refined.Warnings, warning => warning.Code == FrontJunctionRefiner.OffsetsUnavailableCode);
     }
 
+    /// <summary>
+    /// A coarse grid at a high crossing must NOT disable the lobe confinement (Req. 16.4, 25.1). Half a period at 4 kHz is
+    /// 0.125 ms, which a 0.20 ms delay step cannot express: the TICK COUNT of half a period floors to zero. A guard that
+    /// only confined the search when that count was positive would reopen the whole ±1 ms reach exactly there — and since
+    /// 0.20 ms is four fifths of a period, the reopened search has other lobes to land on. That is the cycle slip the
+    /// confinement exists to prevent.
+    /// </summary>
+    [Fact]
+    public void ACoarseGridAtFourKilohertzCannotJumpACycle()
+    {
+        DeviceProfile coarse = Profile.WithUserValue(DeviceFactKeys.DelayStepMs, 0.20);
+        Assert.Equal(0.20, coarse.Grid.DelayStepMs, 9);
+
+        const double crossingHz = 4_000.0;
+        const double halfPeriodMs = 500.0 / crossingHz;
+
+        // The tweeter sits 0.10 ms EARLY against the mid: the pair's best alignment is +0.10 ms of tweeter delay, inside the
+        // seed's own lobe (0.10 < 0.125 ms). Only the tweeter's search can move: the midbass's reach is zero and the mid is
+        // the tweeter's own lower way.
+        FrontWay midbass = new(
+            "mb-l", ChannelRole.Midbass, ChannelSide.Left,
+            Plants(JunctionClass.MidbassMid, lowHz: 55.0, highHz: 650.0, delayMs: 0.0), SeedDelayTicks: 0);
+        FrontWay mid = new(
+            "mid-l", ChannelRole.Midrange, ChannelSide.Left,
+            Plants(JunctionClass.MidTweeter, lowHz: 400.0, highHz: crossingHz, delayMs: 0.0), SeedDelayTicks: 0);
+        FrontWay tweeter = new(
+            "tw-l", ChannelRole.Tweeter, ChannelSide.Left,
+            Plants(JunctionClass.MidTweeter, lowHz: crossingHz, highHz: 19_500.0, delayMs: -0.10), SeedDelayTicks: 0);
+
+        FrontRefinement refined = FrontJunctionRefiner.Refine(
+            [midbass, mid, tweeter], coarse, targetOffsets: null,
+            new FrontRefineOptions(MidReachMs: 0.0, TweeterReachMs: 1.0));
+
+        FrontWayDelay way = Assert.Single(refined.Ways, candidate => candidate.Role == ChannelRole.Tweeter);
+
+        // On a 0.20 ms grid the only dialable delay inside ±0.125 ms of the seed is the seed itself, so 0 ms is what the
+        // refiner must deliver. Without the confinement it walks the whole ±1 ms and lands on 0.20/0.40 ms — another lobe.
+        Assert.True(Math.Abs(way.DelayMs) <= halfPeriodMs + 1e-12,
+            Invariant($"the tweeter moved to {way.DelayMs:F2} ms, past the {halfPeriodMs:F3} ms half period of the crossing"));
+        Assert.Equal(0, way.DelayTicks);
+
+        // The refinement is not inert: on a grid fine enough to hold the lobe, the same seed moves the tweeter to the
+        // alignment the crossing's own ruler prefers — still inside the half period, never onto another lobe.
+        FrontRefinement fine = FrontJunctionRefiner.Refine(
+            [midbass, mid, tweeter], Profile, targetOffsets: null,
+            new FrontRefineOptions(MidReachMs: 0.0, TweeterReachMs: 1.0));
+        FrontWayDelay fineWay = Assert.Single(fine.Ways, candidate => candidate.Role == ChannelRole.Tweeter);
+        Assert.True(fineWay.DelayMs > 0.0,
+            Invariant($"on the fine grid the tweeter stayed at {fineWay.DelayMs:F3} ms instead of following its lobe"));
+        Assert.True(fineWay.DelayMs <= halfPeriodMs + 1e-12,
+            Invariant($"on the fine grid the tweeter went to {fineWay.DelayMs:F3} ms, past the {halfPeriodMs:F3} ms half period"));
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // Geometry
     // ---------------------------------------------------------------------------------------------------------------
@@ -225,7 +308,7 @@ public sealed class FrontRefinerPropertyTests
             {
                 double norm = Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
                 Assert.True(norm <= StegTrunkCarFactory.MicJitterMetres + 1e-12,
-                    $"the draw moved {pointId} by {norm:F4} m, above the 1 cm the property allows");
+                    Invariant($"the draw moved {pointId} by {norm:F4} m, above the 1 cm the property allows"));
             }
 
             positions[pointId] = (x + dx, y + dy, z + dz);
@@ -326,6 +409,24 @@ public sealed class FrontRefinerPropertyTests
         ChannelRole.Midrange => (220.0, 5_200.0),
         _ => (1_800.0, 19_500.0)
     };
+
+    // A way's plant at every microphone point of a junction's grid, delayed by ONE fixed flight time: the geometry-free
+    // form the cycle-slip test needs, where the only thing under test is how far the search is allowed to move.
+    private static IReadOnlyDictionary<string, PointSpectrum> Plants(
+        JunctionClass junction, double lowHz, double highHz, double delayMs)
+    {
+        var plants = new Dictionary<string, PointSpectrum>(Ring.Length, StringComparer.Ordinal);
+        foreach ((string pointId, _, _, _) in Ring)
+        {
+            plants[pointId] = SyntheticJunction.BandPassPlant(junction, lowHz, highHz, delayMs);
+        }
+
+        return plants;
+    }
+
+    // A failure message formatted with the invariant culture, so a locale that writes 0,10 instead of 0.10 never changes
+    // what a broken property reports — and never breaks the formatting itself.
+    private static string Invariant(FormattableString message) => message.ToString(CultureInfo.InvariantCulture);
 
     private static IReadOnlyList<FrontWay> WithSeeds(
         IReadOnlyList<FrontWay> ways, IReadOnlyDictionary<string, int> seeds) =>

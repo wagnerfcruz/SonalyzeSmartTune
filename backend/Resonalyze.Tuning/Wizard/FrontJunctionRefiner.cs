@@ -196,13 +196,22 @@ public static class FrontJunctionRefiner
         // The studio's alignment already resolves that ambiguity: the seed names WHICH lobe the pair belongs to, so the
         // search is confined to the seed's own lobe, ±half a period at the crossing. The reach still bounds the move; it is
         // the period, not the reach, that must not be crossed.
+        //
+        // On a COARSE grid half a period can be FEWER THAN ONE TICK: a 4 kHz crossing is a 0.125 ms half period, which a
+        // 0.20 ms step cannot express (500/4000/0.2 = 0.625 → 0 ticks). Dropping the confinement there would reopen the
+        // whole ±reach and let the search jump a cycle, which is exactly the failure the confinement exists to prevent. So
+        // the half period is applied on the CONTINUOUS axis, in ms, and the candidate ticks are filtered by it — never by a
+        // tick count that rounding can zero out. The seed's own tick always qualifies, so the search never becomes empty.
+        bool confined = false;
+        double halfPeriodMs = double.PositiveInfinity;
         if (junction.PowerSum)
         {
             double crossingHz = readings.Select(point => point.CrossingHz).Order().ElementAt(readings.Count / 2);
             if (crossingHz > 0.0)
             {
-                int halfPeriodTicks = (int)Math.Floor(500.0 / crossingHz / grid.DelayStepMs + 1e-9);
-                if (halfPeriodTicks > 0) reach = Math.Min(reach, halfPeriodTicks);
+                halfPeriodMs = 500.0 / crossingHz;
+                reach = Math.Min(reach, (int)Math.Floor(halfPeriodMs / grid.DelayStepMs + 1e-9));
+                confined = true;
             }
         }
         var scores = new Dictionary<int, double>();
@@ -221,6 +230,13 @@ public static class FrontJunctionRefiner
         double bestScore = double.NegativeInfinity;
         for (int tick = Math.Max(0, seedTicks - reach); tick <= Math.Min(grid.MaxDelayTicks, seedTicks + reach); tick++)
         {
+            // The seed's lobe, judged in ms so a coarse grid cannot silently switch the confinement off. The seed itself is
+            // always admissible: its distance from the seed is zero.
+            if (confined && tick != seedTicks &&
+                Math.Abs(grid.DelayMs(tick) - grid.DelayMs(seedTicks)) > halfPeriodMs + 1e-12)
+            {
+                continue;
+            }
             double score = double.PositiveInfinity;
             for (int n = Math.Max(0, tick - radius); n <= Math.Min(grid.MaxDelayTicks, tick + radius); n++)
                 score = Math.Min(score, ScoreAt(n));

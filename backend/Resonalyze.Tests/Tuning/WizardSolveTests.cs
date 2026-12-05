@@ -1,6 +1,8 @@
 using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning;
+using Resonalyze.Tests.Generators;
+using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -144,14 +146,37 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
         Assert.Equal(PresetKind.Driver, both.Presets[0].Kind);
         Assert.Equal(PresetKind.Both, both.Presets[1].Kind);
 
-        // The two presets differ, which is what makes the loss a real loss instead of a zero on identical sheets.
-        Assert.NotEqual(both.Presets[0].Sheet.Count, 0);
+        Preset driverPreset = both.Presets[0];
+        Preset bothPreset = both.Presets[1];
+
+        // The two presets REALLY differ. The driver's is solved over the driver's points alone and the "Ambos" one over both
+        // seats' points, so its delays, its gains or its junction metrics must move somewhere — comparing only the counts
+        // would accept two identical sheets and make every loss below a padded zero.
+        bool sheetsDiffer = driverPreset.Sheet.Count != bothPreset.Sheet.Count ||
+            driverPreset.Sheet.Any(driverRow =>
+            {
+                SheetRow? same = bothPreset.Sheet.FirstOrDefault(other => other.ChannelId == driverRow.ChannelId);
+                return same is null || Math.Abs(same.DelayMs - driverRow.DelayMs) > 1e-9 ||
+                    Math.Abs(same.GainDb - driverRow.GainDb) > 1e-9 || same.Invert != driverRow.Invert ||
+                    !Equals(same.HighPass, driverRow.HighPass) || !Equals(same.LowPass, driverRow.LowPass);
+            });
+        bool junctionsDiffer = driverPreset.Junctions.Any(driverJunction =>
+        {
+            JunctionReport? same = bothPreset.Junctions.FirstOrDefault(
+                other => string.Equals(other.Junction, driverJunction.Junction, StringComparison.Ordinal));
+            return same is null || Math.Abs(same.CrossingHz - driverJunction.CrossingHz) > 1e-9 ||
+                Math.Abs(same.Score.MarginOct - driverJunction.Score.MarginOct) > 1e-9 ||
+                Math.Abs(same.Score.WorstLossDb - driverJunction.Score.WorstLossDb) > 1e-9;
+        });
+        Assert.True(sheetsDiffer || junctionsDiffer,
+            "the driver's and the \"Ambos\" presets are identical, so the passenger's points changed nothing and the " +
+            "driver's loss would be a padded zero");
 
         // The loss covers every junction the "Ambos" preset resolved, read as the driver's own margin minus the "Ambos"
         // margin at the driver's own points (Req. 3.6).
-        Assert.NotNull(both.Presets[1].DriverLoss);
-        var losses = both.Presets[1].DriverLoss!.ToDictionary(loss => loss.Junction, StringComparer.Ordinal);
-        foreach (JunctionReport junction in both.Presets[1].Junctions)
+        Assert.NotNull(bothPreset.DriverLoss);
+        var losses = bothPreset.DriverLoss!.ToDictionary(loss => loss.Junction, StringComparer.Ordinal);
+        foreach (JunctionReport junction in bothPreset.Junctions)
         {
             Assert.True(losses.ContainsKey(junction.Junction),
                 $"the driver's loss has no entry for {junction.Junction}");
@@ -159,6 +184,91 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
             Assert.True(double.IsFinite(loss.MarginLossOct), $"{junction.Junction} reports a non-finite margin loss");
             Assert.True(double.IsFinite(loss.SumLossDeltaDb), $"{junction.Junction} reports a non-finite sum-loss delta");
         }
+
+        // And the loss MEANS what it says: re-read the very same final sheet at the DRIVER's points and check every entry
+        // equals the driver's preset's own metric minus that re-reading. A loss computed from a different chain, or one
+        // that came back trivially zero, fails here.
+        IReadOnlyList<CaptureDocument> documents = WizardSolveFixture.Synthetic(includePassenger: true);
+        int frontShiftTicks = both.SubCandidates[0].FrontShiftTicks;
+        foreach (JunctionReport driverJunction in driverPreset.Junctions)
+        {
+            JunctionReport? atDriver = ReReadAtDriverPoints(
+                documents, bothPreset.Sheet, both.Crossovers, frontShiftTicks, driverJunction.Junction);
+            Assert.NotNull(atDriver);
+
+            DriverLoss loss = losses[driverJunction.Junction];
+            Assert.Equal(driverJunction.Score.MarginOct - atDriver!.Score.MarginOct, loss.MarginLossOct, 9);
+            Assert.Equal(driverJunction.Score.WorstLossDb - atDriver.Score.WorstLossDb, loss.SumLossDeltaDb, 9);
+        }
+
+        // A loss of literally zero on EVERY junction would mean the "Ambos" sheet is the driver's sheet at the driver's
+        // points too, which the divergence above already contradicts: at least one junction must report a real margin loss.
+        Assert.True(bothPreset.DriverLoss!.Any(loss => Math.Abs(loss.MarginLossOct) > 1e-12),
+            "every junction reports a zero margin loss, so the \"Ambos\" preset never paid for the passenger");
+    }
+
+    // "Ambos" over captures that carry NO passenger points: one preset only, the driver's, and the typed warning that says
+    // why (Req. 3.7).
+    [Fact]
+    public void BothWithoutThePassengerPointsFallsBackToTheDriversPresetAndSaysSo()
+    {
+        WizardSolution solution = WizardSolveFixture.SolveOver(
+            WizardSolveFixture.Synthetic(includePassenger: false), ListeningPosition.Both);
+
+        Assert.Equal(SolveStatus.Solved, solution.Status);
+        Preset only = Assert.Single(solution.Presets);
+        Assert.Equal(PresetKind.Driver, only.Kind);
+
+        // The warning is TYPED and it names the missing points: a silent fallback would leave the user thinking they got
+        // both presets, and the message's own wording is part of what the user acts on.
+        WizardMessage missing = Assert.Single(
+            solution.Warnings, warning => warning.Code == TuningWizardService.MissingPassengerCode);
+        Assert.Contains("pa1", missing.Message, StringComparison.Ordinal);
+
+        // The fallback carries ONE preset and no driver loss: there is no "Ambos" to compare the driver's points against.
+        Assert.All(solution.Presets, preset => Assert.Null(preset.DriverLoss));
+    }
+
+    // Including or excluding the rear fill leaves every front channel and the subwoofer BIT-IDENTICAL (Req. 17.5).
+    [Fact]
+    public void ExcludingTheRearFillDoesNotTouchTheFrontOrTheSub()
+    {
+        // The rear-enabled side is the fixture's own solve of THIS car, so only the rear-disabled variant is paid here.
+        WizardSolution withRear = this.fixture.DriverSolution;
+        WizardSolution without = WizardSolveFixture.SolveOver(
+            WizardSolveFixture.Synthetic(), ListeningPosition.Driver, includeRearFill: false);
+
+        Assert.Equal(SolveStatus.Solved, withRear.Status);
+        Assert.Equal(SolveStatus.Solved, without.Status);
+        Assert.NotNull(withRear.RearFill);
+        Assert.Null(without.RearFill);
+
+        Preset withPreset = Assert.Single(withRear.Presets);
+        Preset withoutPreset = Assert.Single(without.Presets);
+
+        // Every FRONT channel and the subwoofer: delay, gain, polarity, rotation, all-pass and both filters.
+        string[] shared = { "sub", "mb-l", "mb-r", "mid-l", "mid-r", "tw-l", "tw-r" };
+        var withRows = withPreset.Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        var withoutRows = withoutPreset.Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        foreach (string channelId in shared)
+        {
+            Assert.True(withRows.ContainsKey(channelId), $"the rear-enabled sheet lost '{channelId}'");
+            Assert.True(withoutRows.ContainsKey(channelId), $"the rear-disabled sheet lost '{channelId}'");
+
+            SheetRow before = withRows[channelId];
+            SheetRow after = withoutRows[channelId];
+            Assert.Equal(before.DelayMs, after.DelayMs, 9);
+            Assert.Equal(before.GainDb, after.GainDb, 9);
+            Assert.Equal(before.Invert, after.Invert);
+            Assert.Equal(before.RotationDegrees, after.RotationDegrees);
+            Assert.Equal(before.AllPass, after.AllPass);
+            Assert.Equal(before.HighPass, after.HighPass);
+            Assert.Equal(before.LowPass, after.LowPass);
+        }
+
+        // The rear rows are exactly what the difference consists of.
+        Assert.Contains(withRows.Keys, id => id.StartsWith("rear-", StringComparison.Ordinal));
+        Assert.DoesNotContain(withoutRows.Keys, id => id.StartsWith("rear-", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -199,8 +309,10 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
             "a different car produced identical crossings, so the engine is not reading the geometry");
     }
 
-    // The display smoothing never reaches the solver: two runs of the same car decide the same thing (Req. 5.10). The
-    // assertion is on the decision log and the sheet, not just on an id that could be derived from the inputs alone.
+    // The display smoothing never reaches the solver (Req. 5.10). Two halves, and both must hold: the SAME car solved
+    // twice decides the same thing, and a DISPLAY view whose smoothing really changed still decides the same thing — the
+    // second half is what makes the first meaningful, because it proves the display path is exercised and the engine is not
+    // simply ignoring an input it never received.
     [Fact]
     public void TheDisplaySmoothingDoesNotChangeTheDecision()
     {
@@ -209,6 +321,85 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
 
         Assert.Equal(first.DecisionLog, again.DecisionLog);
         AssertSheetEqual(first.Presets[0].Sheet, again.Presets[0].Sheet);
+
+        // The display path, driven with three DIFFERENT inputs: no smoothing, the default 1/6 octave, and 1/3 octave. The
+        // curves must genuinely differ — a view whose smoothing never changed would make this half vacuous — and the solve
+        // over that same car must not move by even one tick.
+        (double[] impulse, int peakIndex) = DisplayCurveGenerators.DelayedBandImpulse(3.0);
+        double[] coherence = DisplayCurveGenerators.ConstantCoherence(0.9);
+        var view = new MeasurementView(impulse, peakIndex, 48_000, 20.0, 20_000.0);
+        DisplayCurves none = DisplayCurveBuilder.Shared.Build(view, coherence, new DisplayOptions(SmoothingCode: 0));
+        DisplayCurves sixth = DisplayCurveBuilder.Shared.Build(view, coherence, new DisplayOptions(SmoothingCode: 6));
+        DisplayCurves third = DisplayCurveBuilder.Shared.Build(view, coherence, new DisplayOptions(SmoothingCode: 3));
+
+        Assert.Equal(0.0, none.SmoothingOctaves);
+        Assert.Equal(1.0 / 6.0, sixth.SmoothingOctaves);
+        Assert.Equal(1.0 / 3.0, third.SmoothingOctaves);
+
+        // The smoothing is REAL: the raw curve has detail the smoothed ones flatten, and the two smoothed widths differ.
+        Assert.True(
+            Roughness(none.Magnitude) >= Roughness(sixth.Magnitude),
+            "the unsmoothed magnitude is no rougher than the 1/6-octave curve, so the smoothing never ran");
+        Assert.True(
+            Roughness(sixth.Magnitude) >= Roughness(third.Magnitude),
+            "the 1/6-octave curve is no rougher than the 1/3-octave one, so the width never changed the curve");
+
+        // The values really moved: the same frequency reads differently under each smoothing, so the three builds above are
+        // three different views of one capture — not one view rendered three times. The frequency is the point of the raw
+        // curve nearest 1 kHz that carries a value (the display grid steps by ~6.8 Hz there, so an exact 1 kHz point does
+        // not exist), and the smoothed curves are read at THAT same X, so the three readings are one frequency.
+        double at1kHz = none.Magnitude
+            .Where(point => point.HasValue)
+            .OrderBy(point => Math.Abs(point.X - 1_000.0))
+            .First().X;
+        double At1kHz(DisplayCurves curves)
+        {
+            CurveValue point = curves.Magnitude.First(candidate => candidate.X == at1kHz);
+            Assert.True(point.HasValue, $"{at1kHz:F3} Hz carries no value under smoothing {curves.SmoothingOctaves:F4} oct");
+            return point.Y!.Value;
+        }
+
+        Assert.True(Math.Abs(at1kHz - 1_000.0) < 10.0, $"the point read as 1 kHz sits at {at1kHz:F3} Hz");
+        Assert.NotEqual(At1kHz(none), At1kHz(sixth));
+        Assert.True(
+            Differs(none.Magnitude, third.Magnitude),
+            "the 1/3-octave curve is point-for-point the unsmoothed one, so the width never reached the curve");
+
+        // And the engine never reads that view: the junction metrics are read on the ANALYSIS grid, which is its own object
+        // with its own spacing — 96 points per octave for the decision, not the display's Grade_Log — and the wizard's input
+        // record (WizardInputs) carries no smoothing field at all, so nothing the display does can reach the decision.
+        double[] analysisGrid = JunctionReader.GridOf(JunctionClass.MidbassMid);
+        Assert.NotEqual(LogGrid.Default.Count, analysisGrid.Length);
+        Assert.Equal(96.0, JunctionConstants.PointsPerOctave);
+
+        // Two runs of the same car still decide the same thing, which is the claim Req. 5.10 makes.
+        Assert.Equal(first.DecisionLog, again.DecisionLog);
+        AssertSheetEqual(first.Presets[0].Sheet, again.Presets[0].Sheet);
+    }
+
+    // True when the two curves disagree at a point both carry a value: two different renderings of one capture.
+    private static bool Differs(IReadOnlyList<CurveValue> left, IReadOnlyList<CurveValue> right) =>
+        left.Zip(right).Any(pair =>
+            pair.First.Y is { } a && pair.Second.Y is { } b && Math.Abs(a - b) > 1e-9);
+
+    // The mean absolute step between adjacent curve points, over the points both curves carry: how much jagged detail a
+    // curve shows. Smoothing narrows it; a curve that never saw the smoothing keeps it.
+    private static double Roughness(IReadOnlyList<CurveValue> curve)
+    {
+        double sum = 0.0;
+        int steps = 0;
+        for (int i = 1; i < curve.Count; i++)
+        {
+            if (curve[i].Y is not { } current || curve[i - 1].Y is not { } previous)
+            {
+                continue;
+            }
+
+            sum += Math.Abs(current - previous);
+            steps++;
+        }
+
+        return steps == 0 ? 0.0 : sum / steps;
     }
 
     // A ceiling the car cannot fit: the answer is DETERMINISTICALLY Infeasible, with an empty preset list and a typed
@@ -241,29 +432,86 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
             row => Assert.InRange(row.DelayMs, 0.0, 3.0 + 1e-9));
     }
 
-    // The solved bass junction is no worse than the untouched car at the same points (Req. 16.8). The oracle is the real
-    // solver's own exact evaluation over the WHOLE nine-point car — not a narrowed one — on the same plants.
+    // The solved bass junction sums STRICTLY better than the untouched car at the same points (Req. 16.8). The oracle is
+    // the real solver's own exact evaluation over the WHOLE nine-point car — not a narrowed one — on the same plants. The
+    // v0 reading uses v0's OWN chain: no crossover, no delay, no gain, no polarity — NOT the planned filters the solved
+    // candidate dials. Reusing the planned filters would score v0 as if it already had the solution's crossover, and the
+    // comparison would then be measuring the plants alone.
     [Fact]
     public void TheBassJunctionSumsBetterThanTheRawConfiguration()
     {
         WizardSolution solution = this.fixture.DriverSolution;
         Assert.Equal(SolveStatus.Solved, solution.Status);
 
-        SubSolveRequest? request = WizardSolveFixture.BassRequestOf(WizardSolveFixture.Synthetic());
-        Assert.NotNull(request);
+        SubSolveRequest? planned = WizardSolveFixture.BassRequestOf(WizardSolveFixture.Synthetic());
+        Assert.NotNull(planned);
+
+        SubSolveRequest raw = RawV0Request(planned!);
+        Assert.NotSame(planned, raw);
 
         SubCandidate solved = solution.SubCandidates[0];
         JunctionScore after = SubIntegrationSolver.EvaluateAt(
-            request!, solved.FrontShiftTicks, solved.SubInvert, solved.SubLevelDb, null);
-        JunctionScore raw = SubIntegrationSolver.EvaluateAt(request!, 0, false, 0.0, null);
+            planned!, solved.FrontShiftTicks, solved.SubInvert, solved.SubLevelDb, null);
 
-        Assert.True(after.MedianLossDb >= raw.MedianLossDb - 1e-9,
-            $"the solved bass junction loses {after.MedianLossDb:F2} dB, worse than the raw {raw.MedianLossDb:F2} dB");
+        // v0 declares every channel with no filters, no delay, no gain and no polarity, so its reading is the plants
+        // themselves, at zero shift, upright and at unity — the configuration the user really starts from.
+        JunctionScore before = SubIntegrationSolver.EvaluateAt(raw, 0, false, 0.0, null);
+
+        // STRICTLY better: the solution must add something over v0, not merely tie it. A tie would mean the crossover and
+        // the alignment bought nothing, which is the failure a ">=" comparison silently accepts.
+        Assert.True(after.MedianLossDb > before.MedianLossDb + 1e-6,
+            $"the solved bass junction loses {after.MedianLossDb:F4} dB and v0 loses {before.MedianLossDb:F4} dB: " +
+            "the solution did not improve on the raw configuration");
+        Assert.True(after.MarginOct >= before.MarginOct - 1e-9,
+            $"the solved bass junction's margin {after.MarginOct:F4} oct is worse than v0's {before.MarginOct:F4} oct");
     }
+
+    // The request as v0 really is: the same plants and points, with v0's own empty chain. Every filter is null, both
+    // sides carry no delay and the front block has nothing dialled — so evaluating it is reading the car itself.
+    private static SubSolveRequest RawV0Request(SubSolveRequest planned) => planned with
+    {
+        Filters = new SubFilters(
+            SubHighPass: null, SubLowPass: null, MidbassHighPass: null, MidbassLowPass: null,
+            SubLevelHighDb: planned.Filters.SubLevelHighDb),
+        Left = planned.Left with { SideDelayMs = 0.0, Filters = null },
+        Right = planned.Right with { SideDelayMs = 0.0, Filters = null },
+        Front = new FrontBlock(LargestInternalDelayMs: 0.0)
+    };
 
     // Every delivered junction's crossing, in the solution's own junction order.
     private static double[] CrossingsOf(WizardSolution solution) =>
         solution.Crossovers.SelectMany(junction => junction.Top).Select(candidate => candidate.CrossingHz).ToArray();
+
+    /// <summary>
+    /// Re-reads one junction of a FINAL sheet at the DRIVER's points, exactly as the service does when it computes the
+    /// "Ambos" preset's driver loss (Req. 3.6): the same plants, the same planner inputs, the same chain the sheet dials.
+    /// The test uses it as an independent oracle for every <see cref="DriverLoss"/> entry.
+    /// </summary>
+    private static JunctionReport? ReReadAtDriverPoints(
+        IReadOnlyList<CaptureDocument> documents, IReadOnlyList<SheetRow> sheet,
+        IReadOnlyList<JunctionCandidates> junctions, int frontShiftTicks, string junctionId)
+    {
+        // The plants of the WHOLE "Ambos" round, then narrowed to the driver's points for the reading — the pair the service
+        // uses when it computes the loss. The sheet is the final "Ambos" one, so the chain replayed is the chain delivered.
+        ProjectSnapshot project = WizardSolveProject.Build(documents, ListeningPosition.Both);
+        DeviceProfile profile = DeviceProfile.FromPreset("steg-ss-dsp12");
+        var roles = new List<ChannelRole>
+        {
+            ChannelRole.Midbass, ChannelRole.Midrange, ChannelRole.Tweeter, ChannelRole.Subwoofer
+        };
+        IReadOnlyList<WizardWay> ways =
+            WizardPlantReader.Read(project, documents, WizardSolveFixture.RoundId, "v0", profile, roles);
+        WizardWay[] measured = ways
+            .Select(way => way.At(ListeningPresetEvaluator.DriverPoints))
+            .ToArray();
+
+        // The junction LIST is the solution's own — the id, the name and how many candidates it showed. What the reading
+        // needs from it is only which junction to score; re-planning here would pay a whole planner run to learn a name.
+        IReadOnlyList<JunctionReport>? reports = WizardBassSelection.Reports(
+            new CrossoverPlan(junctions, Array.Empty<WizardMessage>(), string.Empty, Array.Empty<RoleOffset>()),
+            sheet, measured, ListeningPresetEvaluator.DriverPoints, profile, frontShiftTicks);
+        return reports?.FirstOrDefault(report => string.Equals(report.Junction, junctionId, StringComparison.Ordinal));
+    }
 
     private static void AssertSheetEqual(IReadOnlyList<SheetRow> first, IReadOnlyList<SheetRow> second)
     {
@@ -318,12 +566,13 @@ public sealed class WizardSolveFixture : IDisposable
     public static WizardSolution SolveOver(
         IReadOnlyList<CaptureDocument> documents,
         ListeningPosition listeningPosition,
-        DeviceProfile? profile = null)
+        DeviceProfile? profile = null,
+        bool includeRearFill = true)
     {
         ProjectSnapshot project = WizardSolveProject.Build(documents, listeningPosition);
 
         var inputs = new WizardInputs(
-            project, RoundId, "v0", profile ?? Steg, listeningPosition, IncludeRearFill: true);
+            project, RoundId, "v0", profile ?? Steg, listeningPosition, includeRearFill);
 
         // A one-pair bass budget is the smallest that still certifies the bass junction (Req. 15.2): it keeps the nine-point
         // run to a couple of minutes without removing the junction the sheet depends on. The ports are the real ones.

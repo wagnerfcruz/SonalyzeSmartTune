@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using Resonalyze.Tuning.Projects;
 
 namespace Resonalyze.Tuning.Synthetic;
@@ -63,10 +64,17 @@ public sealed record TrunkCarChannel(
 /// <param name="Channels">The car's channels, in a stable order.</param>
 /// <param name="DriverPoints">The driver's microphone points, p1–p9.</param>
 /// <param name="PassengerPoints">The passenger's points, pa1–pa3; empty when the car was built without them.</param>
+/// <param name="MicPositionMeters">Where each microphone point actually sits, in the car's own coordinates (x forward, y to
+/// the left, z up), AFTER the seeded jitter — so a test can bound the displacement the car really emitted instead of
+/// re-running the generator's draw to guess at it.</param>
+/// <param name="NominalMicPositionMeters">Where each microphone point sits BEFORE the jitter, as the factory placed it. The
+/// pair lets a test read the jitter's own norm straight off the geometry the generator emitted.</param>
 public sealed record TrunkCar(
     IReadOnlyList<TrunkCarChannel> Channels,
     IReadOnlyList<string> DriverPoints,
-    IReadOnlyList<string> PassengerPoints)
+    IReadOnlyList<string> PassengerPoints,
+    IReadOnlyDictionary<string, (double X, double Y, double Z)>? MicPositionMeters = null,
+    IReadOnlyDictionary<string, (double X, double Y, double Z)>? NominalMicPositionMeters = null)
 {
     /// <summary>The channel with <paramref name="channelId"/>, or null when the car has none.</summary>
     public TrunkCarChannel? Channel(string channelId) =>
@@ -138,9 +146,11 @@ public static class StegTrunkCarFactory
         double driverY = rhd ? -0.37 : 0.37;
         double passengerY = -driverY;
 
-        Dictionary<string, (double X, double Y, double Z)> driverMics = MicPoints(DriverPoints, driverY, jitter);
+        var nominal = new Dictionary<string, (double X, double Y, double Z)>(StringComparer.Ordinal);
+        Dictionary<string, (double X, double Y, double Z)> driverMics =
+            MicPoints(DriverPoints, driverY, jitter, nominal);
         Dictionary<string, (double X, double Y, double Z)> passengerMics = includePassenger
-            ? MicPoints(PassengerPoints, passengerY, jitter)
+            ? MicPoints(PassengerPoints, passengerY, jitter, nominal)
             : new Dictionary<string, (double X, double Y, double Z)>(0, StringComparer.Ordinal);
 
         var channels = new List<TrunkCarChannel>(9);
@@ -160,15 +170,32 @@ public static class StegTrunkCarFactory
             channels.Add(spec.ToChannel(arrivals));
         }
 
+        // The positions the car was actually built from, driver's first then the passenger's: what a test needs to bound the
+        // jitter is here, emitted by the same call that computed the paths, not re-derived from the seed afterwards.
+        var positions = new Dictionary<string, (double X, double Y, double Z)>(
+            driverMics.Count + passengerMics.Count, StringComparer.Ordinal);
+        foreach (KeyValuePair<string, (double X, double Y, double Z)> mic in driverMics)
+        {
+            positions[mic.Key] = mic.Value;
+        }
+
+        foreach (KeyValuePair<string, (double X, double Y, double Z)> mic in passengerMics)
+        {
+            positions[mic.Key] = mic.Value;
+        }
+
         return new TrunkCar(
             Array.AsReadOnly(channels.ToArray()),
             DriverPoints,
-            includePassenger ? PassengerPoints : Array.Empty<string>());
+            includePassenger ? PassengerPoints : Array.Empty<string>(),
+            new ReadOnlyDictionary<string, (double X, double Y, double Z)>(positions),
+            new ReadOnlyDictionary<string, (double X, double Y, double Z)>(nominal));
     }
 
     // The microphone points about one seat's centre line, each with the seeded ±1 cm jitter.
     private static Dictionary<string, (double X, double Y, double Z)> MicPoints(
-        IReadOnlyList<string> points, double seatY, MicJitter jitter)
+        IReadOnlyList<string> points, double seatY, MicJitter jitter,
+        Dictionary<string, (double X, double Y, double Z)> nominal)
     {
         var result = new Dictionary<string, (double X, double Y, double Z)>(points.Count, StringComparer.Ordinal);
         for (int i = 0; i < points.Count && i < DriverRing.Length; i++)
@@ -176,6 +203,7 @@ public static class StegTrunkCarFactory
             (double x, double y, double z) = DriverRing[i];
             (double dx, double dy, double dz) = jitter.Next();
             result[points[i]] = (x + dx, seatY + y + dy, z + dz);
+            nominal[points[i]] = (x, seatY + y, z);
         }
 
         return result;

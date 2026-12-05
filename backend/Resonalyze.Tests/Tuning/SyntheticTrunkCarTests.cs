@@ -111,23 +111,53 @@ public sealed class SyntheticTrunkCarTests
             }
         }
 
-        // A different draw moves every point, but no point may leave its nominal POSITION by more than the jitter's own
-        // Euclidean norm: 1 cm (Req. 16.7, 25.1). The bound is on the geometry, not on the path — a driver's distance to
-        // a point is the norm of a 3-D difference, so the path can move by up to 2 cm when two points move apart.
-        TrunkCar nominal = StegTrunkCarFactory.Build(seed: 1234);
-        foreach (string point in nominal.DriverPoints)
+        // Every point's jitter, read straight off the geometry the factory EMITTED: the distance between the position the
+        // car really uses and the nominal spot the factory placed the point on before the draw. Requiring both hands shows
+        // the car's jitter is real AND bounded — either half alone would pass on a factory that ignored the seed.
+        Assert.NotNull(other.MicPositionMeters);
+        Assert.NotNull(other.NominalMicPositionMeters);
+        foreach (string point in other.AllPoints)
         {
-            (double nx, double ny, double nz) = NominalPoint(point);
-            (double mx, double my, double mz) = SeededPoint(point, seed: 5678);
-            double norm = Math.Sqrt(((mx - nx) * (mx - nx)) + ((my - ny) * (my - ny)) + ((mz - nz) * (mz - nz)));
-            Assert.True(norm <= StegTrunkCarFactory.MicJitterMetres + 1e-12,
-                $"{point} moved {norm:F6} m between draws, above the 1 cm the jitter allows");
+            double jitterNorm = Distance(
+                other.MicPositionMeters![point], other.NominalMicPositionMeters![point]);
+            Assert.True(jitterNorm <= StegTrunkCarFactory.MicJitterMetres + 1e-12,
+                $"{point} sits {jitterNorm:F6} m from its nominal spot, above the 1 cm the jitter allows");
         }
 
+        // The jitter DOES move the points: if every point sat exactly on its nominal spot the bound above would be vacuous.
+        double totalJitter = other.AllPoints
+            .Sum(point => Distance(other.MicPositionMeters![point], other.NominalMicPositionMeters![point]));
+        Assert.True(totalJitter > 0.01, $"the whole car moved only {totalJitter:F6} m in total, so the draw is not real");
+
+        // p1 specifically: it is displaced from its nominal spot (0, +0.37, +0.02 — the driver's head, centre-left of a LHD
+        // car) and stays inside the cap, both read from the emitted coordinates rather than reconstructed here.
+        var nominalP1 = (X: 0.00, Y: 0.37, Z: 0.02);
+        (double px, double py, double pz) = other.MicPositionMeters!["p1"];
+        Assert.Equal(nominalP1.X, other.NominalMicPositionMeters!["p1"].X, 12);
+        Assert.Equal(nominalP1.Y, other.NominalMicPositionMeters!["p1"].Y, 12);
+        Assert.Equal(nominalP1.Z, other.NominalMicPositionMeters!["p1"].Z, 12);
+        double p1Offset = Distance(other.MicPositionMeters!["p1"], nominalP1);
+        Assert.True(p1Offset > 0.0, "p1 was not moved at all, so the seeded jitter never reached the geometry");
+        Assert.True(p1Offset <= StegTrunkCarFactory.MicJitterMetres + 1e-12,
+            $"p1 sits {p1Offset:F6} m from its nominal spot, above the 1 cm the jitter allows");
+
+        // p1 is also exactly as far from a driver as the emitted position says: the path and the geometry are one story, so
+        // a factory that jittered the microphone and then read paths off the nominal ring could not pass this.
+        TrunkCarChannel midbass = other.Channel("mb-l")!;
+        double expectedPath = Math.Sqrt(
+            ((px - 0.25) * (px - 0.25)) + ((py - 0.82) * (py - 0.82)) + ((pz - 0.30) * (pz - 0.30)));
+        Assert.Equal(expectedPath, midbass.ArrivalMetersByPoint["p1"], 12);
+
+        // Two draws differ: with every point re-drawn independently, requiring the same position twice would be a factory
+        // that ignored the seed.
+        double largestDrawDelta = other.AllPoints
+            .Max(point => Distance(other.MicPositionMeters![point], first.MicPositionMeters![point]));
+        Assert.True(largestDrawDelta > 1e-6, "two seeds produced the same microphone positions, so the draw is not seeded");
+
         // And the paths do move: a determinism test whose "other" car had the same geometry would prove nothing.
-        double largestPathDelta = nominal.Channels
+        double largestPathDelta = first.Channels
             .Select(channel => first.Channels.First(c => c.ChannelId == channel.ChannelId))
-            .SelectMany(channel => nominal.DriverPoints.Select(point =>
+            .SelectMany(channel => first.DriverPoints.Select(point =>
                 Math.Abs(other.Channel(channel.ChannelId)!.ArrivalMetersByPoint[point] - channel.ArrivalMetersByPoint[point])))
             .Max();
         Assert.True(largestPathDelta > 1e-6, "a different seed produced the same car, so the draw is not in the geometry");
@@ -192,55 +222,9 @@ public sealed class SyntheticTrunkCarTests
         Assert.True(rhdRightDoor < rhdLeftDoor, "in a RHD car the right door is nearer the driver");
     }
 
-    // The nominal position of a driver point and the position a seed moves it to, both in the car's own coordinates,
-    // recomputed here from the factory's constants so the test measures the geometry rather than trusting the factory.
-    private static (double X, double Y, double Z) NominalPoint(string pointId)
-    {
-        int index = StegTrunkCarFactory.DriverPoints.ToList().IndexOf(pointId);
-        return NominalRing()[index];
-    }
 
-    private static (double X, double Y, double Z) SeededPoint(string pointId, int seed)
-    {
-        (double x, double y, double z) = NominalPoint(pointId);
-
-        // The factory's own seeded draw, replicated here so the test can bound the POSITION rather than infer it from paths.
-        uint state = (uint)(seed == 0 ? 1 : seed);
-        double NextUnit()
-        {
-            state = (state * 1_664_525u) + 1_013_904_223u;
-            return state / 4_294_967_296.0;
-        }
-
-        for (int i = 0; i < StegTrunkCarFactory.DriverPoints.Count; i++)
-        {
-            double nx = ((NextUnit() * 2.0) - 1.0) * StegTrunkCarFactory.MicJitterMetres;
-            double ny = ((NextUnit() * 2.0) - 1.0) * StegTrunkCarFactory.MicJitterMetres;
-            double nz = ((NextUnit() * 2.0) - 1.0) * StegTrunkCarFactory.MicJitterMetres;
-            if (StegTrunkCarFactory.DriverPoints[i] != pointId)
-            {
-                continue;
-            }
-
-            double length = Math.Sqrt((nx * nx) + (ny * ny) + (nz * nz));
-            double scale = length > StegTrunkCarFactory.MicJitterMetres ? StegTrunkCarFactory.MicJitterMetres / length : 1.0;
-            return (x + (nx * scale), y + (ny * scale), z + (nz * scale));
-        }
-
-        throw new InvalidOperationException($"no such driver point '{pointId}'");
-    }
-
-    // The nominal ring the factory places its points on, written out so the test is independent of the factory's internals.
-    private static IReadOnlyList<(double X, double Y, double Z)> NominalRing() => new[]
-    {
-        (0.00, 0.00, 0.02), // p1  centre, slightly up
-        (0.10, 0.24, 0.00), // p2  front-left
-        (0.00, 0.28, 0.00), // p3  left
-        (-0.12, 0.24, 0.00), // p4  rear-left
-        (0.00, 0.00, 0.00), // p5  centre of the head
-        (-0.12, -0.24, 0.00), // p6  rear-right
-        (0.00, -0.28, 0.00), // p7  right
-        (0.10, -0.24, 0.00), // p8  front-right
-        (-0.30, 0.00, 0.00) // p9  centre, behind
-    };
+    // The straight-line distance between two points in the car's own coordinates.
+    private static double Distance(
+        (double X, double Y, double Z) a, (double X, double Y, double Z) b) =>
+        Math.Sqrt(((a.X - b.X) * (a.X - b.X)) + ((a.Y - b.Y) * (a.Y - b.Y)) + ((a.Z - b.Z) * (a.Z - b.Z)));
 }

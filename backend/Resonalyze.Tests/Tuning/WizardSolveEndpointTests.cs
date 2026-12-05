@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning;
+using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -199,6 +200,112 @@ public sealed class WizardSolveEndpointTests
         Assert.Contains(dto.Blocking, issue => issue.Code is "ROTATION_UNVERIFIED" or "ROTATION_REVISION_MISMATCH");
     }
 
+    [Fact]
+    public void AnUnrealizableLeftRightOffsetIsRefusedAsInfeasible()
+    {
+        // The car's left and right midbasses sit 0.45 m and 1.19 m from the driver's head, so their arrivals differ by about
+        // 2.15 ms. A device whose ENTIRE delay range is 1 ms cannot express that difference at all: no (delay_L, delay_R)
+        // exists inside [0, 1 ms], so the planner must withhold the offset and say so (Req. 15.6) rather than publishing a
+        // number the sheet could never dial.
+        DeviceProfile narrow = DeviceProfile.FromPreset("steg-ss-dsp12")
+            .WithUserValue(DeviceFactKeys.MaxDelayMs, 1.0);
+
+        SolveDto dto = SolveWith(captures => captures, profile: narrow);
+
+        Assert.Equal("Infeasible", dto.Status);
+        Assert.Contains(dto.Warnings, warning => warning.Code == "OFFSET_INFEASIBLE");
+        Assert.Empty(dto.Presets);
+    }
+
+    [Fact]
+    public void ANegativeCandidateCountIsRefused()
+    {
+        WizardSessionState state = Baseline();
+
+        var result = WizardEndpoints.Solve(new SolveRequest(TopN: -1), state);
+
+        ProblemHttpResult problem = Assert.IsType<ProblemHttpResult>(result.Result);
+        Assert.Equal(400, problem.StatusCode);
+        Assert.Equal("SOLVE_INVALID_TOP_N", problem.ProblemDetails.Extensions["codigo"]);
+        Assert.False(string.IsNullOrWhiteSpace(problem.ProblemDetails.Detail));
+    }
+
+    [Fact]
+    public void ACaptureRotationUnderARevisionMismatchBlocksTheRound()
+    {
+        // The profile states a VERIFIED rotation law, so the missing-law refusal cannot be what fires: the capture names a
+        // DIFFERENT revision of that law, which is the mismatch the requirement is about (Req. 11.12, 12.7). A test that
+        // left the law unverified would pass on ROTATION_UNVERIFIED without ever reaching the revision check.
+        DeviceProfile withLaw = DeviceProfile.FromPreset("steg-ss-dsp12").WithFingerprint(
+            Resonalyze.Tuning.Profiles.DeviceFactKeys.RotationLaw,
+            new Resonalyze.Tuning.Fingerprint.HelixLaw().Fact,
+            new Resonalyze.Tuning.Profiles.FitError(0.1, 0.2, 0.3, 0.4));
+        Assert.True(withLaw.CanProposeRotation);
+
+        // A revision that is NOT the profile's own — named explicitly so the test cannot drift with the law's spelling.
+        string stale = "Verified:Constant:ap2:q0.7:crossover";
+        Assert.NotEqual(
+            Resonalyze.Tuning.Fingerprint.PhaseRotationLaws.RevisionOf(withLaw), stale);
+
+        SolveDto dto = SolveWith(
+            captures => captures.Select(capture => capture.ChannelId == "mid-l" && capture.PointId == "p5"
+                ? capture with
+                {
+                    Processing = new CaptureProcessing(
+                        Array.Empty<string>(), 48_000, "perfil", RotationLawRevision: stale)
+                }
+                : capture),
+            configureChannel: (channelId, channel) => channelId == "mid-l"
+                ? channel with { RotationDegrees = 90.0 }
+                : channel,
+            profile: withLaw);
+
+        Assert.Equal("Blocked", dto.Status);
+        Assert.Contains(dto.Blocking, issue =>
+            issue.Code == "ROTATION_REVISION_MISMATCH" && issue.ChannelId == "mid-l");
+        Assert.Empty(dto.Presets);
+    }
+
+    [Fact]
+    public void AVariantIsUsedAsTheSolutionsBaseAndItsIdIsCarried()
+    {
+        // A variant that exists in the project: the route resolves it BEFORE solving and the answer names it, with the
+        // variant's own base version standing in for the intent's. The round is blocked on purpose — the minimum-phase
+        // capture below stops the solve at the gate — because what is under test is the VARIANT RESOLUTION, which happens
+        // entirely before any engine runs. A test that needed a solved nine-point car to check a name would pay minutes for
+        // an assertion that this one makes in milliseconds, and would conflate the two.
+        const string variantId = "var-1";
+        WizardSessionState state = Baseline(
+            captures => captures.Select(capture => capture.ChannelId == "mb-l" && capture.PointId == "p5"
+                ? capture with { IsMinimumPhase = true }
+                : capture),
+            variants: new[] { variantId });
+
+        var result = WizardEndpoints.Solve(
+            new SolveRequest(BassPairs: 1, TopN: 1, VariantId: variantId), state);
+
+        JsonHttpResult<SolveDto> success = Assert.IsType<JsonHttpResult<SolveDto>>(result.Result);
+        SolveDto dto = success.Value!;
+        Assert.Equal("Blocked", dto.Status);
+        Assert.Equal(variantId, dto.VariantId);
+
+        // The variant's base version is what the answer reports as the solution's base, and the round's raw version is still
+        // carried separately (Req. 16.9). Here the variant is declared on v0, so both read "v0" — but through DIFFERENT
+        // fields, and the round's is the intent's own.
+        Assert.Equal("v0", dto.BaseConfigVersionId);
+        Assert.Equal("v0", dto.RoundConfigVersionId);
+
+        // The variant really entered the identity: the same blocked round WITHOUT it names a different solution.
+        var withoutVariant = WizardEndpoints.Solve(new SolveRequest(BassPairs: 1, TopN: 1), Baseline(
+            captures => captures.Select(capture => capture.ChannelId == "mb-l" && capture.PointId == "p5"
+                ? capture with { IsMinimumPhase = true }
+                : capture),
+            variants: new[] { variantId }));
+        SolveDto plain = Assert.IsType<JsonHttpResult<SolveDto>>(withoutVariant.Result).Value!;
+        Assert.Null(plain.VariantId);
+        Assert.NotEqual(dto.SolutionId, plain.SolutionId);
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // The answer's shape on a car that solves.
     // ---------------------------------------------------------------------------------------------------------------
@@ -243,9 +350,10 @@ public sealed class WizardSolveEndpointTests
     private static SolveDto SolveWith(
         Func<IReadOnlyList<CaptureDocument>, IEnumerable<CaptureDocument>> mutate,
         Func<string, DeclaredPeqBank>? declarePeq = null,
-        Func<string, ChannelConfig, ChannelConfig>? configureChannel = null)
+        Func<string, ChannelConfig, ChannelConfig>? configureChannel = null,
+        DeviceProfile? profile = null)
     {
-        WizardSessionState state = Baseline(mutate, declarePeq, configureChannel);
+        WizardSessionState state = Baseline(mutate, declarePeq, configureChannel, profile: profile);
         var result = WizardEndpoints.Solve(new SolveRequest(BassPairs: 1, TopN: 1), state);
         JsonHttpResult<SolveDto> success = Assert.IsType<JsonHttpResult<SolveDto>>(result.Result);
         return success.Value!;
@@ -254,7 +362,9 @@ public sealed class WizardSolveEndpointTests
     private static WizardSessionState Baseline(
         Func<IReadOnlyList<CaptureDocument>, IEnumerable<CaptureDocument>>? mutate = null,
         Func<string, DeclaredPeqBank>? declarePeq = null,
-        Func<string, ChannelConfig, ChannelConfig>? configureChannel = null)
+        Func<string, ChannelConfig, ChannelConfig>? configureChannel = null,
+        IReadOnlyList<string>? variants = null,
+        DeviceProfile? profile = null)
     {
         IReadOnlyList<CaptureDocument> documents = TrunkCarDocuments();
         if (mutate is not null)
@@ -263,7 +373,9 @@ public sealed class WizardSolveEndpointTests
         }
 
         var state = new WizardSessionState(new InMemoryCaptureSession());
-        state.LoadDocument(Document(documents, declarePeq, configureChannel));
+        state.LoadDocument(Document(
+            documents, declarePeq, configureChannel, variants ?? Array.Empty<string>(),
+            profile ?? DeviceProfile.FromPreset("steg-ss-dsp12")));
         return state;
     }
 
@@ -274,7 +386,9 @@ public sealed class WizardSolveEndpointTests
     private static ProjectDocument Document(
         IReadOnlyList<CaptureDocument> captures,
         Func<string, DeclaredPeqBank>? declarePeq,
-        Func<string, ChannelConfig, ChannelConfig>? configureChannel)
+        Func<string, ChannelConfig, ChannelConfig>? configureChannel,
+        IReadOnlyList<string> variantIds,
+        DeviceProfile profile)
     {
         var channels = captures
             .Select(capture => capture.ChannelId)
@@ -313,12 +427,14 @@ public sealed class WizardSolveEndpointTests
             DateTimeOffset.UtcNow,
             DateTimeOffset.UtcNow,
             car,
-            ProjectMapper.ToProfileState(DeviceProfile.FromPreset("steg-ss-dsp12")),
+            ProjectMapper.ToProfileState(profile),
             Target: null,
             ConfigVersions: Array.AsReadOnly(new[] { version }),
             Rounds: Array.AsReadOnly(new[] { round }),
             Captures: Array.AsReadOnly(captures.ToArray()),
-            Variants: Array.Empty<VariantDocument>());
+            Variants: Array.AsReadOnly(variantIds
+                .Select(id => new VariantDocument(id, id, "v0", configs.ToArray(), "solve-endpoint"))
+                .ToArray()));
     }
 
     private static ChannelRole ResolveRole(string channelId) => channelId switch
