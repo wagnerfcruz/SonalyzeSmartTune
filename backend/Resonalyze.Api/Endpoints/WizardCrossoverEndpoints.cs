@@ -3,6 +3,7 @@ using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -274,6 +275,7 @@ public static partial class WizardEndpoints
             return JunctionUnavailable("Midrange e tweeter", midTweeterRefusals);
         }
 
+        (IReadOnlyList<double?> bassTarget, WizardMessage? targetProblem) = BassTarget(snapshot.Target);
         var inputs = new PlannerInputs(
             BassLeft: leftBassSide,
             BassRight: rightBassSide,
@@ -282,7 +284,7 @@ public static partial class WizardEndpoints
             Arrivals: TrackedArrivals(
                 ForChannel, leftMidbass, rightMidbass, leftMidrange, rightMidrange, leftTweeter, rightTweeter),
             Thd: ChannelThdOf(documents, roundId),
-            TargetDb: BassTarget(snapshot.Target),
+            TargetDb: bassTarget,
             FrontLargestInternalDelayMs: LargestInternalDelayMs(project, roundId, sub.ChannelId),
             SubChannelIds: Array.AsReadOnly(new[] { sub.ChannelId }),
             MidbassChannelIds: Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }));
@@ -293,6 +295,10 @@ public static partial class WizardEndpoints
             TopN: request.TopN is { } top && top > 0 ? top : 3,
             BassFullEvaluations: request.BassPairs is { } pairs ? pairs : null);
         CrossoverPlan plan = CrossoverPlanner.Plan(inputs, profile, options, ports);
+        if (targetProblem is not null)
+        {
+            plan = plan with { Warnings = Array.AsReadOnly(new[] { targetProblem }.Concat(plan.Warnings).ToArray()) };
+        }
 
         return TypedResults.Json(ToCrossoversDto(plan), JsonOptions, statusCode: StatusCodes.Status200OK);
     }
@@ -784,74 +790,37 @@ public static partial class WizardEndpoints
         return Array.AsReadOnly(result.ToArray());
     }
 
-    // The target curve on the bass decision grid (Req. 15.9): the parametric target's bass shelf and tilt, an imported
-    // curve resampled linearly in log frequency, or the flat line at 0 dB when the session has none. It only feeds the
-    // 130–250 Hz warning; the response's own passband levels the comparison.
-    private static IReadOnlyList<double?> BassTarget(TargetSpec? spec)
+    /// <summary>
+    /// The target curve on the bass decision grid (Req. 13.8, 15.9), read by the same <see cref="TargetCurve"/> the level
+    /// stage and the target export read: the parametric target's RBJ low shelf (S = 1) plus its tilt, or an imported curve
+    /// resampled in log frequency and anchored at 0 dB at 1 kHz, null outside the band it covers. The flat line at 0 dB when
+    /// the session has none, or when its target cannot be read, which the second value then says. It feeds the bass
+    /// junction's Vale and the 130–250 Hz warning.
+    /// </summary>
+    public static (IReadOnlyList<double?> TargetDb, WizardMessage? Problem) BassTarget(TargetSpec? spec)
     {
         double[] grid = JunctionReader.GridOf(JunctionClass.Bass);
-        var target = new double?[grid.Length];
-        for (int i = 0; i < grid.Length; i++)
-        {
-            target[i] = TargetLevelAt(spec, grid[i]);
-        }
-
-        return Array.AsReadOnly(target);
-    }
-
-    private static double TargetLevelAt(TargetSpec? spec, double frequencyHz)
-    {
         if (spec is null)
         {
-            return 0.0;
+            return (Flat(grid.Length), null);
         }
 
-        if (spec.Kind == TargetKind.Parametric && spec.Parametric is { } parametric)
+        TargetCurveResult read = TargetCurve.FromSpec(spec);
+        if (read.Curve is { } curve)
         {
-            // A second-order low shelf (S = 1) plus a tilt, normalised to 0 dB at 1 kHz — the shape Req. 18.3 describes.
-            double corner = Math.Max(parametric.LfCornerHz, 1e-9);
-            double shelf = parametric.LfBoostDb / Math.Sqrt(1.0 + Math.Pow(frequencyHz / corner, 4.0));
-            double shelfAt1kHz = parametric.LfBoostDb / Math.Sqrt(1.0 + Math.Pow(1_000.0 / corner, 4.0));
-            double tilt = parametric.TiltDbPerDecade * Math.Log10(frequencyHz / 1_000.0);
-            return shelf + tilt - shelfAt1kHz;
+            return (curve.Sample(grid), null);
         }
 
-        // An imported curve: linear in dB over log frequency, clamped at its ends.
-        IReadOnlyList<TargetPoint> points = spec.Points;
-        if (points.Count == 0)
-        {
-            return 0.0;
-        }
+        return (Flat(grid.Length), new WizardMessage(
+            read.Code ?? TargetCurveCodes.Unreadable,
+            WizardMessageSeverity.Warning,
+            $"A curva-alvo do projeto não pôde ser lida: {read.Message} O Vale do grave e o aviso de 130–250 Hz usam o alvo plano."));
+    }
 
-        if (frequencyHz <= points[0].FrequencyHz)
-        {
-            return points[0].LevelDb;
-        }
-
-        if (frequencyHz >= points[^1].FrequencyHz)
-        {
-            return points[^1].LevelDb;
-        }
-
-        for (int i = 1; i < points.Count; i++)
-        {
-            if (points[i].FrequencyHz < frequencyHz)
-            {
-                continue;
-            }
-
-            TargetPoint lower = points[i - 1];
-            TargetPoint upper = points[i];
-            if (!(upper.FrequencyHz > lower.FrequencyHz))
-            {
-                return upper.LevelDb;
-            }
-
-            double position = (Math.Log(frequencyHz) - Math.Log(lower.FrequencyHz)) /
-                              (Math.Log(upper.FrequencyHz) - Math.Log(lower.FrequencyHz));
-            return lower.LevelDb + (upper.LevelDb - lower.LevelDb) * position;
-        }
-
-        return points[^1].LevelDb;
+    private static IReadOnlyList<double?> Flat(int count)
+    {
+        var target = new double?[count];
+        Array.Fill(target, 0.0);
+        return Array.AsReadOnly(target);
     }
 }
