@@ -164,6 +164,23 @@ public class LevelPlannerRecheckTests
     }
 
     [Fact]
+    public void ValeThatFallsExactlyATenthOfADecibel_IsNotWorse_EvenWhereTheSubtractionRoundsUp()
+    {
+        // −6.8 − 0.1 is −6.8999999999999995 in binary, so a −6.9 dB Vale would read as worse without the tolerance.
+        Assert.True(-6.9 < -6.8 - 0.1, "the binary trap this case is about");
+        (JunctionRecheck exact, List<WizardMessage> info) = CompareOne(Reading(1.0, -6.8), Reading(1.0, -6.9));
+        (JunctionRecheck simple, List<WizardMessage> plain) = CompareOne(Reading(1.0, -3.8), Reading(1.0, -3.9));
+        (JunctionRecheck beyond, List<WizardMessage> warning) = CompareOne(Reading(1.0, -6.8), Reading(1.0, -6.9001));
+
+        Assert.False(exact.DipBelowLimit);
+        Assert.Equal(LevelCodes.RecheckDipAlreadyBelow, Assert.Single(info).Code);
+        Assert.False(simple.DipBelowLimit);
+        Assert.Equal(LevelCodes.RecheckDipAlreadyBelow, Assert.Single(plain).Code);
+        Assert.True(beyond.DipBelowLimit);
+        Assert.Equal(LevelCodes.RecheckDip, Assert.Single(warning).Code);
+    }
+
+    [Fact]
     public void JunctionThatCannotBeScored_IsSaid_AndKeepsWhatWasRead()
     {
         var messages = new List<WizardMessage>();

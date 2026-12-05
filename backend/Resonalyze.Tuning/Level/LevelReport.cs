@@ -97,6 +97,9 @@ public static class LevelCodes
     public const string RateMismatch = "LEVEL_RATE_MISMATCH";
     public const string InvalidImpulse = "LEVEL_INVALID_IMPULSE";
     public const string ChainUnsimulable = "LEVEL_CHAIN_UNSIMULABLE";
+
+    /// <summary>A PEQ bank nobody declared: the same code the wizard's plant reader refuses a capture with (Req. 11.11).</summary>
+    public const string PeqUnknown = "PEQ_UNKNOWN";
     public const string NoChain = "LEVEL_NO_CHAIN";
     public const string RecheckMargin = "LEVEL_RECHECK_MARGIN";
     public const string RecheckDip = "LEVEL_RECHECK_DIP";

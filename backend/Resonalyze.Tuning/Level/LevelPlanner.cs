@@ -206,8 +206,9 @@ public static class LevelPlanner
     /// is quantized together — the quieter side first, then the difference — so its two sides end within half a gain step of
     /// each other. When the range's floor takes part of the difference while the louder side's own cut is still dialable,
     /// the quieter side is raised by what the floor took: the pair stays balanced, each side within a step of its target.
-    /// A channel more than <paramref name="deadBelowLoudestDb"/> below the loudest is left out at 0 dB: it would drag every
-    /// other channel to the range's floor. A cut beyond the range stays at the floor and is reported.
+    /// A channel <paramref name="deadBelowLoudestDb"/> or more below the loudest (within 1e-9 dB, so a level that sits on the
+    /// threshold only up to its binary representation counts) is left out at 0 dB: it would drag every other channel to the
+    /// range's floor. A cut beyond the range stays at the floor and is reported.
     /// </summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException">No level, a duplicate or empty id, a level that is not finite, a rear channel, or a
@@ -253,7 +254,7 @@ public static class LevelPlanner
         var dead = new HashSet<string>(StringComparer.Ordinal);
         foreach (ChannelLevel level in ordered)
         {
-            if (level.LevelOverTargetDb < loudest - deadBelowLoudestDb)
+            if (level.LevelOverTargetDb <= loudest - deadBelowLoudestDb + 1e-9)
             {
                 dead.Add(level.ChannelId);
                 messages.Add(new WizardMessage(

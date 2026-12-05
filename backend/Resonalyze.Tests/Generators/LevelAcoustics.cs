@@ -96,6 +96,39 @@ public static class LevelAcoustics
         return d / (d + ((w / q) * (w / q)));
     }
 
+    /// <summary>
+    /// The level band from its definition (design C5), apart from the production code: the passband half an octave inside
+    /// each electrical corner, cut to 20 Hz–20 kHz and to the target's coverage, and to 30–80 Hz for the subwoofer. When that
+    /// is narrower than a third of an octave, the corners themselves with the same cuts, flagged as a fallback. A null band
+    /// when nothing is left.
+    /// </summary>
+    public static ((double LowHz, double HighHz)? Band, bool Fallback) LevelBandOf(
+        bool subwoofer, double? highPassHz, double? lowPassHz, double coverageLowHz = 20.0, double coverageHighHz = 20_000.0)
+    {
+        (double LowHz, double HighHz)? Within(double from, double to)
+        {
+            double low = Math.Max(Math.Max(20.0, coverageLowHz), from);
+            double high = Math.Min(Math.Min(20_000.0, coverageHighHz), to);
+            if (subwoofer)
+            {
+                low = Math.Max(30.0, low);
+                high = Math.Min(80.0, high);
+            }
+
+            return low < high ? (low, high) : null;
+        }
+
+        double halfOctave = Math.Pow(2.0, 0.5);
+        double from = highPassHz is { } hp ? hp * halfOctave : 0.0;
+        double to = lowPassHz is { } lp ? lp / halfOctave : double.PositiveInfinity;
+        if (Within(from, to) is { } guarded && Math.Log(guarded.HighHz / guarded.LowHz, 2.0) >= (1.0 / 3.0) - 1e-12)
+        {
+            return (guarded, false);
+        }
+
+        return (Within(highPassHz ?? 0.0, lowPassHz ?? double.PositiveInfinity), true);
+    }
+
     /// <summary>The energy mean of 10^(deviation/10) over [low, high] in ln f, by the midpoint rule on a fine grid.</summary>
     public static double EnergyMeanDb(Func<double, double> powerRatio, double lowHz, double highHz, int steps = 400_000)
     {

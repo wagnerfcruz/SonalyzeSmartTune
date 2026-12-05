@@ -51,7 +51,8 @@ public static class LevelRecheck
     /// <summary>The median Vale's limit (Req. 13.8, 18.8).</summary>
     public const double DipLimitDb = JunctionConstants.DipLimitDb;
 
-    /// <summary>A Vale already below the limit gets worse when it falls by more than the method's near tie, 0.1 dB.</summary>
+    /// <summary>A Vale already below the limit gets worse when it falls by more than the method's near tie, 0.1 dB; a fall of
+    /// exactly 0.1 dB, up to 1e-9 dB of binary representation, is not worse.</summary>
     public const double DipWorseningDb = JunctionConstants.NearTieLossDb;
 
     /// <summary>Scores every junction with <paramref name="before"/> and with <paramref name="after"/> dialled and compares
@@ -144,7 +145,7 @@ public static class LevelRecheck
 
             bool below = a.Dip < DipLimitDb;
             bool crossed = below && b.Dip >= DipLimitDb;
-            bool worse = below && a.Dip < b.Dip - DipWorseningDb;
+            bool worse = below && a.Dip < b.Dip - DipWorseningDb - 1e-9;
             if (crossed || worse)
             {
                 string how = crossed ? "passa de" : "piora de";

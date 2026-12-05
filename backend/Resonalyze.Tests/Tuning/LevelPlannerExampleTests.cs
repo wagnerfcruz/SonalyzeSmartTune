@@ -103,6 +103,47 @@ public class LevelPlannerBandTests
     }
 
     [Fact]
+    public void LevelBand_FollowsItsDefinition_OnAGridOfCornersRolesAndCoverages()
+    {
+        // A target that covers 50 Hz–5 kHz, whose own ends are its coverage, and one that covers the whole Grade_Log.
+        TargetCurve narrow = TargetCurve.FromRewText(LevelAcoustics.RewText([50.0, 1_000.0, 5_000.0], [3.0, 0.0, -2.0])).Curve!;
+        TargetCurve flat = TargetCurve.CreateParametric(0.0, 0.0).Curve!;
+        double?[] highPasses = [null, 25.0, 40.0, 70.0, 100.0, 250.0, 1_000.0, 3_000.0, 10_000.0, 16_000.0];
+        double?[] lowPasses = [null, 35.0, 50.0, 70.0, 80.0, 125.0, 400.0, 2_000.0, 5_000.0, 18_000.0];
+        int fallbacks = 0;
+        int empty = 0;
+        foreach ((TargetCurve target, double low, double high) in new[] { (flat, 20.0, 20_000.0), (narrow, 50.0, 5_000.0) })
+        {
+            foreach (ChannelRole role in new[] { ChannelRole.Midrange, ChannelRole.Subwoofer })
+            {
+                foreach (double? hp in highPasses)
+                {
+                    foreach (double? lp in lowPasses)
+                    {
+                        LevelBandChoice actual = LevelBands.For(role, hp is { } h ? Lr24(h) : null, lp is { } l ? Lr24(l) : null, target);
+                        ((double LowHz, double HighHz)? band, bool fallback) =
+                            LevelAcoustics.LevelBandOf(role == ChannelRole.Subwoofer, hp, lp, low, high);
+                        Assert.Equal(fallback, actual.Fallback);
+                        Assert.Equal(band.HasValue, actual.Band.HasValue);
+                        if (band is { } expected)
+                        {
+                            Assert.InRange(actual.Band!.Value.LowHz / expected.LowHz, 1.0 - 1e-12, 1.0 + 1e-12);
+                            Assert.InRange(actual.Band!.Value.HighHz / expected.HighHz, 1.0 - 1e-12, 1.0 + 1e-12);
+                        }
+
+                        fallbacks += fallback ? 1 : 0;
+                        empty += band is null ? 1 : 0;
+                    }
+                }
+            }
+        }
+
+        // The grid reaches every branch of the definition: guarded bands, corner fallbacks and nothing left.
+        Assert.InRange(fallbacks, 1, 399);
+        Assert.InRange(empty, 1, 399);
+    }
+
+    [Fact]
     public void LevelBand_IsCutToTheTargetCoverage()
     {
         TargetCurve partial = TargetCurve.FromRewText("100 3\n1000 0\n10000 -3\n").Curve!;
@@ -298,6 +339,38 @@ public class LevelPlannerGainTests
         Assert.Equal(0.0, dead.GainDb);
         Assert.Equal(without.Decisions, with.Decisions.Where(d => d.ChannelId != "mid-c"));
         Assert.Contains(with.Messages, m => m.Code == LevelCodes.ChannelDead && m.Message.Contains("mid-c"));
+    }
+
+    [Fact]
+    public void ChannelExactlyThirtyDbBelowTheLoudest_IsLeftOut_AndOneAHundredthCloserIsLevelled()
+    {
+        // 2.01 − 30 is −27.990000000000002 in binary: a −27.99 dB channel is exactly 30 dB below only up to the representation,
+        // and a plain "≤" would keep it. The threshold is inclusive, with 1e-9 dB of tolerance for exactly this.
+        ChannelLevel[] atThreshold =
+        [
+            Level("tw-l", ChannelRole.Tweeter, ChannelSide.Left, 2.01),
+            Level("mid-l", ChannelRole.Midrange, ChannelSide.Left, 0.0),
+            Level("mid-c", ChannelRole.Midrange, ChannelSide.Mono, -27.99),
+        ];
+        ChannelLevel[] closer = [atThreshold[0], atThreshold[1], atThreshold[2] with { LevelOverTargetDb = -27.98 }];
+        Assert.False(-27.99 <= 2.01 - 30.0, "the binary trap this case is about");
+
+        GainPlan dead = LevelPlanner.PlanGains(atThreshold, 0.0, Steg);
+        GainPlan live = LevelPlanner.PlanGains(closer, 0.0, Steg);
+
+        GainDecision excluded = dead.Decisions.Single(d => d.ChannelId == "mid-c");
+        Assert.True(excluded.Excluded);
+        Assert.Equal(0.0, excluded.GainDb);
+        Assert.Equal(0.0, dead.ReferenceLevelDb);
+        Assert.Equal(-2.0, dead.Decisions.Single(d => d.ChannelId == "tw-l").GainDb);
+        WizardMessage message = Assert.Single(dead.Messages);
+        Assert.Equal(LevelCodes.ChannelDead, message.Code);
+        Assert.Contains("mid-c está 30 dB abaixo", message.Message);
+
+        // 29.99 dB below is still a channel: it anchors the target, and the others are cut as far as the range goes.
+        Assert.False(live.Decisions.Single(d => d.ChannelId == "mid-c").Excluded);
+        Assert.Equal(-27.98, live.ReferenceLevelDb);
+        Assert.DoesNotContain(live.Messages, m => m.Code == LevelCodes.ChannelDead);
     }
 
     [Fact]

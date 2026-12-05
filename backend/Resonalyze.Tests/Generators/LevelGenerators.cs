@@ -81,7 +81,7 @@ public static class LevelGenerators
          from scenario in Gen.Choose(0, 4)
          from victim in Gen.Choose(0, 7)
          from extra in Uniform(3.0, 10.0)
-         from depth in Uniform(31.0, 45.0)
+         from depth in Gen.OneOf(Gen.Constant(30.0), Uniform(30.0, 45.0))
          select Gains(step, min, max, pairs, withSub, withMono, levels.ToArray(), adjust, scenario, victim, extra, depth))
         .ToArbitrary();
 

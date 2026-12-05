@@ -41,7 +41,7 @@ public class LevelPlannerPropertyTests
         // The specification's anchor, computed here from the levels: the lowest (level − adjustment) among live channels.
         double applied = Math.Clamp(sample.SubAdjustDb, -6.0, 6.0);
         double loudest = sample.Levels.Max(l => l.LevelOverTargetDb);
-        var dead = sample.Levels.Where(l => l.LevelOverTargetDb < loudest - sample.DeadThresholdDb)
+        var dead = sample.Levels.Where(l => l.LevelOverTargetDb <= loudest - sample.DeadThresholdDb + 1e-9)
             .Select(l => l.ChannelId).ToHashSet(StringComparer.Ordinal);
         double Offset(ChannelLevel l) => l.Role == ChannelRole.Subwoofer ? applied : 0.0;
         double reference = sample.Levels.Where(l => !dead.Contains(l.ChannelId)).Min(l => l.LevelOverTargetDb - Offset(l));
@@ -210,7 +210,14 @@ public class LevelPlannerPropertyTests
             : TargetCurve.CreateParametric(sample.BoostDb, sample.TiltDbPerDecade)).Curve!;
         FilterSetting? highPass = sample.HighPassHz is { } hp ? new(CrossoverFilterFamily.LinkwitzRiley, 24, hp) : null;
         FilterSetting? lowPass = sample.LowPassHz is { } lp ? new(CrossoverFilterFamily.LinkwitzRiley, 24, lp) : null;
-        LevelBand band = LevelBands.For(ChannelRole.Midrange, highPass, lowPass, target).Band!.Value;
+
+        // The level band from its own definition, not from the production code. Both targets cover the whole Grade_Log: the
+        // parametric one by construction, the imported one because its file runs from 15 Hz to 24 kHz.
+        double coverageLow = sample.ImportedTarget ? Math.Max(20.0, sample.TargetHz[0]) : 20.0;
+        double coverageHigh = sample.ImportedTarget ? Math.Min(20_000.0, sample.TargetHz[^1]) : 20_000.0;
+        (double LowHz, double HighHz) definition = LevelAcoustics.LevelBandOf(
+            false, sample.HighPassHz, sample.LowPassHz, coverageLow, coverageHigh).Band!.Value;
+        var band = new LevelBand(definition.LowHz, definition.HighHz);
         double width = sample.SampleRateHz / (double)sample.FftSize;
         int count = (sample.FftSize / 2) + 1;
 

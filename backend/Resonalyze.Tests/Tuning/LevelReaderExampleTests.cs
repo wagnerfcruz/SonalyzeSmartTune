@@ -245,11 +245,12 @@ public class LevelReaderExampleTests
         Assert.All(messages, m => Assert.Equal(WizardMessageSeverity.Warning, m.Severity));
         Assert.Equal(
             [
-                LevelCodes.NoChain, LevelCodes.ChainUnsimulable,
+                LevelCodes.NoChain, LevelCodes.PeqUnknown,
                 LevelCodes.InvalidImpulse, LevelCodes.InvalidImpulse, LevelCodes.InvalidImpulse, LevelCodes.InvalidImpulse,
-                LevelCodes.ChainUnsimulable, LevelCodes.RateMismatch,
+                LevelCodes.PeqUnknown, LevelCodes.RateMismatch,
             ],
             messages.Select(m => m.Code));
+        Assert.Equal("PEQ_UNKNOWN", LevelCodes.PeqUnknown);
         Assert.Contains("mb-l", messages[0].Message);
         Assert.Contains("canal sub", messages[1].Message);
         Assert.Contains("banco PEQ não foi declarado", messages[1].Message);
@@ -257,6 +258,37 @@ public class LevelReaderExampleTests
         Assert.Contains("captura p7 do canal mid-l", messages[6].Message);
         Assert.Contains("44100 Hz", messages[7].Message);
         Assert.Contains("48000 Hz", messages[7].Message);
+    }
+
+    [Fact]
+    public void RotationTheProfilesLawCannotRealize_IsAChainThatCannotBeSimulated()
+    {
+        // A first-order all-pass cannot deliver 180°, so a chain that dials it, proposed or active in the capture, cannot be
+        // predicted: it is refused, and not simulated as if it did not rotate (Req. 12.7).
+        DeviceProfile firstOrder = Steg.WithFingerprint(
+            DeviceFactKeys.RotationLaw,
+            new RotationLawFact(RotationLawKind.AllPassAtReference, 1, 1.0, RotationReference.ChannelCrossover, null),
+            new FitError(0.1, 0.2, 1.0, 2.0));
+        ChannelSetup[] channels = [Setup("mid-l", ChannelRole.Midrange), Setup("mid-r", ChannelRole.Midrange, ChannelSide.Right)];
+        LevelCapture[] captures =
+        [
+            Capture("mid-l", "p1", Delta(3.0)),
+            Capture("mid-r", "p1", Delta(3.0), Clean with { RotationDegrees = 180.0, RotationReferenceHz = 1_000.0 }),
+        ];
+        var chains = new Dictionary<string, ChannelChain>
+        {
+            ["mid-l"] = Open with { RotationDegrees = 180.0, RotationReferenceHz = 1_000.0 },
+            ["mid-r"] = Open,
+        };
+        var messages = new List<WizardMessage>();
+
+        IReadOnlyList<LevelChannelInput> read = LevelReader.Read(channels, captures, chains, firstOrder, messages);
+
+        Assert.All(read, channel => Assert.Empty(channel.Points));
+        Assert.Equal([LevelCodes.ChainUnsimulable, LevelCodes.ChainUnsimulable], messages.Select(m => m.Code));
+        Assert.Contains("proposta para o canal mid-l", messages[0].Message);
+        Assert.Contains("captura p1 do canal mid-r", messages[1].Message);
+        Assert.All(messages, m => Assert.Contains("rotação de 180°", m.Message));
     }
 
     [Fact]

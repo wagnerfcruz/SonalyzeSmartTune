@@ -35,8 +35,8 @@ public static class LevelReader
     /// One input per channel, in ordinal id order, with its points in ordinal order and its proposed filters and gain; a
     /// channel whose captures were all refused, or that has none, comes back without points. A refused capture or channel
     /// is a Warning in <paramref name="messages"/>: no chain proposed, an impulse that is empty, silent or not a number, a
-    /// chain that cannot be simulated or divided out (an undeclared PEQ bank, a rotation the profile's law does not
-    /// realize), or a rate other than the one most captures share.
+    /// PEQ bank nobody declared on the proposed chain or on the capture's (<see cref="LevelCodes.PeqUnknown"/>), a rotation
+    /// the profile's law does not realize, or a rate other than the one most captures share.
     /// </summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException">A channel or capture is null, an id is empty or repeated, a capture names an
@@ -74,8 +74,8 @@ public static class LevelReader
             if (Unsimulable(chain.PeqBank, chain.RotationDegrees, chain.RotationReferenceHz, processorRate, law) is { } why)
             {
                 messages.Add(Warning(
-                    LevelCodes.ChainUnsimulable,
-                    $"A cadeia proposta para o canal {channel.ChannelId} não pode ser simulada: {why}. " +
+                    why.Code,
+                    $"A cadeia proposta para o canal {channel.ChannelId} não pode ser simulada: {why.Reason}. " +
                     "As capturas dele ficaram fora dos níveis."));
                 continue;
             }
@@ -104,8 +104,8 @@ public static class LevelReader
             if (Unsimulable(residual.PeqBank, residual.RotationDegrees, residual.RotationReferenceHz, processorRate, law) is { } why)
             {
                 messages.Add(Warning(
-                    LevelCodes.ChainUnsimulable,
-                    $"A cadeia ativa na captura {capture.PointId} do canal {capture.ChannelId} não pode ser removida: {why}. " +
+                    why.Code,
+                    $"A cadeia ativa na captura {capture.PointId} do canal {capture.ChannelId} não pode ser removida: {why.Reason}. " +
                     "A captura ficou fora dos níveis."));
                 continue;
             }
@@ -280,19 +280,20 @@ public static class LevelReader
         return new LevelSpectrum(layout.BinWidthHz, Array.AsReadOnly(bins));
     }
 
-    // Why a chain cannot be simulated or divided out; null when it can (Req. 11.11, 12.7).
-    private static string? Unsimulable(
+    // Why a chain cannot be simulated or divided out, with its code; null when it can (Req. 11.11, 12.7).
+    private static (string Code, string Reason)? Unsimulable(
         DeclaredPeqBank? bank, double? rotationDegrees, double rotationReferenceHz, int processorRate, IPhaseRotationLaw law)
     {
         if ((bank ?? DeclaredPeqBank.Unknown).State == PeqDeclarationState.Unknown)
         {
-            return "o banco PEQ não foi declarado";
+            return (LevelCodes.PeqUnknown, "o banco PEQ não foi declarado");
         }
 
         if (rotationDegrees is { } degrees && degrees > 0.0 && rotationReferenceHz > 0.0 &&
             ChainSimulator.RotationResponse(degrees, rotationReferenceHz, processorRate, law) is null)
         {
-            return $"a rotação de {PtBr.Number(Math.Round(degrees, 2))}° não é realizada pela lei de rotação do perfil";
+            return (LevelCodes.ChainUnsimulable,
+                $"a rotação de {PtBr.Number(Math.Round(degrees, 2))}° não é realizada pela lei de rotação do perfil");
         }
 
         return null;

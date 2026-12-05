@@ -34,7 +34,7 @@ public sealed record LevelChannelInput(
 /// <param name="SubAdjustDb">The user's subwoofer level over the target, limited to ±6 dB (Req. 18.6).</param>
 /// <param name="GuardOctaves">The guard inside each electrical corner of the level band.</param>
 /// <param name="MinWeightCoverage">The share of a band's 1/f weight that must carry data for the band to count.</param>
-/// <param name="DeadBelowLoudestDb">A channel this far below the loudest is left out of the anchor.</param>
+/// <param name="DeadBelowLoudestDb">A channel this far or farther below the loudest is left out of the anchor.</param>
 /// <param name="PeakBiasInfoDb">An energy level this far above the median level is reported as peak-dominated.</param>
 /// <param name="SystemLevelingLowHz">The low edge of the band the system residual is levelled on.</param>
 /// <param name="SystemLevelingHighHz">The high edge of the band the system residual is levelled on.</param>
