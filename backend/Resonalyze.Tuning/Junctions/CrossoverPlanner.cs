@@ -327,17 +327,35 @@ public static class CrossoverPlanner
     };
 
     /// <summary>
-    /// The role's band-limited arrival of one capture, in ms, read through the role's own band and the 5 ms gate
-    /// (Req. 15.6). NaN when the reading is unavailable or the estimators disagree.
+    /// The role's band-limited arrival of one capture, in ms, read through the role's own band and gate of Req. 15.6
+    /// (design ArrivalRead). NaN when the capture supplies no reading at all.
     /// </summary>
+    /// <remarks>
+    /// The arrival is the crest of the direct sound on the role's own zero-phase band — the flight time of Req. 15.6's
+    /// raw arrival, which the mask does not move. It is deliberately NOT gated on the triangulation verdict: the four
+    /// estimators of Req. 14.4 span the crest AND the two leading edges, so over a role's narrow reading band their
+    /// spread measures the band's own lobe width (about 1/Δf, roughly 1.7 ms over 200–800 Hz) rather than the capture's
+    /// trustworthiness, and every front way would read "mal-posto" on a perfectly clean capture. The spread verdict
+    /// belongs to the subwoofer's 30–100 Hz reading, where the onset genuinely is ill-posed (Req. 14.3, 14.4); a role
+    /// band's crest is well posed.
+    /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="impulse"/> is null.</exception>
     public static double ReadArrivalMs(IReadOnlyList<double> impulse, int sampleRateHz, ChannelRole role)
     {
         ArgumentNullException.ThrowIfNull(impulse);
-        (double lo, double hi) = ArrivalBandOf(role);
-        ArrivalReading reading = ArrivalTriangulation.Read(impulse, sampleRateHz, (lo, hi), ArrivalGateMs);
-        return reading.Verdict == ArrivalVerdict.Reliable ? reading.PeakMs : double.NaN;
+        ((double lo, double hi), double gateMs) = ArrivalReadOf(role);
+        return ArrivalTriangulation.ReadBandPeakMs(impulse, sampleRateHz, (lo, hi), gateMs);
     }
+
+    // Req. 15.6's read bands, the design's ArrivalRead table: the subwoofer between 30 and 100 Hz through the 30 ms
+    // gate its own triangulation uses, the midbass over 200–800 Hz, and the midrange, the tweeter and the rear fill
+    // over 1–4 kHz, each through the 5 ms gate.
+    private static ((double Lo, double Hi) Band, double GateMs) ArrivalReadOf(ChannelRole role) => role switch
+    {
+        ChannelRole.Subwoofer => (ArrivalTriangulation.Band, ArrivalTriangulation.GateMs),
+        ChannelRole.Rear => (ArrivalBandOf(ChannelRole.Tweeter), ArrivalGateMs),
+        _ => (ArrivalBandOf(role), ArrivalGateMs)
+    };
 
     /// <summary>
     /// The median of the arrivals the table holds for the role, per side (Req. 15.6). NaN for a side the table does not

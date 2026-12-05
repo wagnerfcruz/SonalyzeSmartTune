@@ -130,7 +130,8 @@ public static class MeasurementSessionStore
         CaptureProcessing? processing = null,
         string? quantity = null,
         string? groupId = null,
-        IReadOnlyList<string>? memberChannelIds = null)
+        IReadOnlyList<string>? memberChannelIds = null,
+        bool storeInSession = true)
     {
         string recordId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id;
         Complex[] complexIr = ToComplexImpulseResponse(impulseResponse);
@@ -184,7 +185,7 @@ public static class MeasurementSessionStore
             GroupId: groupId,
             MemberChannelIds: memberChannelIds);
 
-        AddOrUpdate(record);
+        if (storeInSession) AddOrUpdate(record);
         return record;
     }
 
@@ -539,8 +540,21 @@ public static class MeasurementSessionStore
     /// Generates a physically realistic 10-channel automotive acoustic measurement suite (65,536-sample circular IRs at 48 kHz)
     /// with true fractional flight times, natural driver acoustic roll-offs, cabin early reflections, modal resonances, and coherence.
     /// </summary>
-    public static List<MeasurementDisplayDto> GenerateAutomotiveSuite(int sampleRate = 48000, bool rightHandDrive = false)
+    /// <param name="sampleRate">Rate to synthesise at.</param>
+    /// <param name="rightHandDrive">Whether the steering wheel is on the right.</param>
+    /// <param name="variant">Which suite to build. <see cref="SyntheticSuiteVariant.Default"/> is the ten-channel
+    /// demonstration, unchanged; <see cref="SyntheticSuiteVariant.StegTrunkCar"/> is the user's own nine-channel car with
+    /// the rear-door fills and the trunk subwoofer (Req. 16.7).</param>
+    public static List<MeasurementDisplayDto> GenerateAutomotiveSuite(
+        int sampleRate = 48000,
+        bool rightHandDrive = false,
+        SyntheticSuiteVariant variant = SyntheticSuiteVariant.Default)
     {
+        if (variant == SyntheticSuiteVariant.StegTrunkCar)
+        {
+            return GenerateStegTrunkCarSuite(sampleRate, rightHandDrive);
+        }
+
         // Distances in meters from microphone at driver's headrest (LHD default; swapped for RHD)
         double nearDoorMeters = 1.12;
         double farDoorMeters = 1.54;
@@ -776,6 +790,130 @@ public static class MeasurementSessionStore
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// The user's own synthetic car (Req. 16.7): nine channels — tweeters, mids and midbasses left and right, a realistic
+    /// trunk subwoofer and the two rear-door fills — measured at p1–p9 and at the passenger's pa1–pa3 when the listening
+    /// position offers them. Each channel keeps one record per microphone point, so a round's captures can be summed
+    /// physically. The geometry, band limits and harmonics come from <see cref="StegTrunkCarFactory"/>; this method only
+    /// turns them into the same circular IRs the demonstration suite produces.
+    /// </summary>
+    /// <param name="sampleRate">Rate to synthesise at.</param>
+    /// <param name="rightHandDrive">Whether the steering wheel is on the right.</param>
+    public static List<MeasurementDisplayDto> GenerateStegTrunkCarSuite(int sampleRate, bool rightHandDrive)
+    {
+        // The wizard's rounds declare the configuration version their captures run under (Req. 4.5); the generated suite
+        // is measured with nothing dialled yet, so every capture belongs to the demonstration's own round and v0.
+        var results = new List<MeasurementDisplayDto>();
+        foreach (SyntheticTrunkCarCapture capture in SyntheticTrunkCarCaptures(sampleRate, rightHandDrive))
+        {
+            results.Add(BuildDisplayDto(capture.Record));
+        }
+
+        return results;
+    }
+
+    /// <summary>The round id the demo's synthetic car is measured under.</summary>
+    public const string SyntheticRoundId = "synthetic-demo";
+
+    /// <summary>The configuration version the demo's synthetic car was measured under (Req. 4.5).</summary>
+    public const string SyntheticConfigVersionId = "v0";
+
+    /// <summary>One synthetic capture of the user's car, tied to its channel and point.</summary>
+    /// <param name="Record">The session record the suite hands back.</param>
+    public sealed record SyntheticTrunkRound(CarSetup Car, ConfigVersion Baseline, RoundDocument Round,
+        IReadOnlyList<SyntheticTrunkCarCapture> Captures);
+
+    public sealed record SyntheticTrunkCarCapture(StoredMeasurementRecord Record);
+
+    /// <summary>
+    /// The user's car as <see cref="StoredMeasurementRecord"/>s, one per channel and microphone point (Req. 16.7): the
+    /// source the demo suite and the wizard's end-to-end tests both read. Each record carries its channel, its point, the
+    /// demo's round and v0, the known distortion of the drivers that would show one, and a quality verdict a passing gate
+    /// would give it — so a test that runs the wizard does not have to pretend the captures passed.
+    /// </summary>
+    /// <param name="sampleRate">Rate to synthesise at.</param>
+    /// <param name="rightHandDrive">Whether the steering wheel is on the right.</param>
+    /// <param name="seed">Seed of the microphone jitter; the default is the factory's own.</param>
+    /// <param name="includePassenger">Whether the passenger's pa1–pa3 are measured.</param>
+    public static IReadOnlyList<SyntheticTrunkCarCapture> SyntheticTrunkCarCaptures(
+        int sampleRate,
+        bool rightHandDrive,
+        int seed = StegTrunkCarFactory.DefaultSeed,
+        bool includePassenger = false)
+    {
+        var result = CreateTrunkRound(sampleRate, rightHandDrive, seed, includePassenger);
+        foreach (var capture in result.Captures) AddOrUpdate(capture.Record);
+        return result.Captures;
+    }
+
+    public static SyntheticTrunkRound CreateTrunkRound(int sampleRate, bool rightHandDrive,
+        int seed = StegTrunkCarFactory.DefaultSeed, bool includePassenger = false)
+    {
+        TrunkCar car = StegTrunkCarFactory.Build(seed, rightHandDrive, includePassenger);
+        var captures = new List<SyntheticTrunkCarCapture>(car.Channels.Count * car.AllPoints.Count);
+
+        foreach (TrunkCarChannel channel in car.Channels)
+        {
+            foreach (string point in car.AllPoints)
+            {
+                SyntheticDriver driver = channel.DriverAt(point);
+                (double[] ir, int peakIndex) = SyntheticCabin.TransferImpulse(driver, sampleRate);
+
+                // A driver with known harmonics carries them; one without carries none, so the view distinguishes "not
+                // analysed" from "clean" (Req. 8.6).
+                DistortionRecord? distortion = channel.Hd2Db is not null
+                    ? SyntheticCabin.KnownDistortionRecord(driver)
+                    : null;
+
+                StoredMeasurementRecord record = Save(
+                    name: $"{channel.Name} · {point}",
+                    sampleRate: sampleRate,
+                    impulseResponse: ir,
+                    peakIndex: peakIndex,
+                    coherence: null,
+                    hasLoopbackReference: true,
+                    lowFrequencyHz: 20.0,
+                    highFrequencyHz: 20000.0,
+                    id: $"{channel.ChannelId}-{point}",
+                    suggestedRole: channel.Role.ToString(),
+                    suggestedSide: channel.Side.ToString(),
+                    suggestedZone: channel.Zone,
+                    isSyntheticDemo: true,
+                    channelId: channel.ChannelId,
+                    pointId: point,
+                    roundId: SyntheticRoundId,
+                    source: CaptureSource.Synthetic,
+                    kind: CaptureKind.Acoustic,
+                    distortion: distortion,
+                    quality: PassingVerdict(), createdAtUtc: DateTime.UnixEpoch, storeInSession: false);
+
+                captures.Add(new SyntheticTrunkCarCapture(record));
+            }
+        }
+
+        var channels = car.Channels.Select((c, i) => new ChannelSetup(c.ChannelId, c.Name, i + 1, c.Role, c.Side, null)).ToArray();
+        var setup = new CarSetup(includePassenger ? Tuning.ListeningPosition.Both : Tuning.ListeningPosition.Driver,
+            rightHandDrive ? SteeringSide.Rhd : SteeringSide.Lhd, channels);
+        var baseline = new ConfigVersion(SyntheticConfigVersionId, 0, ConfigKind.Raw, DateTimeOffset.UnixEpoch,
+            "Medição sintética sem processamento elétrico.", null, channels.Select(c =>
+                new ChannelConfig(c.ChannelId, 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)).ToArray());
+        var round = new RoundDocument(SyntheticRoundId, baseline.Id, sampleRate, CaptureSource.Synthetic, baseline.CreatedUtc);
+        return new SyntheticTrunkRound(setup, baseline, round, captures);
+    }
+
+    // The verdict an accepted capture carries: every gate's own code at the passing status, so the protocol and the
+    // wizard read a capture the user really took rather than one with an empty verdict.
+    private static QualityVerdict PassingVerdict()
+    {
+        var checks = new List<QualityCheck>(QualityGates.Codes.Count);
+        foreach (string code in QualityGates.Codes)
+        {
+            checks.Add(new QualityCheck(code, CheckStatus.Passed, string.Empty, Value: null, Limit: null));
+        }
+
+        return new QualityVerdict(CheckStatus.Passed, Array.AsReadOnly(checks.ToArray()));
     }
 
     private sealed record DriverSimSpec(
