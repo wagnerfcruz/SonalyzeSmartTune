@@ -11,6 +11,7 @@ namespace Resonalyze.Tests.Tuning;
 /// End-to-end examples of the native capture through the Backend_de_Audio_Falso (Req. 8.2, 26.1): a capture is swept,
 /// deconvolved, its arrival recovered and its distortion recorded, all without a device.
 /// </summary>
+[Collection(CaptureCollection.Name)]
 public sealed class NativeCaptureExampleTests
 {
     private const int SampleRate = 48_000;
