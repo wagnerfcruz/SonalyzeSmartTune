@@ -25,7 +25,8 @@ public sealed record WizardInputs(
     string? RoundConfigVersionId,
     DeviceProfile Profile,
     ListeningPosition ListeningPosition,
-    bool IncludeRearFill);
+    bool IncludeRearFill,
+    TargetSpec? Target = null);
 
 /// <summary>The decision log, in Portuguese, in the order the engine took each decision (Req. 16.5).</summary>
 public sealed class WizardDecisionLog

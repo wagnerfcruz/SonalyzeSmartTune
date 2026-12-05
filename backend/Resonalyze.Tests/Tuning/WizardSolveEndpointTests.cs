@@ -313,7 +313,9 @@ public sealed class WizardSolveEndpointTests
     [Fact]
     public void ASolvedRoundEchoesItsIntentAndBothVersions()
     {
-        WizardSessionState state = Baseline();
+        // The session's target reaches the level step: a parametric one with a bass boost, named so the log can show it.
+        var target = new TargetSpec(TargetKind.Parametric, "Alvo do teste", new ParametricTarget(6.0, 100.0, -1.0), []);
+        WizardSessionState state = Baseline(target: target);
 
         // A one-pair bass budget keeps the endpoint's real path cheap; the request's own budget is what the route honours.
         var result = WizardEndpoints.Solve(
@@ -341,6 +343,13 @@ public sealed class WizardSolveEndpointTests
         // The prediction groups come through the API's own envelope.
         Assert.NotNull(dto.PredictionGroups);
         Assert.Contains("System", dto.PredictionGroups!.Keys);
+
+        // The level report comes through too, the driver's preset's, levelled on the session's target.
+        Assert.NotNull(dto.Level);
+        Assert.Same(dto.Presets[0].Level, dto.Level);
+        Assert.Contains("Curva-alvo: Alvo do teste.", dto.DecisionLog, StringComparison.Ordinal);
+        var rows = dto.Presets[0].Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        Assert.All(dto.Level!.Gains, gain => Assert.Equal(gain.GainDb, rows[gain.ChannelId].GainDb));
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -364,7 +373,8 @@ public sealed class WizardSolveEndpointTests
         Func<string, DeclaredPeqBank>? declarePeq = null,
         Func<string, ChannelConfig, ChannelConfig>? configureChannel = null,
         IReadOnlyList<string>? variants = null,
-        DeviceProfile? profile = null)
+        DeviceProfile? profile = null,
+        TargetSpec? target = null)
     {
         IReadOnlyList<CaptureDocument> documents = TrunkCarDocuments();
         if (mutate is not null)
@@ -375,7 +385,7 @@ public sealed class WizardSolveEndpointTests
         var state = new WizardSessionState(new InMemoryCaptureSession());
         state.LoadDocument(Document(
             documents, declarePeq, configureChannel, variants ?? Array.Empty<string>(),
-            profile ?? DeviceProfile.FromPreset("steg-ss-dsp12")));
+            profile ?? DeviceProfile.FromPreset("steg-ss-dsp12"), target));
         return state;
     }
 
@@ -388,7 +398,8 @@ public sealed class WizardSolveEndpointTests
         Func<string, DeclaredPeqBank>? declarePeq,
         Func<string, ChannelConfig, ChannelConfig>? configureChannel,
         IReadOnlyList<string> variantIds,
-        DeviceProfile profile)
+        DeviceProfile profile,
+        TargetSpec? target = null)
     {
         var channels = captures
             .Select(capture => capture.ChannelId)
@@ -428,7 +439,7 @@ public sealed class WizardSolveEndpointTests
             DateTimeOffset.UtcNow,
             car,
             ProjectMapper.ToProfileState(profile),
-            Target: null,
+            Target: target,
             ConfigVersions: Array.AsReadOnly(new[] { version }),
             Rounds: Array.AsReadOnly(new[] { round }),
             Captures: Array.AsReadOnly(captures.ToArray()),

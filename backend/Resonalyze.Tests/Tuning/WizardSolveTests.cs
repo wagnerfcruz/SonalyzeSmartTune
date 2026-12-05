@@ -4,6 +4,7 @@ using Resonalyze.Tuning;
 using Resonalyze.Tests.Generators;
 using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -283,6 +284,114 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
         Assert.Empty(solution.Presets);
         Assert.Contains(solution.Blocking, issue => issue.ChannelId == "tw-l" && issue.PointId == "p7");
         Assert.False(string.IsNullOrWhiteSpace(solution.DecisionLog));
+    }
+
+    // The level plan is on the sheet (Req. 18.4–18.6, 17.2): the driver's preset carries its report and the solution echoes
+    // it; every front and subwoofer row dials the gain the report gives it, cut-only with the loudest at 0 dB, every way
+    // read at p1–p9; and the rear follows the LEVELLED front, 10 to 15 dB under its loudest row.
+    [Fact]
+    public void TheLevelledGainsAreOnTheSheet_AndTheRearFollowsTheLevelledFront()
+    {
+        WizardSolution solution = this.fixture.DriverSolution;
+        Assert.Equal(SolveStatus.Solved, solution.Status);
+        Preset driver = Assert.Single(solution.Presets);
+        Assert.NotNull(driver.Level);
+        Assert.Same(driver.Level, solution.Level);
+        LevelReport level = driver.Level!;
+
+        DeviceGrid grid = this.fixture.Profile.Grid;
+        var rows = driver.Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        Assert.Equal(new[] { "mb-l", "mb-r", "mid-l", "mid-r", "sub", "tw-l", "tw-r" }, level.Gains.Select(gain => gain.ChannelId));
+        foreach (ChannelGain gain in level.Gains)
+        {
+            Assert.False(gain.Excluded, $"{gain.ChannelId} was left out: {gain.ExclusionCode}");
+            Assert.Equal(ListeningPresetEvaluator.DriverPoints.Count, gain.PointsUsed);
+            Assert.Equal(gain.GainDb, rows[gain.ChannelId].GainDb);
+            Assert.Equal(grid.QuantizeGainDb(gain.GainDb), gain.GainDb);
+            Assert.True(gain.GainDb <= 0.0, $"{gain.ChannelId} is boosted to {gain.GainDb} dB");
+        }
+
+        Assert.Equal(0.0, level.Gains.Max(gain => gain.GainDb));
+        Assert.Equal(ThirdOctaveBands.Count, level.Residual.SystemDeviationDb.Count);
+
+        double front = level.Gains.Where(gain => gain.Role != ChannelRole.Subwoofer).Max(gain => gain.GainDb);
+        Assert.NotNull(solution.RearFill);
+        foreach (RearChannelPlan plan in solution.RearFill!.Channels)
+        {
+            Assert.Equal(plan.AbsoluteGainDb, rows[plan.ChannelId].GainDb);
+            Assert.InRange(plan.AbsoluteGainDb - front, RearFillOptions.MinGainDb - 1e-9, RearFillOptions.MaxGainDb + 1e-9);
+        }
+
+        Assert.Contains("Níveis do motorista.", solution.DecisionLog, StringComparison.Ordinal);
+        Assert.Contains("Curva-alvo: Curva-alvo paramétrica.", solution.DecisionLog, StringComparison.Ordinal);
+        Assert.Contains("Ganhos nivelados aplicados à folha.", solution.DecisionLog, StringComparison.Ordinal);
+    }
+
+    // Every junction is rechecked between the solver's gains and the levelled ones (Req. 18.7, 18.8), and the preset reports
+    // the junctions of its FINAL sheet: the recheck's "after" is the preset's own reading, and what warned is in the warnings.
+    [Fact]
+    public void TheJunctionsAreRecheckedAndThePresetReportsTheLevelledSheet()
+    {
+        WizardSolution solution = this.fixture.DriverSolution;
+        Preset driver = Assert.Single(solution.Presets);
+        LevelReport level = driver.Level!;
+
+        Assert.Equal(
+            driver.Junctions.Select(junction => junction.Junction).Order(StringComparer.Ordinal),
+            level.Rechecks.Select(recheck => recheck.Junction));
+        foreach (JunctionReport junction in driver.Junctions)
+        {
+            JunctionRecheck recheck = level.Rechecks.Single(candidate => candidate.Junction == junction.Junction);
+            Assert.NotNull(recheck.MarginBeforeOct);
+            Assert.NotNull(recheck.MedianDipBeforeDb);
+            Assert.Equal(junction.Score.MarginOct, recheck.MarginAfterOct);
+            Assert.Equal(junction.Score.MedianDipDb, recheck.MedianDipAfterDb);
+        }
+
+        foreach (JunctionRecheck recheck in level.Rechecks.Where(candidate => candidate.MarginDropExceeded))
+        {
+            Assert.Contains(solution.Warnings,
+                warning => warning.Code == LevelCodes.RecheckMargin && warning.Junction == recheck.Junction);
+        }
+
+        foreach (JunctionRecheck recheck in level.Rechecks.Where(candidate => candidate.DipBelowLimit))
+        {
+            Assert.Contains(solution.Warnings,
+                warning => warning.Code == LevelCodes.RecheckDip && warning.Junction == recheck.Junction);
+        }
+
+        Assert.DoesNotContain(solution.Warnings, warning => warning.Code == LevelCodes.RecheckUnavailable);
+        Assert.DoesNotContain(solution.Warnings, warning => warning.Code == WizardLevels.NotAppliedCode);
+    }
+
+    // Each preset is levelled at its own points (Req. 3.4, 3.5, 18): the driver's at p1–p9, "Ambos" at p1–p9 and pa1–pa3.
+    // Each preset's gains are on its own sheet, and the "Ambos" messages say which preset they are about.
+    [Fact]
+    public void EachPresetIsLevelledAtItsOwnPoints()
+    {
+        WizardSolution both = this.fixture.BothSolution;
+        Assert.Equal(SolveStatus.Solved, both.Status);
+        Preset driver = both.Presets[0];
+        Preset ambos = both.Presets[1];
+        Assert.Equal(PresetKind.Both, ambos.Kind);
+        Assert.Same(driver.Level, both.Level);
+
+        int union = ListeningPresetEvaluator.DriverPoints.Count + ListeningPresetEvaluator.PassengerPoints.Count;
+        Assert.All(driver.Level!.Gains, gain => Assert.Equal(ListeningPresetEvaluator.DriverPoints.Count, gain.PointsUsed));
+        Assert.All(ambos.Level!.Gains, gain => Assert.Equal(union, gain.PointsUsed));
+        foreach (Preset preset in both.Presets)
+        {
+            var rows = preset.Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+            Assert.All(preset.Level!.Gains, gain => Assert.Equal(gain.GainDb, rows[gain.ChannelId].GainDb));
+        }
+
+        Assert.Contains("Níveis de ambos os bancos.", both.DecisionLog, StringComparison.Ordinal);
+
+        // A preset whose summed system asks for another sub adjustment says so once, and the "Ambos" one says it is "Ambos".
+        static bool Advises(LevelReport report) => report.SuggestedSubAdjustDb is { } suggested && suggested != 0.0;
+        static bool FromAmbos(WizardMessage message) => message.Message.StartsWith("Preset Ambos: ", StringComparison.Ordinal);
+        Assert.Equal(Advises(driver.Level), both.Warnings.Any(w => w.Code == LevelCodes.SubAdjustSuggested && !FromAmbos(w)));
+        Assert.Equal(Advises(ambos.Level), both.Warnings.Any(w => w.Code == LevelCodes.SubAdjustSuggested && FromAmbos(w)));
     }
 
     // The same car solved twice gives the same answer; a DIFFERENT car gives a different one. Comparing only the ids of two
