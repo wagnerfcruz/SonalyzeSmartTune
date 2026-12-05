@@ -179,6 +179,53 @@ public class LevelPlannerGainTests
     }
 
     [Fact]
+    public void PairWhoseLouderSideReachesTheFloor_GivesTheQuieterSideBackWhatTheFloorTook()
+    {
+        ChannelLevel[] levels =
+        [
+            Level("mid-l", ChannelRole.Midrange, ChannelSide.Left, 0.0),
+            Level("tw-l", ChannelRole.Tweeter, ChannelSide.Left, 20.2),
+            Level("tw-r", ChannelRole.Tweeter, ChannelSide.Right, 17.76),
+        ];
+
+        GainPlan plan = LevelPlanner.PlanGains(levels, 0.0, Steg);
+        var byId = plan.Decisions.ToDictionary(d => d.ChannelId);
+
+        // R = 0. The quieter side first, −17.76 → −18.0, then the difference, Q(−2.44) = −2.5, would ask −20.5 of the left: the
+        // floor gives −20.0 and the left would end 0.44 dB louder at the seat. The left's own −20.2 dB is dialable (it rounds
+        // to the floor), so no needed cut passes the range and the right gives the half step back: −17.5.
+        Assert.Equal(-20.0, byId["tw-l"].GainDb);
+        Assert.Equal(-17.5, byId["tw-r"].GainDb);
+        Assert.False(byId["tw-l"].Clamped);
+        double balance = (20.2 + byId["tw-l"].GainDb) - (17.76 + byId["tw-r"].GainDb);
+        Assert.InRange(balance + 0.06, -1e-9, 1e-9);
+        Assert.InRange(byId["tw-l"].PostGainOffsetDb!.Value - 0.2, -1e-9, 1e-9);
+        Assert.InRange(byId["tw-r"].PostGainOffsetDb!.Value - 0.26, -1e-9, 1e-9);
+        Assert.Equal(0.0, byId["mid-l"].GainDb);
+        Assert.Empty(plan.Messages);
+    }
+
+    [Fact]
+    public void PairWhoseLouderSideIsBeyondTheFloor_KeepsTheQuieterSideOnItsTarget_AndSaysSo()
+    {
+        ChannelLevel[] levels =
+        [
+            Level("mid-l", ChannelRole.Midrange, ChannelSide.Left, 0.0),
+            Level("tw-l", ChannelRole.Tweeter, ChannelSide.Left, 21.0),
+            Level("tw-r", ChannelRole.Tweeter, ChannelSide.Right, 17.76),
+        ];
+
+        GainPlan plan = LevelPlanner.PlanGains(levels, 0.0, Steg);
+        var byId = plan.Decisions.ToDictionary(d => d.ChannelId);
+
+        // −21 dB is past the floor: the left is clamped and reported; raising the right would only spread the shortfall.
+        Assert.True(byId["tw-l"].Clamped);
+        Assert.Equal(-20.0, byId["tw-l"].GainDb);
+        Assert.Equal(-18.0, byId["tw-r"].GainDb);
+        Assert.Equal(LevelCodes.CutBeyondRange, Assert.Single(plan.Messages).Code);
+    }
+
+    [Fact]
     public void SubAdjustment_CutsEveryOtherChannel_InsteadOfBoostingTheSub()
     {
         ChannelLevel[] levels = Car().Select(l => l with { LevelOverTargetDb = 0.0 }).ToArray();

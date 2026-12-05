@@ -17,8 +17,8 @@ public sealed record TargetCase(
     string Name);
 
 /// <summary>One generated gain problem for Property 34: a gain range, channel levels over the target, the user's subwoofer
-/// adjustment and the dead-channel threshold. A quarter of the cases force a cut beyond the range, another quarter put one
-/// channel far below the others.</summary>
+/// adjustment and the dead-channel threshold. A fifth of the cases force a cut beyond the range, a fifth put one channel far
+/// below the others, and a fifth give one side of a pair a cut within half a step of the range's floor.</summary>
 public sealed record GainCase(
     double MinDb,
     double MaxDb,
@@ -58,7 +58,7 @@ public static class LevelGenerators
          from withMono in Gen.Elements(true, false)
          from levels in Gen.ListOf(8, Uniform(-8.0, 8.0))
          from adjust in Uniform(-9.0, 9.0)
-         from scenario in Gen.Choose(0, 3)
+         from scenario in Gen.Choose(0, 4)
          from victim in Gen.Choose(0, 7)
          from extra in Uniform(3.0, 10.0)
          from depth in Uniform(31.0, 45.0)
@@ -101,6 +101,17 @@ public static class LevelGenerators
         {
             result[target] = result[target] with { LevelOverTargetDb = loudestOfOthers - depth };
             deadId = result[target].ChannelId;
+        }
+        else if (scenario == 4)
+        {
+            // One side of a pair needs a cut within half a step of the floor: R + |floor| + v, |v| ≤ half a step. It is above
+            // R, so R stays; nobody is left out, so the channel that sets R stays live however deep the floor is.
+            double applied = Math.Clamp(adjust, -6.0, 6.0);
+            double reference = result.Min(l => l.LevelOverTargetDb - (l.Role == ChannelRole.Subwoofer ? applied : 0.0));
+            int side = (2 * (victim % pairs)) + (victim / pairs % 2);
+            double v = (((extra - 3.0) / 7.0) - 0.5) * step;
+            result[side] = result[side] with { LevelOverTargetDb = reference - min + v };
+            threshold = 1_000.0;
         }
 
         return new GainCase(min, max, step, result, adjust, threshold, forced, deadId);

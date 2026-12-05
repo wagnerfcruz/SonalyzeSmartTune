@@ -50,8 +50,10 @@ public static class LevelPlanner
     /// Cut-only gains for <paramref name="levels"/>. The target is anchored at R, the lowest (level − adjustment) among the
     /// live channels; every live channel is cut to land on it, the subwoofer <paramref name="subAdjustDb"/> above it. A pair
     /// is quantized together — the quieter side first, then the difference — so its two sides end within half a gain step of
-    /// each other. A channel more than <paramref name="deadBelowLoudestDb"/> below the loudest is left out at 0 dB: it would
-    /// drag every other channel to the range's floor. A cut beyond the range stays at the floor and is reported.
+    /// each other. When the range's floor takes part of the difference while the louder side's own cut is still dialable,
+    /// the quieter side is raised by what the floor took: the pair stays balanced, each side within a step of its target.
+    /// A channel more than <paramref name="deadBelowLoudestDb"/> below the loudest is left out at 0 dB: it would drag every
+    /// other channel to the range's floor. A cut beyond the range stays at the floor and is reported.
     /// </summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException">No level, a duplicate or empty id, a level that is not finite, a rear channel, or a
@@ -121,6 +123,8 @@ public static class LevelPlanner
                 : -((level.LevelOverTargetDb - Offset(level)) - reference);
         }
 
+        double floor = Quantize(grid, grid.Gain.MinDb);
+        double halfStep = grid.Gain.StepDb / 2.0;
         var gains = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (ChannelRole role in PairedRoles)
         {
@@ -134,8 +138,16 @@ public static class LevelPlanner
                 ChannelLevel loud = leftIsQuieter ? rights[0] : lefts[0];
                 double quietGain = Quantize(grid, desired[quiet.ChannelId]);
                 double difference = Quantize(grid, desired[loud.ChannelId] - desired[quiet.ChannelId]);
+                double loudGain = Quantize(grid, quietGain + difference);
+                if (loudGain - quietGain > difference + 1e-9 && desired[loud.ChannelId] >= floor - halfStep - 1e-9)
+                {
+                    // The floor took part of the difference, yet the louder side's own cut is dialable: no needed cut
+                    // passes the range, so the pair must stay balanced. The quieter side gives back what the floor took.
+                    quietGain = Quantize(grid, loudGain - difference);
+                }
+
                 gains[quiet.ChannelId] = quietGain;
-                gains[loud.ChannelId] = Quantize(grid, quietGain + difference);
+                gains[loud.ChannelId] = loudGain;
             }
             else if (lefts.Length > 1 || rights.Length > 1)
             {
@@ -154,8 +166,6 @@ public static class LevelPlanner
             }
         }
 
-        double floor = Quantize(grid, grid.Gain.MinDb);
-        double halfStep = grid.Gain.StepDb / 2.0;
         var decisions = new GainDecision[ordered.Length];
         var subLandings = new List<double>();
         for (int i = 0; i < ordered.Length; i++)

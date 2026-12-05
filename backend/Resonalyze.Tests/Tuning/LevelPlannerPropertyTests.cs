@@ -87,7 +87,8 @@ public class LevelPlannerPropertyTests
             }
         }
 
-        // Stereo balance at the listening seat: an unclamped pair ends within half a step; its quieter side within half a step.
+        // Stereo balance at the listening seat: an unclamped pair ends within half a step. Its quieter side lands within half a
+        // step of R, or, when the louder side sits at the range's floor, up to a step above R: raised to keep the balance.
         foreach (ChannelRole role in PairedRoles)
         {
             ChannelLevel[] left = sample.Levels.Where(l => l.Role == role && l.Side == ChannelSide.Left && !dead.Contains(l.ChannelId)).ToArray();
@@ -100,8 +101,14 @@ public class LevelPlannerPropertyTests
             double leftLanding = left[0].LevelOverTargetDb + byId[left[0].ChannelId].GainDb;
             double rightLanding = right[0].LevelOverTargetDb + byId[right[0].ChannelId].GainDb;
             Assert.InRange(leftLanding - rightLanding, -half - 1e-9, half + 1e-9);
-            ChannelLevel quiet = left[0].LevelOverTargetDb <= right[0].LevelOverTargetDb ? left[0] : right[0];
-            Assert.InRange(quiet.LevelOverTargetDb + byId[quiet.ChannelId].GainDb - reference, -half - 1e-9, half + 1e-9);
+            bool leftIsQuiet = left[0].LevelOverTargetDb <= right[0].LevelOverTargetDb;
+            ChannelLevel quiet = leftIsQuiet ? left[0] : right[0];
+            ChannelLevel loud = leftIsQuiet ? right[0] : left[0];
+            bool loudAtFloor = Math.Abs(byId[loud.ChannelId].GainDb - floor) < 1e-9;
+            Assert.InRange(
+                quiet.LevelOverTargetDb + byId[quiet.ChannelId].GainDb - reference,
+                -half - 1e-9,
+                (loudAtFloor ? step : half) + 1e-9);
         }
 
         // The subwoofer on the target plus the user's adjustment, within half a step, as the report says.
