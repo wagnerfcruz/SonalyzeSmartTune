@@ -51,6 +51,11 @@ public static class LevelAcoustics
         return db[^1];
     }
 
+    /// <summary>The ISO 266 base-10 third-octave band <paramref name="index"/> (0 = 20 Hz) as 10^((index + 13)/10), with
+    /// edges at 10^((index + 12.5)/10) and 10^((index + 13.5)/10).</summary>
+    public static (double Center, double Low, double High) IsoBand(int index) =>
+        (Math.Pow(10.0, (index + 13) / 10.0), Math.Pow(10.0, (index + 12.5) / 10.0), Math.Pow(10.0, (index + 13.5) / 10.0));
+
     /// <summary>A REW-style "frequency level" text with round-trip numbers, optionally after header lines.</summary>
     public static string RewText(IReadOnlyList<double> hz, IReadOnlyList<double> db, params string[] headerLines)
     {
