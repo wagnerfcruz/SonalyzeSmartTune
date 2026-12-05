@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Numerics;
 using System.Text;
+using Resonalyze.Dsp;
+using Resonalyze.Tuning.Profiles;
 
 namespace Resonalyze.Tests.Generators;
 
@@ -75,6 +77,11 @@ public static class LevelAcoustics
 
         return builder.ToString();
     }
+
+    /// <summary>A device grid with the given output-gain range; the other facts are the STEG's.</summary>
+    public static DeviceGrid Grid(double minDb, double maxDb, double stepDb) =>
+        new(0.01, 20.0, new GainRange(minDb, maxDb, stepDb), 1.0,
+            [new FilterFamilySlopes(CrossoverFilterFamily.LinkwitzRiley, [12, 24, 36, 48])], 192_000);
 
     /// <summary>Runs with <paramref name="name"/> as the thread's culture and restores the previous one.</summary>
     public static IDisposable Culture(string name) => new CultureScope(CultureInfo.GetCultureInfo(name));

@@ -1,5 +1,6 @@
 using Resonalyze.Dsp;
 using Resonalyze.Tests.Generators;
+using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -111,5 +112,158 @@ public class LevelPlannerBandTests
         Assert.InRange(tweeter.Band!.Value.LowHz, 4_949.74, 4_949.75);
         Assert.Equal(10_000.0, tweeter.Band!.Value.HighHz);
         Assert.Null(sub.Band);
+    }
+}
+
+/// <summary>Cut-only gains on hand-computed levels (Req. 18.4–18.6): every expected gain is worked out in the comment.</summary>
+public class LevelPlannerGainTests
+{
+    private static readonly DeviceGrid Steg = DeviceProfile.FromPreset("steg-ss-dsp12").Grid;
+
+    private static ChannelLevel Level(string id, ChannelRole role, ChannelSide side, double db) => new(id, role, side, db);
+
+    private static ChannelLevel[] Car() =>
+    [
+        Level("tw-l", ChannelRole.Tweeter, ChannelSide.Left, 3.2),
+        Level("tw-r", ChannelRole.Tweeter, ChannelSide.Right, 1.0),
+        Level("mid-l", ChannelRole.Midrange, ChannelSide.Left, 0.4),
+        Level("mid-r", ChannelRole.Midrange, ChannelSide.Right, -0.6),
+        Level("mb-l", ChannelRole.Midbass, ChannelSide.Left, 2.3),
+        Level("mb-r", ChannelRole.Midbass, ChannelSide.Right, 0.0),
+        Level("sub", ChannelRole.Subwoofer, ChannelSide.Mono, 5.0),
+    ];
+
+    [Fact]
+    public void QuietestChannelStaysAt0Db_AndEveryOtherIsCutOntoTheAnchoredTarget()
+    {
+        GainPlan plan = LevelPlanner.PlanGains(Car(), 0.0, Steg);
+        var gains = plan.Decisions.ToDictionary(d => d.ChannelId, d => d.GainDb);
+
+        // R = −0.6 dB (mid-r). Pairs are quantized quieter side first, then the difference, on 0.5 dB steps:
+        // tw-r −1.6 → −1.5, tw-l −1.5 + Q(−2.2) = −3.5; mid-r 0, mid-l Q(−1.0) = −1.0; mb-r −0.6 → −0.5, mb-l −0.5 + Q(−2.3) = −3.0;
+        // sub −5.6 → −5.5.
+        Assert.InRange(plan.ReferenceLevelDb + 0.6, -1e-12, 1e-12);
+        Assert.Equal(-3.5, gains["tw-l"]);
+        Assert.Equal(-1.5, gains["tw-r"]);
+        Assert.Equal(-1.0, gains["mid-l"]);
+        Assert.Equal(0.0, gains["mid-r"]);
+        Assert.Equal(-3.0, gains["mb-l"]);
+        Assert.Equal(-0.5, gains["mb-r"]);
+        Assert.Equal(-5.5, gains["sub"]);
+        Assert.InRange(plan.SubLevelOverTargetDb!.Value - 0.1, -1e-9, 1e-9);
+        Assert.DoesNotContain(plan.Decisions, d => d.Clamped || d.Excluded);
+        Assert.Empty(plan.Messages);
+    }
+
+    [Fact]
+    public void PairIsQuantizedTogether_SoTheDriverSeatBalanceStaysWithinHalfAStep()
+    {
+        ChannelLevel[] levels =
+        [
+            Level("tw-l", ChannelRole.Tweeter, ChannelSide.Left, 0.0),
+            Level("tw-r", ChannelRole.Tweeter, ChannelSide.Right, 0.0),
+            Level("mb-l", ChannelRole.Midbass, ChannelSide.Left, 2.24),
+            Level("mb-r", ChannelRole.Midbass, ChannelSide.Right, 0.26),
+        ];
+
+        GainPlan plan = LevelPlanner.PlanGains(levels, 0.0, Steg);
+        var gains = plan.Decisions.ToDictionary(d => d.ChannelId, d => d.GainDb);
+        double joint = (2.24 + gains["mb-l"]) - (0.26 + gains["mb-r"]);
+
+        // Each side rounded alone (−2.24 → −2.0, −0.26 → −0.5) would leave the left 0.48 dB louder at the seat.
+        double alone = (2.24 + Steg.QuantizeGainDb(-2.24)) - (0.26 + Steg.QuantizeGainDb(-0.26));
+        Assert.InRange(alone, 0.47, 0.49);
+        Assert.Equal(-0.5, gains["mb-r"]);
+        Assert.Equal(-2.5, gains["mb-l"]);
+        Assert.InRange(joint, -0.25, 0.25);
+    }
+
+    [Fact]
+    public void SubAdjustment_CutsEveryOtherChannel_InsteadOfBoostingTheSub()
+    {
+        ChannelLevel[] levels = Car().Select(l => l with { LevelOverTargetDb = 0.0 }).ToArray();
+
+        GainPlan plan = LevelPlanner.PlanGains(levels, 4.0, Steg);
+
+        Assert.All(plan.Decisions, d => Assert.Equal(d.ChannelId == "sub" ? 0.0 : -4.0, d.GainDb));
+        Assert.InRange(plan.SubLevelOverTargetDb!.Value - 4.0, -1e-9, 1e-9);
+        Assert.Empty(plan.Messages);
+    }
+
+    [Fact]
+    public void SubAdjustmentBeyondSixDb_IsLimitedAndSaidSo()
+    {
+        ChannelLevel[] levels = Car().Select(l => l with { LevelOverTargetDb = 0.0 }).ToArray();
+
+        GainPlan plan = LevelPlanner.PlanGains(levels, 9.0, Steg);
+
+        Assert.Equal(6.0, plan.SubAdjustAppliedDb);
+        Assert.InRange(plan.SubLevelOverTargetDb!.Value - 6.0, -1e-9, 1e-9);
+        WizardMessage message = Assert.Single(plan.Messages);
+        Assert.Equal(LevelCodes.SubAdjustClamped, message.Code);
+        Assert.Contains("+9 dB", message.Message);
+        Assert.Contains("+6 dB", message.Message);
+    }
+
+    [Fact]
+    public void ProfileThatAllowsBoost_StillPeaksAt0Db()
+    {
+        GainPlan plan = LevelPlanner.PlanGains(Car(), 0.0, LevelAcoustics.Grid(-20.0, 6.0, 0.5));
+
+        Assert.Equal(0.0, plan.Decisions.Max(d => d.GainDb));
+        Assert.All(plan.Decisions, d => Assert.True(d.GainDb <= 0.0));
+    }
+
+    [Fact]
+    public void CutBeyondTheRange_StaysAtTheFloor_AndTheShortfallIsReported()
+    {
+        ChannelLevel[] levels =
+        [
+            Level("tw-l", ChannelRole.Tweeter, ChannelSide.Left, 25.0),
+            Level("mid-l", ChannelRole.Midrange, ChannelSide.Left, 0.0),
+        ];
+
+        GainPlan plan = LevelPlanner.PlanGains(levels, 0.0, Steg);
+        GainDecision tweeter = plan.Decisions.Single(d => d.ChannelId == "tw-l");
+
+        Assert.True(tweeter.Clamped);
+        Assert.Equal(-20.0, tweeter.GainDb);
+        Assert.InRange(tweeter.PostGainOffsetDb!.Value - 5.0, -1e-9, 1e-9);
+        WizardMessage message = Assert.Single(plan.Messages);
+        Assert.Equal(LevelCodes.CutBeyondRange, message.Code);
+        Assert.Contains("tw-l", message.Message);
+        Assert.Contains("-25 dB", message.Message);
+        Assert.Contains("5 dB acima do alvo", message.Message);
+    }
+
+    [Fact]
+    public void DeadChannel_StaysAt0Db_AndDoesNotDragTheOthers()
+    {
+        ChannelLevel[] alive = Car();
+        ChannelLevel[] withDead = [.. alive, Level("mid-c", ChannelRole.Midrange, ChannelSide.Mono, -40.0)];
+
+        GainPlan without = LevelPlanner.PlanGains(alive, 0.0, Steg);
+        GainPlan with = LevelPlanner.PlanGains(withDead, 0.0, Steg);
+
+        GainDecision dead = with.Decisions.Single(d => d.ChannelId == "mid-c");
+        Assert.True(dead.Excluded);
+        Assert.Equal(0.0, dead.GainDb);
+        Assert.Equal(without.Decisions, with.Decisions.Where(d => d.ChannelId != "mid-c"));
+        Assert.Contains(with.Messages, m => m.Code == LevelCodes.ChannelDead && m.Message.Contains("mid-c"));
+    }
+
+    [Fact]
+    public void ProgrammingErrors_AreRefusedLoudly()
+    {
+        ChannelLevel[] car = Car();
+
+        Assert.Throws<ArgumentException>(() => LevelPlanner.PlanGains([], 0.0, Steg));
+        Assert.Throws<ArgumentException>(() => LevelPlanner.PlanGains([.. car, car[0]], 0.0, Steg));
+        Assert.Throws<ArgumentException>(() =>
+            LevelPlanner.PlanGains([Level("tw-l", ChannelRole.Tweeter, ChannelSide.Left, double.NaN)], 0.0, Steg));
+        Assert.Throws<ArgumentException>(() =>
+            LevelPlanner.PlanGains([Level("rear-l", ChannelRole.Rear, ChannelSide.Left, 0.0)], 0.0, Steg));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LevelPlanner.PlanGains(car, double.NaN, Steg));
+        Assert.Throws<ArgumentException>(() => LevelPlanner.PlanGains(car, 0.0, LevelAcoustics.Grid(-20.0, -1.0, 0.5)));
     }
 }

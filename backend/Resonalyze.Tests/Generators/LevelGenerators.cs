@@ -1,4 +1,6 @@
 using FsCheck;
+using Resonalyze.Tuning.Level;
+using Resonalyze.Tuning.Projects;
 
 namespace Resonalyze.Tests.Generators;
 
@@ -13,6 +15,19 @@ public sealed record TargetCase(
     double[] PointsHz,
     double[] PointsDb,
     string Name);
+
+/// <summary>One generated gain problem for Property 34: a gain range, channel levels over the target, the user's subwoofer
+/// adjustment and the dead-channel threshold. A quarter of the cases force a cut beyond the range, another quarter put one
+/// channel far below the others.</summary>
+public sealed record GainCase(
+    double MinDb,
+    double MaxDb,
+    double StepDb,
+    ChannelLevel[] Levels,
+    double SubAdjustDb,
+    double DeadThresholdDb,
+    bool ForcedClamp,
+    string? DeadId);
 
 /// <summary>FsCheck generators of the level planner's properties.</summary>
 public static class LevelGenerators
@@ -33,6 +48,63 @@ public static class LevelGenerators
         (from parametric in Gen.Elements(true, false)
          from sample in parametric ? ParametricCase() : ImportedCase()
          select sample).ToArbitrary();
+
+    public static Arbitrary<GainCase> GainCases() =>
+        (from step in Gen.Elements(0.1, 0.25, 0.5, 1.0)
+         from min in Gen.Elements(-40.0, -30.0, -20.0, -12.0, -6.0)
+         from max in Gen.Elements(0.0, 6.0)
+         from pairs in Gen.Choose(1, 3)
+         from withSub in Gen.Elements(true, false)
+         from withMono in Gen.Elements(true, false)
+         from levels in Gen.ListOf(8, Uniform(-8.0, 8.0))
+         from adjust in Uniform(-9.0, 9.0)
+         from scenario in Gen.Choose(0, 3)
+         from victim in Gen.Choose(0, 7)
+         from extra in Uniform(3.0, 10.0)
+         from depth in Uniform(31.0, 45.0)
+         select Gains(step, min, max, pairs, withSub, withMono, levels.ToArray(), adjust, scenario, victim, extra, depth))
+        .ToArbitrary();
+
+    private static GainCase Gains(
+        double step, double min, double max, int pairs, bool withSub, bool withMono, double[] levels, double adjust,
+        int scenario, int victim, double extra, double depth)
+    {
+        (string Id, ChannelRole Role, ChannelSide Side)[] all =
+        [
+            ("tw-l", ChannelRole.Tweeter, ChannelSide.Left), ("tw-r", ChannelRole.Tweeter, ChannelSide.Right),
+            ("mid-l", ChannelRole.Midrange, ChannelSide.Left), ("mid-r", ChannelRole.Midrange, ChannelSide.Right),
+            ("mb-l", ChannelRole.Midbass, ChannelSide.Left), ("mb-r", ChannelRole.Midbass, ChannelSide.Right),
+        ];
+        var channels = all.Take(2 * pairs).ToList();
+        if (withSub)
+        {
+            channels.Add(("sub", ChannelRole.Subwoofer, ChannelSide.Mono));
+        }
+
+        if (withMono)
+        {
+            channels.Add(("mid-c", ChannelRole.Midrange, ChannelSide.Mono));
+        }
+
+        var result = channels.Select((c, i) => new ChannelLevel(c.Id, c.Role, c.Side, levels[i])).ToArray();
+        int target = victim % result.Length;
+        double loudestOfOthers = result.Where((_, i) => i != target).Select(l => l.LevelOverTargetDb).DefaultIfEmpty(0.0).Max();
+        bool forced = scenario == 0;
+        string? deadId = null;
+        double threshold = 30.0;
+        if (forced)
+        {
+            result[target] = result[target] with { LevelOverTargetDb = result.Max(l => l.LevelOverTargetDb) - min + extra };
+            threshold = 1_000.0;
+        }
+        else if (scenario == 1 && result.Length > 1)
+        {
+            result[target] = result[target] with { LevelOverTargetDb = loudestOfOthers - depth };
+            deadId = result[target].ChannelId;
+        }
+
+        return new GainCase(min, max, step, result, adjust, threshold, forced, deadId);
+    }
 
     private static Gen<TargetCase> ParametricCase() =>
         from boost in Uniform(0.0, 15.0)
