@@ -3,7 +3,9 @@ import type { MeasurementDto } from '../measurement/mapping';
 import type { AudioSelection, SweepSettings } from '../measurement/sweepSettings';
 import { CAR_SPEAKER_SEQUENCE } from '../measurement/speakerSequence';
 import { buildCaptureRequest } from '../measurement/sweepSettings';
-import type { BaselineRequest, Channel, Profile, ProfileSelection, Round, Setup, Target, Verdict } from './types';
+import type {
+  AbDto, BaselineRequest, Channel, Profile, ProfileSelection, Round, Setup, Target, Verdict, VerifyDto, VerifyRequest
+} from './types';
 
 const base = 'http://127.0.0.1:5050/api';
 type Problem = { mensagem?: string; detail?: string; message?: string };
@@ -64,6 +66,12 @@ export const wizardApi = {
       ...sweep, LowFrequencyHz: ch.role === 'Subwoofer' ? 10 : settings.lowFreq,
       Canal: ch.channelId, Ponto: pointId, Rodada: round.id,
     }));
+  },
+  verify: (input: VerifyRequest, signal: AbortSignal) =>
+    request<VerifyDto>('/verify', signal, JSON.stringify(input)),
+  variantsAb: (roundId: string, appliedConfigVersionId: string, signal: AbortSignal) => {
+    const query = new URLSearchParams({ roundId, appliedConfigVersionId });
+    return request<AbDto>('/variants/ab?' + query, signal);
   },
   importRew: (ch: Channel, pointId: string, round: Round, file: File, signal: AbortSignal) => {
     const query = new URLSearchParams({ channelId: ch.channelId, role: ch.role, side: ch.side, pointId, roundId: round.id });
