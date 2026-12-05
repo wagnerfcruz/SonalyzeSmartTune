@@ -190,6 +190,72 @@ public static class LevelPlanner
             Array.AsReadOnly(messages.ToArray()));
     }
 
+    /// <summary>
+    /// The level of <paramref name="channel"/> over <paramref name="target"/> (design C5): per point, the 1/f-weighted energy
+    /// mean of response ÷ target in the channel's level band (<see cref="LevelBands.For"/>); then the median over the points
+    /// that have enough data. The 1/f-weighted median in dB is read alongside, so a level pulled up by a peak can be told.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException">The channel's points are malformed.</exception>
+    public static ChannelLevelReading MeasureLevel(LevelChannelInput channel, TargetCurve target, LevelPlanOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        LevelPointResponse[] points = ValidatePoints(channel);
+
+        LevelBandChoice choice = LevelBands.For(channel.Role, channel.HighPass, channel.LowPass, target, options.GuardOctaves);
+        if (choice.Band is not { } band)
+        {
+            return new ChannelLevelReading(channel.ChannelId, null, null, null, 0, LevelCodes.NoData, choice.Fallback);
+        }
+
+        var energies = new List<double>();
+        var medians = new List<double>();
+        bool silent = false;
+        foreach (LevelPointResponse point in points)
+        {
+            BandEnergy reading = LevelEnergy.Read(point.Spectrum, target, band.LowHz, band.HighHz, options.MinWeightCoverage);
+            if (reading.EnergyDb is { } energy)
+            {
+                energies.Add(energy);
+                medians.Add(reading.MedianDb ?? energy);
+            }
+            else
+            {
+                silent |= reading.Silent;
+            }
+        }
+
+        return energies.Count == 0
+            ? new ChannelLevelReading(
+                channel.ChannelId, band, null, null, 0, silent ? LevelCodes.NoSignal : LevelCodes.NoData, choice.Fallback)
+            : new ChannelLevelReading(
+                channel.ChannelId, band, Median(energies), Median(medians), energies.Count, null, choice.Fallback);
+    }
+
+    internal static LevelPointResponse[] ValidatePoints(LevelChannelInput channel)
+    {
+        if (string.IsNullOrWhiteSpace(channel.ChannelId) || channel.Points is null)
+        {
+            throw new ArgumentException("A channel needs an id and a list of points.", nameof(channel));
+        }
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (LevelPointResponse? point in channel.Points)
+        {
+            if (point is null || string.IsNullOrWhiteSpace(point.PointId) || !ids.Add(point.PointId) ||
+                point.Spectrum?.Bins is null || !double.IsFinite(point.Spectrum.BinWidthHz) || !(point.Spectrum.BinWidthHz > 0.0))
+            {
+                throw new ArgumentException(
+                    $"Channel '{channel.ChannelId}' has a point without its own id or without a usable spectrum.", nameof(channel));
+            }
+        }
+
+        return channel.Points.OrderBy(point => point.PointId, StringComparer.Ordinal).ToArray();
+    }
+
     private static ChannelLevel[] Validate(IReadOnlyList<ChannelLevel> levels)
     {
         if (levels.Count == 0)

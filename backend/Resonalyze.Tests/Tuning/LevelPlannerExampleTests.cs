@@ -267,3 +267,156 @@ public class LevelPlannerGainTests
         Assert.Throws<ArgumentException>(() => LevelPlanner.PlanGains(car, 0.0, LevelAcoustics.Grid(-20.0, -1.0, 0.5)));
     }
 }
+
+/// <summary>How a channel's level over the target is read (design C5): the 1/f-weighted energy mean, against oracles that
+/// integrate the analytic response over ln f.</summary>
+public class LevelPlannerMeasureTests
+{
+    private static readonly TargetCurve Flat = TargetCurve.CreateParametric(0.0, 0.0).Curve!;
+    private static readonly LevelPlanOptions Options = new();
+
+    private static FilterSetting Lr24(double hz) => new(CrossoverFilterFamily.LinkwitzRiley, 24, hz);
+
+    private static LevelChannelInput Channel(
+        string id, ChannelRole role, FilterSetting? hp, FilterSetting? lp, params LevelSpectrum[] spectra) =>
+        new(id, role, role == ChannelRole.Subwoofer ? ChannelSide.Mono : ChannelSide.Left, hp, lp, 0.0,
+            spectra.Select((s, i) => new LevelPointResponse($"p{i + 1}", s)).ToArray());
+
+    [Fact]
+    public void ResponseShiftedFromTheTarget_ReadsExactlyTheShift_WhateverItsPhase()
+    {
+        TargetCurve target = TargetCurve.CreateParametric(8.0, -2.0).Curve!;
+        LevelSpectrum shifted = LevelAcoustics.Spectrum(0.5, 4_001, hz => target.LevelAt(hz) + 3.7, hz => hz / 37.0);
+
+        ChannelLevelReading reading = LevelPlanner.MeasureLevel(
+            Channel("mb-l", ChannelRole.Midbass, Lr24(70.0), Lr24(300.0), shifted), target, Options);
+
+        Assert.Null(reading.ExclusionCode);
+        Assert.InRange(reading.EnergyLevelDb!.Value - 3.7, -1e-9, 1e-9);
+        Assert.InRange(reading.MedianLevelDb!.Value - 3.7, -1e-9, 1e-9);
+        Assert.Equal(1, reading.PointsUsed);
+    }
+
+    [Fact]
+    public void ModalPeakInTheSub_RaisesTheEnergyLevel_AndIsToldApartByTheMedian()
+    {
+        // A +10 dB cabin mode at 50 Hz, Q 5, on a sub 4 dB over the target, read over 30–80 Hz.
+        Func<double, double> response = hz => 4.0 + LevelAcoustics.PeakingDb(hz, 50.0, 10.0, 5.0);
+        LevelSpectrum spectrum = LevelAcoustics.Spectrum(0.25, 4_001, hz => response(hz));
+
+        ChannelLevelReading reading = LevelPlanner.MeasureLevel(
+            Channel("sub", ChannelRole.Subwoofer, null, Lr24(125.0), spectrum), Flat, Options);
+
+        double oracle = LevelAcoustics.EnergyMeanDb(hz => Math.Pow(10.0, response(hz) / 10.0), 30.0, 80.0);
+        Assert.Equal(new LevelBand(30.0, 80.0), reading.Band);
+        Assert.InRange(reading.EnergyLevelDb!.Value - oracle, -0.02, 0.02);
+        Assert.InRange(oracle, 7.9, 8.1);
+        Assert.InRange(reading.MedianLevelDb!.Value, 5.5, 5.7);
+        Assert.True(reading.EnergyLevelDb.Value - reading.MedianLevelDb.Value > Options.PeakBiasInfoDb);
+    }
+
+    [Fact]
+    public void NarrowCancellationNotch_BarelyMovesTheEnergyLevel()
+    {
+        // A cancellation that reaches zero at 160 Hz, Q 25, in a midbass 1.5 dB over the target (band 99–212 Hz).
+        Func<double, double> power = hz => Math.Pow(10.0, 1.5 / 10.0) * LevelAcoustics.NotchPower(hz, 160.0, 25.0);
+        LevelSpectrum spectrum = LevelAcoustics.PowerSpectrum(0.25, 4_001, power);
+
+        ChannelLevelReading reading = LevelPlanner.MeasureLevel(
+            Channel("mb-l", ChannelRole.Midbass, Lr24(70.0), Lr24(300.0), spectrum), Flat, Options);
+
+        double oracle = LevelAcoustics.EnergyMeanDb(power, 70.0 * Math.Sqrt(2.0), 300.0 / Math.Sqrt(2.0));
+        Assert.InRange(reading.EnergyLevelDb!.Value - oracle, -0.02, 0.02);
+        Assert.InRange(1.5 - reading.EnergyLevelDb.Value, 0.0, 0.5);
+    }
+
+    [Fact]
+    public void EnergyMean_IsGainBalanceEngineWeightedBandLevel_WhenNoBinIsMissing()
+    {
+        const double width = 48_000.0 / 32_768.0;
+        LevelSpectrum spectrum = LevelAcoustics.Spectrum(width, 16_385, hz => 3.0 * Math.Sin(Math.Log(hz)));
+        var power = spectrum.Bins.Select(b => b is { } v ? (v.Real * v.Real) + (v.Imaginary * v.Imaginary) : 0.0).ToArray();
+
+        ChannelLevelReading reading = LevelPlanner.MeasureLevel(
+            Channel("mid-l", ChannelRole.Midrange, Lr24(300.0), Lr24(3_500.0), spectrum), Flat, Options);
+
+        LevelBand band = reading.Band!.Value;
+        double engine = GainBalanceEngine.WeightedBandLevelDb(power, width, band.LowHz, band.HighHz);
+        Assert.InRange(reading.EnergyLevelDb!.Value - engine, -1e-9, 1e-9);
+    }
+
+    [Fact]
+    public void MissingBins_AreLeftOut_UntilLessThanHalfTheBandCarriesData()
+    {
+        // Band 99–212 Hz: bins at 100–130 Hz missing is a third of the 1/f weight; 100–180 Hz missing is most of it.
+        LevelSpectrum someMissing = LevelAcoustics.Spectrum(0.25, 4_001, hz => hz is > 100.0 and < 130.0 ? null : 2.0);
+        LevelSpectrum mostMissing = LevelAcoustics.Spectrum(0.25, 4_001, hz => hz is > 100.0 and < 180.0 ? null : 2.0);
+
+        ChannelLevelReading some = LevelPlanner.MeasureLevel(
+            Channel("mb-l", ChannelRole.Midbass, Lr24(70.0), Lr24(300.0), someMissing), Flat, Options);
+        ChannelLevelReading most = LevelPlanner.MeasureLevel(
+            Channel("mb-l", ChannelRole.Midbass, Lr24(70.0), Lr24(300.0), mostMissing), Flat, Options);
+
+        Assert.InRange(some.EnergyLevelDb!.Value - 2.0, -1e-9, 1e-9);
+        Assert.Null(most.EnergyLevelDb);
+        Assert.Equal(LevelCodes.NoData, most.ExclusionCode);
+    }
+
+    [Fact]
+    public void SilentPointsAndPointsWithoutData_GiveNoLevel_AndSaySo()
+    {
+        LevelSpectrum silent = LevelAcoustics.PowerSpectrum(0.25, 4_001, _ => 0.0);
+        LevelSpectrum empty = LevelAcoustics.Spectrum(0.25, 4_001, _ => null);
+
+        ChannelLevelReading quiet = LevelPlanner.MeasureLevel(
+            Channel("sub", ChannelRole.Subwoofer, null, Lr24(80.0), silent), Flat, Options);
+        ChannelLevelReading none = LevelPlanner.MeasureLevel(
+            Channel("sub", ChannelRole.Subwoofer, null, Lr24(80.0), empty), Flat, Options);
+
+        Assert.Equal(LevelCodes.NoSignal, quiet.ExclusionCode);
+        Assert.Equal(LevelCodes.NoData, none.ExclusionCode);
+        Assert.Null(quiet.EnergyLevelDb);
+        Assert.Equal(0, none.PointsUsed);
+    }
+
+    [Fact]
+    public void LevelIsTheMedianOverThePoints_SoOnePointInAModeDoesNotSetIt()
+    {
+        ChannelLevelReading reading = LevelPlanner.MeasureLevel(
+            Channel("mb-l", ChannelRole.Midbass, Lr24(70.0), Lr24(300.0),
+                LevelAcoustics.Spectrum(0.25, 4_001, _ => 1.0),
+                LevelAcoustics.Spectrum(0.25, 4_001, _ => 2.0),
+                LevelAcoustics.Spectrum(0.25, 4_001, _ => 9.0)),
+            Flat, Options);
+
+        Assert.InRange(reading.EnergyLevelDb!.Value - 2.0, -1e-9, 1e-9);
+        Assert.Equal(3, reading.PointsUsed);
+    }
+
+    [Fact]
+    public void NarrowSubBand_IsReadOnTheCornersAndFlagged()
+    {
+        ChannelLevelReading reading = LevelPlanner.MeasureLevel(
+            Channel("sub", ChannelRole.Subwoofer, null, Lr24(45.0), LevelAcoustics.Spectrum(0.25, 4_001, _ => 0.0)),
+            Flat, Options);
+
+        Assert.True(reading.BandFallback);
+        Assert.Equal(new LevelBand(30.0, 45.0), reading.Band);
+        Assert.InRange(reading.EnergyLevelDb!.Value, -1e-9, 1e-9);
+    }
+
+    [Fact]
+    public void MalformedPoints_AreProgrammingErrors()
+    {
+        LevelSpectrum spectrum = LevelAcoustics.Spectrum(0.25, 4_001, _ => 0.0);
+        var duplicate = new LevelChannelInput("mb-l", ChannelRole.Midbass, ChannelSide.Left, null, null, 0.0,
+            [new LevelPointResponse("p1", spectrum), new LevelPointResponse("p1", spectrum)]);
+        var badWidth = new LevelChannelInput("mb-l", ChannelRole.Midbass, ChannelSide.Left, null, null, 0.0,
+            [new LevelPointResponse("p1", spectrum with { BinWidthHz = 0.0 })]);
+
+        Assert.Throws<ArgumentException>(() => LevelPlanner.MeasureLevel(duplicate, Flat, Options));
+        Assert.Throws<ArgumentException>(() => LevelPlanner.MeasureLevel(badWidth, Flat, Options));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            LevelPlanner.MeasureLevel(duplicate, Flat, Options with { MinWeightCoverage = 0.0 }));
+    }
+}

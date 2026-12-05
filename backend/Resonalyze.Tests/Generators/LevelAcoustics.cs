@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 
 namespace Resonalyze.Tests.Generators;
@@ -76,6 +77,66 @@ public static class LevelAcoustics
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>The analog RBJ peaking filter's level: |H|² = ((1 − Ω²)² + (AΩ/Q)²) / ((1 − Ω²)² + (Ω/(AQ))²).</summary>
+    public static double PeakingDb(double frequencyHz, double centerHz, double gainDb, double q)
+    {
+        double a = Math.Pow(10.0, gainDb / 40.0);
+        var s = new Complex(0.0, frequencyHz / centerHz);
+        Complex h = ((s * s) + (s * (a / q)) + 1.0) / ((s * s) + (s / (a * q)) + 1.0);
+        return 20.0 * Math.Log10(h.Magnitude);
+    }
+
+    /// <summary>A notch, |H|² = (1 − Ω²)² / ((1 − Ω²)² + (Ω/Q)²): a cancellation that reaches zero at its centre.</summary>
+    public static double NotchPower(double frequencyHz, double centerHz, double q)
+    {
+        double w = frequencyHz / centerHz;
+        double d = (1.0 - (w * w)) * (1.0 - (w * w));
+        return d / (d + ((w / q) * (w / q)));
+    }
+
+    /// <summary>The energy mean of 10^(deviation/10) over [low, high] in ln f, by the midpoint rule on a fine grid.</summary>
+    public static double EnergyMeanDb(Func<double, double> powerRatio, double lowHz, double highHz, int steps = 400_000)
+    {
+        double a = Math.Log(lowHz);
+        double b = Math.Log(highHz);
+        double sum = 0.0;
+        for (int i = 0; i < steps; i++)
+        {
+            sum += powerRatio(Math.Exp(a + ((b - a) * (i + 0.5) / steps)));
+        }
+
+        return 10.0 * Math.Log10(sum / steps);
+    }
+
+    /// <summary>A linear-bin spectrum whose bin k at k·width has the magnitude 10^(level/20) and the given phase; a null
+    /// level is a null bin, and bin 0 is always null.</summary>
+    public static LevelSpectrum Spectrum(
+        double binWidthHz, int count, Func<double, double?> levelDb, Func<double, double>? phaseRad = null)
+    {
+        var bins = new Complex?[count];
+        for (int k = 1; k < count; k++)
+        {
+            double hz = k * binWidthHz;
+            bins[k] = levelDb(hz) is { } db
+                ? Complex.FromPolarCoordinates(Math.Pow(10.0, db / 20.0), phaseRad?.Invoke(hz) ?? 0.0)
+                : null;
+        }
+
+        return new LevelSpectrum(binWidthHz, Array.AsReadOnly(bins));
+    }
+
+    /// <summary>A linear-bin spectrum with the given power ratio per frequency (0 allowed).</summary>
+    public static LevelSpectrum PowerSpectrum(double binWidthHz, int count, Func<double, double> power)
+    {
+        var bins = new Complex?[count];
+        for (int k = 1; k < count; k++)
+        {
+            bins[k] = new Complex(Math.Sqrt(power(k * binWidthHz)), 0.0);
+        }
+
+        return new LevelSpectrum(binWidthHz, Array.AsReadOnly(bins));
     }
 
     /// <summary>A device grid with the given output-gain range; the other facts are the STEG's.</summary>
