@@ -129,6 +129,18 @@ public static class LevelAcoustics
         return (Within(highPassHz ?? 0.0, lowPassHz ?? double.PositiveInfinity), true);
     }
 
+    /// <summary>The ISO bands, by index, that a level band owns: at least half of their 1/f weight, inside 20 Hz–20 kHz, lies
+    /// in [<paramref name="lowHz"/>, <paramref name="highHz"/>].</summary>
+    public static int[] OwnBandsOf(double lowHz, double highHz) => Enumerable.Range(0, 31).Where(n =>
+    {
+        (_, double low, double high) = IsoBand(n);
+        low = Math.Max(low, 20.0);
+        high = Math.Min(high, 20_000.0);
+        double from = Math.Max(low, lowHz);
+        double to = Math.Min(high, highHz);
+        return to > from && Math.Log(to / from) >= (0.5 * Math.Log(high / low)) - 1e-12;
+    }).ToArray();
+
     /// <summary>The energy mean of 10^(deviation/10) over [low, high] in ln f, by the midpoint rule on a fine grid.</summary>
     public static double EnergyMeanDb(Func<double, double> powerRatio, double lowHz, double highHz, int steps = 400_000)
     {

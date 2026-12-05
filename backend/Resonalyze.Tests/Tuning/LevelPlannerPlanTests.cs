@@ -73,6 +73,112 @@ public class LevelPlannerPlanTests
     private static LevelPlanRequest Request(IEnumerable<LevelChannelInput> channels, LevelPlanOptions? options = null) =>
         new(channels.ToArray(), Flat, Steg, options ?? new LevelPlanOptions());
 
+    private static int[] OwnBands(Way way)
+    {
+        (double low, double high) = LevelAcoustics.LevelBandOf(
+            way.Role == ChannelRole.Subwoofer, way.HighPass?.FrequencyHz, way.LowPass?.FrequencyHz).Band!.Value;
+        return LevelAcoustics.OwnBandsOf(low, high);
+    }
+
+    /// <summary>A way with an ideal crossover at 70 Hz: <paramref name="value"/> on its side of it, nothing on the other. Its
+    /// level band reads exactly |value|, and a sum reads exactly what its members add up to.</summary>
+    private static LevelChannelInput Brick(string id, ChannelRole role, ChannelSide side, Complex value)
+    {
+        bool sub = role == ChannelRole.Subwoofer;
+        return new LevelChannelInput(
+            id, role, side, sub ? null : Lr24(70.0), sub ? Lr24(70.0) : null, 0.0,
+            [new LevelPointResponse("p1", LevelAcoustics.ComplexSpectrum(Width, Count, hz => (hz < 70.0) == sub ? value : Complex.Zero))]);
+    }
+
+    private static LevelChannelInput BrickSub => Brick("sub", ChannelRole.Subwoofer, ChannelSide.Mono, Complex.One);
+
+    [Fact]
+    public void StereoFrontSumsThreeDbOverAMonoSub_SoTheSuggestionIsPlusThree_AndThePlanKeepsItsAdjustment()
+    {
+        // Left and right a quarter of a turn apart add as powers, +3.01 dB, at every frequency above 70 Hz.
+        LevelChannelInput[] car =
+        [
+            BrickSub,
+            Brick("mid-l", ChannelRole.Midrange, ChannelSide.Left, Complex.One),
+            Brick("mid-r", ChannelRole.Midrange, ChannelSide.Right, Complex.ImaginaryOne),
+        ];
+
+        LevelPlanResult result = LevelPlanner.Plan(Request(car));
+
+        LevelReport report = result.Report!;
+        Assert.All(report.Gains, gain => Assert.Equal(0.0, gain.GainDb));
+        Assert.InRange(report.SubLevelOverTargetDb!.Value, -1e-9, 1e-9);
+        Assert.Equal(3.0, report.SuggestedSubAdjustDb);
+
+        // The sub's own bands, 31.5 and 40 Hz, sit 3.01 dB under the front's in the system table.
+        Assert.InRange(report.Residual.SystemDeviationDb[2]!.Value + 3.0103, -0.001, 0.001);
+        Assert.InRange(report.Residual.SystemDeviationDb[3]!.Value + 3.0103, -0.001, 0.001);
+        WizardMessage advice = result.Messages.Single(m => m.Code == LevelCodes.SubAdjustSuggested);
+        Assert.Equal(WizardMessageSeverity.Info, advice.Severity);
+        Assert.Contains("as bandas do sub ficam 3,01 dB abaixo das bandas da frente", advice.Message);
+        Assert.Contains("Sugestão: ajuste do sub em +3 dB (o plano usou 0 dB).", advice.Message);
+        Assert.DoesNotContain("limite", advice.Message);
+        Assert.Contains("Sugestão de ajuste do sub: +3 dB", result.Log);
+    }
+
+    [Fact]
+    public void Suggestion_DoesNotDependOnTheAdjustmentApplied_AndIsSilentOnceItIsApplied()
+    {
+        LevelChannelInput[] car =
+        [
+            BrickSub,
+            Brick("mid-l", ChannelRole.Midrange, ChannelSide.Left, Complex.One),
+            Brick("mid-r", ChannelRole.Midrange, ChannelSide.Right, Complex.ImaginaryOne),
+        ];
+
+        LevelPlanResult raised = LevelPlanner.Plan(Request(car, new LevelPlanOptions(SubAdjustDb: 2.0)));
+        LevelPlanResult applied = LevelPlanner.Plan(Request(car, new LevelPlanOptions(SubAdjustDb: 3.0)));
+
+        // +2 dB applied leaves 1.01 dB to go: the suggestion is still +3 dB.
+        Assert.Equal(3.0, raised.Report!.SuggestedSubAdjustDb);
+        Assert.Contains("(o plano usou +2 dB)", raised.Messages.Single(m => m.Code == LevelCodes.SubAdjustSuggested).Message);
+        Assert.Equal(3.0, applied.Report!.SuggestedSubAdjustDb);
+        Assert.DoesNotContain(applied.Messages, m => m.Code == LevelCodes.SubAdjustSuggested);
+        Assert.Equal(-3.0, applied.Report.Gains.Single(g => g.ChannelId == "mid-l").GainDb);
+    }
+
+    [Fact]
+    public void CoherentFronts_AskForMore_AndTheSuggestionStopsAtSixDb()
+    {
+        LevelChannelInput left = Brick("mid-l", ChannelRole.Midrange, ChannelSide.Left, Complex.One);
+        LevelChannelInput right = Brick("mid-r", ChannelRole.Midrange, ChannelSide.Right, Complex.One);
+        LevelChannelInput centre = Brick("mid-c", ChannelRole.Midrange, ChannelSide.Mono, Complex.One);
+
+        LevelPlanResult pair = LevelPlanner.Plan(Request([BrickSub, left, right]));
+        LevelPlanResult three = LevelPlanner.Plan(Request([BrickSub, left, right, centre]));
+
+        // Two in phase add +6.02 dB, which rounds to the limit; three add +9.54 dB, which the limit cuts and says so.
+        Assert.Equal(6.0, pair.Report!.SuggestedSubAdjustDb);
+        WizardMessage two = pair.Messages.Single(m => m.Code == LevelCodes.SubAdjustSuggested);
+        Assert.Contains("ficam 6,02 dB abaixo", two.Message);
+        Assert.DoesNotContain("limite", two.Message);
+        Assert.Equal(6.0, three.Report!.SuggestedSubAdjustDb);
+        WizardMessage many = three.Messages.Single(m => m.Code == LevelCodes.SubAdjustSuggested);
+        Assert.Contains("ficam 9,54 dB abaixo", many.Message);
+        Assert.Contains("A diferença pediria +9,54 dB; a sugestão fica no limite de ±6 dB.", many.Message);
+    }
+
+    [Fact]
+    public void MonoFrontOrNoSub_SuggestsNothingNew()
+    {
+        LevelPlanResult mono = LevelPlanner.Plan(Request([BrickSub, Brick("mid-l", ChannelRole.Midrange, ChannelSide.Left, Complex.One)]));
+        LevelPlanResult noSub = LevelPlanner.Plan(Request([
+            Brick("mid-l", ChannelRole.Midrange, ChannelSide.Left, Complex.One),
+            Brick("mid-r", ChannelRole.Midrange, ChannelSide.Right, Complex.ImaginaryOne),
+        ]));
+
+        Assert.Equal(0.0, mono.Report!.SuggestedSubAdjustDb);
+        Assert.DoesNotContain(mono.Messages, m => m.Code == LevelCodes.SubAdjustSuggested);
+        Assert.Null(noSub.Report!.SuggestedSubAdjustDb);
+        Assert.DoesNotContain(noSub.Messages, m => m.Code == LevelCodes.SubAdjustSuggested);
+        Assert.Contains("Sugestão de ajuste do sub: sem dado", noSub.Log);
+    }
+
     [Fact]
     public void FlatCarWithComplementaryCrossovers_LandsEveryWayOnTheTarget_AndTheTableReadsWhatTheSumIs()
     {
@@ -128,8 +234,18 @@ public class LevelPlannerPlanTests
             Assert.InRange(report.Residual.SystemDeviationDb[n]!.Value - (oracle[n] - leveling), -0.05, 0.05);
         }
 
-        WizardMessage only = Assert.Single(result.Messages);
-        Assert.Equal(LevelCodes.RecheckUnavailable, only.Code);
+        // The suggested sub adjustment, from the oracle's table: the front's bands less the sub's, by their medians.
+        int[] subBands = OwnBands(Car[0]);
+        int[] frontBands = OwnBands(Car[1]).Union(OwnBands(Car[2])).Except(subBands).ToArray();
+        double below = LevelAcoustics.Median(frontBands.Select(n => oracle[n] - leveling)) -
+                       LevelAcoustics.Median(subBands.Select(n => oracle[n] - leveling));
+        double suggested = Math.Clamp(Math.Round(below / 0.5, MidpointRounding.AwayFromZero) * 0.5, -6.0, 6.0);
+        Assert.Equal(suggested, report.SuggestedSubAdjustDb);
+        string[] codes = suggested == 0.0
+            ? [LevelCodes.RecheckUnavailable]
+            : [LevelCodes.SubAdjustSuggested, LevelCodes.RecheckUnavailable];
+        Assert.Equal(codes, result.Messages.Select(m => m.Code));
+        WizardMessage only = result.Messages[^1];
         Assert.Equal(WizardMessageSeverity.Warning, only.Severity);
         Assert.Contains("pelo canal mid-l", result.Log);
         Assert.Contains("ganho -4 dB", result.Log);
@@ -257,7 +373,8 @@ public class LevelPlannerPlanTests
         Assert.Equal(new Dictionary<string, double> { ["mid-l"] = 0.0, ["sub"] = -4.0, ["tw-l"] = -2.5 }, evaluator.Asked[1]);
         JunctionRecheck recheck = Assert.Single(result.Report!.Rechecks);
         Assert.True(recheck.MarginDropExceeded);
-        Assert.Equal(LevelCodes.RecheckMargin, Assert.Single(result.Messages).Code);
+        Assert.Equal(LevelCodes.RecheckMargin, Assert.Single(result.Messages, m => m.Severity == WizardMessageSeverity.Warning).Code);
+        Assert.DoesNotContain(result.Messages, m => m.Code == LevelCodes.RecheckUnavailable);
         Assert.Contains("Junções reavaliadas: 1; 1 com aviso.", result.Log);
     }
 

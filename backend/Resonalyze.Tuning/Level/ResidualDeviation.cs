@@ -29,20 +29,28 @@ public static class ResidualDeviation
         ArgumentNullException.ThrowIfNull(target);
         LevelPointResponse[] points = LevelPlanner.ValidatePoints(channel);
         var deviations = new double?[ThirdOctaveBands.Count];
+        foreach ((ThirdOctaveBand iso, double from, double to) in OwnBands(band))
+        {
+            deviations[iso.Index] = MedianOver(points.Select(point => point.Spectrum), target, from, to, minWeightCoverage);
+        }
+
+        return Level(deviations, _ => true);
+    }
+
+    /// <summary>The ISO bands that are a level band's own — at least <see cref="BandMembership"/> of their 1/f weight lies
+    /// in it — each with the part of it inside the level band.</summary>
+    internal static IEnumerable<(ThirdOctaveBand Band, double FromHz, double ToHz)> OwnBands(LevelBand band)
+    {
         foreach (ThirdOctaveBand iso in ThirdOctaveBands.All)
         {
             (double low, double high) = ThirdOctaveBands.Support(iso);
             double from = Math.Max(low, band.LowHz);
             double to = Math.Min(high, band.HighHz);
-            if (!(to > from) || Math.Log(to / from) < (BandMembership * Math.Log(high / low)) - 1e-12)
+            if (to > from && Math.Log(to / from) >= (BandMembership * Math.Log(high / low)) - 1e-12)
             {
-                continue;
+                yield return (iso, from, to);
             }
-
-            deviations[iso.Index] = MedianOver(points.Select(point => point.Spectrum), target, from, to, minWeightCoverage);
         }
-
-        return Level(deviations, _ => true);
     }
 
     /// <summary>

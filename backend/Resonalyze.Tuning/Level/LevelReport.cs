@@ -48,11 +48,17 @@ public sealed record ResidualTable(
 /// <summary>The level planner's report (Req. 18, design C5).</summary>
 /// <param name="Gains">One line per front and subwoofer channel, in ordinal id order; rear fill is the rear planner's.</param>
 /// <param name="SubLevelOverTargetDb">Where the subwoofer lands over the anchored target; null without a live one.</param>
+/// <param name="SuggestedSubAdjustDb">The subwoofer adjustment that would put the subwoofer's bands at the front's level in
+/// the summed system: each channel alone is on the target, but at the seat the front sums its two sides and the subwoofer
+/// is one. It is the adjustment applied plus the median of the system's front bands less the median of its subwoofer
+/// bands, limited to ±6 dB and on the profile's gain step. A suggestion only: the plan keeps the adjustment it was given.
+/// Null without a live subwoofer, or without system data in its bands or in the front's.</param>
 /// <param name="Rechecks">The junctions before and after the gains; empty when no evaluator was given.</param>
 /// <param name="Residual">The residual deviation table.</param>
 public sealed record LevelReport(
     IReadOnlyList<ChannelGain> Gains,
     double? SubLevelOverTargetDb,
+    double? SuggestedSubAdjustDb,
     IReadOnlyList<JunctionRecheck> Rechecks,
     ResidualTable Residual);
 
@@ -84,6 +90,7 @@ public sealed record LevelPlanResult(
 public static class LevelCodes
 {
     public const string SubAdjustClamped = "SUB_ADJUST_CLAMPED";
+    public const string SubAdjustSuggested = "LEVEL_SUB_ADJUST_SUGGESTED";
     public const string CutBeyondRange = "LEVEL_CUT_BEYOND_RANGE";
     public const string ChannelDead = "LEVEL_CHANNEL_DEAD";
     public const string NoData = "LEVEL_NO_DATA";

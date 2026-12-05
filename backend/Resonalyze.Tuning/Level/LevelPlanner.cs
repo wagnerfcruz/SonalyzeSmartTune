@@ -162,6 +162,21 @@ public static class LevelPlanner
         var memberGains = members.ToDictionary(
             channel => channel.ChannelId, channel => decisions[channel.ChannelId].GainDb, StringComparer.Ordinal);
         IReadOnlyList<double?> system = ResidualDeviation.SystemBands(members, memberGains, request.Target, options, messages);
+        SubSuggestion? suggestion = SuggestSubAdjust(gains, system, plan.SubAdjustAppliedDb, request.Profile.Grid.Gain.StepDb);
+        if (suggestion is { } advice && Math.Abs(advice.SuggestedDb - plan.SubAdjustAppliedDb) > 1e-9)
+        {
+            string side = advice.SubBelowFrontDb >= 0.0 ? "abaixo" : "acima";
+            string limit = advice.Limited
+                ? $" A diferença pediria {SignedDb(advice.UnlimitedDb)} dB; a sugestão fica no limite de ±{Db(MaxSubAdjustDb)} dB."
+                : string.Empty;
+            messages.Add(new WizardMessage(
+                LevelCodes.SubAdjustSuggested,
+                WizardMessageSeverity.Info,
+                $"Na soma do sistema, as bandas do sub ficam {Db(Math.Abs(advice.SubBelowFrontDb))} dB {side} das bandas da " +
+                "frente (mediana por banda de 1/3 de oitava): cada canal sozinho está no alvo, mas no ponto de escuta a frente " +
+                $"soma os dois lados e o sub é um só. Sugestão: ajuste do sub em {SignedDb(advice.SuggestedDb)} dB (o plano usou " +
+                $"{SignedDb(plan.SubAdjustAppliedDb)} dB).{limit}"));
+        }
 
         IReadOnlyList<JunctionRecheck> rechecks;
         if (recheck is null)
@@ -193,9 +208,10 @@ public static class LevelPlanner
         var report = new LevelReport(
             Array.AsReadOnly(gains.ToArray()),
             plan.SubLevelOverTargetDb,
+            suggestion?.SuggestedDb,
             rechecks,
             new ResidualTable(ThirdOctaveBands.NominalCentersHz, new ReadOnlyDictionary<string, IReadOnlyList<double?>>(byChannel), system));
-        WriteLog(log, plan, gains, rechecks, recheck is not null);
+        WriteLog(log, plan, gains, rechecks, recheck is not null, suggestion);
         return new LevelPlanResult(
             LevelPlanStatus.Planned, report, plan.ReferenceLevelDb, Array.AsReadOnly(messages.ToArray()), string.Join('\n', log));
     }
@@ -435,8 +451,43 @@ public static class LevelPlanner
         }
     }
 
+    // The subwoofer adjustment the summed system asks for (see LevelReport.SuggestedSubAdjustDb).
+    private readonly record struct SubSuggestion(double SuggestedDb, double UnlimitedDb, double SubBelowFrontDb, bool Limited);
+
+    private static SubSuggestion? SuggestSubAdjust(
+        IReadOnlyList<ChannelGain> gains, IReadOnlyList<double?> system, double appliedDb, double stepDb)
+    {
+        static HashSet<int> Own(IEnumerable<ChannelGain> channels) => channels
+            .Where(gain => !gain.Excluded && gain.Band is not null)
+            .SelectMany(gain => ResidualDeviation.OwnBands(gain.Band!.Value).Select(own => own.Band.Index))
+            .ToHashSet();
+
+        HashSet<int> sub = Own(gains.Where(gain => gain.Role == ChannelRole.Subwoofer));
+        HashSet<int> front = Own(gains.Where(gain => gain.Role != ChannelRole.Subwoofer));
+        front.ExceptWith(sub);
+        double[] subValues = sub.Where(i => system[i] is not null).Select(i => system[i]!.Value).ToArray();
+        double[] frontValues = front.Where(i => system[i] is not null).Select(i => system[i]!.Value).ToArray();
+        if (subValues.Length == 0 || frontValues.Length == 0)
+        {
+            return null;
+        }
+
+        double below = Median(frontValues) - Median(subValues);
+        double unlimited = appliedDb + below;
+        double limit = StepMath.FloorIndex(MaxSubAdjustDb, stepDb);
+        double nearest = StepMath.NearestIndex(unlimited, stepDb);
+        double index = Math.Clamp(nearest, -limit, limit);
+        double suggested = StepMath.Value(index, stepDb, StepMath.DecimalPlaces(stepDb));
+        return new SubSuggestion(suggested, unlimited, below, index != nearest);
+    }
+
     private static void WriteLog(
-        List<string> log, GainPlan plan, IReadOnlyList<ChannelGain> gains, IReadOnlyList<JunctionRecheck> rechecks, bool rechecked)
+        List<string> log,
+        GainPlan plan,
+        IReadOnlyList<ChannelGain> gains,
+        IReadOnlyList<JunctionRecheck> rechecks,
+        bool rechecked,
+        SubSuggestion? suggestion)
     {
         string anchors = PtBr.List(gains
             .Where(gain => !gain.Excluded && gain.GainDb == 0.0 && gain.PostGainOffsetDb is { } offset && Math.Abs(offset) < 1e-9)
@@ -459,6 +510,10 @@ public static class LevelPlanner
             log.Add($"{gain.ChannelId}: nível {SignedDb(level)} dB sobre o alvo de {Hz(band.LowHz)} a {Hz(band.HighHz)} Hz ({points});{state}");
         }
 
+        log.Add(suggestion is { } advice
+            ? $"Sugestão de ajuste do sub: {SignedDb(advice.SuggestedDb)} dB (na soma, o sub fica {Db(advice.SubBelowFrontDb)} dB " +
+              "abaixo da frente pela mediana das bandas)."
+            : "Sugestão de ajuste do sub: sem dado do sub ou da frente na soma do sistema.");
         log.Add(rechecked
             ? $"Junções reavaliadas: {rechecks.Count}; " +
               $"{rechecks.Count(r => r.MarginDropExceeded || r.DipBelowLimit)} com aviso."
