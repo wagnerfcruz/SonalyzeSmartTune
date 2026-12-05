@@ -1,3 +1,4 @@
+using System.Numerics;
 using Resonalyze.Dsp;
 using Resonalyze.Tests.Generators;
 using Resonalyze.Tuning.Junctions;
@@ -465,5 +466,161 @@ public class LevelPlannerMeasureTests
         Assert.Throws<ArgumentException>(() => LevelPlanner.MeasureLevel(badWidth, Flat, Options));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             LevelPlanner.MeasureLevel(duplicate, Flat, Options with { MinWeightCoverage = 0.0 }));
+    }
+}
+
+/// <summary>The residual table of a channel and of the system (Req. 18.9), against band energies integrated over ln f.</summary>
+public class LevelPlannerResidualTests
+{
+    private static readonly TargetCurve Flat = TargetCurve.CreateParametric(0.0, 0.0).Curve!;
+    private const double Width = 48_000.0 / 32_768.0;
+    private const int Count = 16_385;
+
+    private static FilterSetting Lr24(double hz) => new(CrossoverFilterFamily.LinkwitzRiley, 24, hz);
+
+    private static LevelChannelInput Channel(
+        string id, ChannelRole role, FilterSetting? hp, FilterSetting? lp, params (string Point, LevelSpectrum Spectrum)[] points) =>
+        new(id, role, ChannelSide.Left, hp, lp, 0.0, points.Select(p => new LevelPointResponse(p.Point, p.Spectrum)).ToArray());
+
+    private static (double From, double To) ReadOn(int n, LevelBand band)
+    {
+        (_, double low, double high) = LevelAcoustics.IsoBand(n);
+        return (Math.Max(Math.Max(low, 20.0), band.LowHz), Math.Min(Math.Min(high, 20_000.0), band.HighHz));
+    }
+
+    [Fact]
+    public void ShiftedChannel_ReadsZeroOnItsOwnBands_AndNothingOnTheOthers()
+    {
+        LevelBand band = LevelBands.For(ChannelRole.Midbass, Lr24(70.0), Lr24(300.0), Flat).Band!.Value;
+        LevelChannelInput channel = Channel("mb-l", ChannelRole.Midbass, Lr24(70.0), Lr24(300.0),
+            ("p1", LevelAcoustics.Spectrum(0.25, 4_001, _ => 6.5)));
+
+        IReadOnlyList<double?> residual = ResidualDeviation.ChannelBands(channel, band, Flat);
+
+        // 99–212 Hz holds at least half of the 100, 125, 160 and 200 Hz bands.
+        int[] own = [7, 8, 9, 10];
+        for (int n = 0; n < ThirdOctaveBands.Count; n++)
+        {
+            Assert.Equal(own.Contains(n), residual[n].HasValue);
+        }
+
+        Assert.All(own, n => Assert.InRange(residual[n]!.Value, -1e-9, 1e-9));
+    }
+
+    [Fact]
+    public void ModalPeakInTheSub_ShowsInItsBand_AsTheIntegratedEnergySays()
+    {
+        Func<double, double> power = hz => Math.Pow(10.0, (4.0 + LevelAcoustics.PeakingDb(hz, 50.0, 10.0, 5.0)) / 10.0);
+        LevelBand band = new(30.0, 80.0);
+
+        // 0.02 Hz bins read the narrow sub bands (5.5 Hz wide at 31.5 Hz) to within 0.002 dB of the integral; at 0.25 Hz the
+        // bin edges alone move the 40 and 63 Hz bands by about 0.03 dB, which is the reader's grid and not the table's rule.
+        LevelChannelInput sub = Channel("sub", ChannelRole.Subwoofer, null, Lr24(125.0),
+            ("p1", LevelAcoustics.PowerSpectrum(0.02, 5_001, power)));
+
+        IReadOnlyList<double?> residual = ResidualDeviation.ChannelBands(sub, band, Flat);
+
+        int[] own = [2, 3, 4, 5, 6];
+        double[] oracle = own.Select(n =>
+        {
+            (double from, double to) = ReadOn(n, band);
+            return LevelAcoustics.EnergyMeanDb(power, from, to);
+        }).ToArray();
+        double leveling = LevelAcoustics.Median(oracle);
+        for (int i = 0; i < own.Length; i++)
+        {
+            Assert.InRange(residual[own[i]]!.Value - (oracle[i] - leveling), -0.02, 0.02);
+        }
+
+        Assert.True(residual[4]!.Value > 3.0, "the 50 Hz band carries the mode");
+        Assert.Equal(residual[4], own.Select(n => residual[n]).Max());
+    }
+
+    [Fact]
+    public void NarrowCancellation_ReadsASmallBoundedDip_NotAHoleToFill()
+    {
+        Func<double, double> power = hz => Math.Pow(10.0, 1.5 / 10.0) * LevelAcoustics.NotchPower(hz, 160.0, 25.0);
+        LevelBand band = LevelBands.For(ChannelRole.Midbass, Lr24(70.0), Lr24(300.0), Flat).Band!.Value;
+        LevelChannelInput midbass = Channel("mb-l", ChannelRole.Midbass, Lr24(70.0), Lr24(300.0),
+            ("p1", LevelAcoustics.PowerSpectrum(0.25, 4_001, power)));
+
+        IReadOnlyList<double?> residual = ResidualDeviation.ChannelBands(midbass, band, Flat);
+
+        int[] own = [7, 8, 9, 10];
+        double[] oracle = own.Select(n =>
+        {
+            (double from, double to) = ReadOn(n, band);
+            return LevelAcoustics.EnergyMeanDb(power, from, to);
+        }).ToArray();
+        double expected160 = oracle[2] - LevelAcoustics.Median(oracle);
+        Assert.InRange(residual[9]!.Value - expected160, -0.05, 0.05);
+        Assert.InRange(residual[9]!.Value, -3.0, 0.0);
+    }
+
+    private static Complex Lr24Response(CrossoverKind kind, double hz) =>
+        CrossoverFilter.Response(
+            new CrossoverSpec(
+                kind,
+                LowPassEdge: kind == CrossoverKind.LowPass ? new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, 2_000.0, 24) : null,
+                HighPassEdge: kind == CrossoverKind.HighPass ? new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, 2_000.0, 24) : null),
+            hz,
+            192_000);
+
+    private static LevelChannelInput[] Lr24Pair(bool invertUpper, string upperPoint = "p1") =>
+    [
+        Channel("mid-l", ChannelRole.Midrange, null, Lr24(2_000.0),
+            ("p1", LevelAcoustics.ComplexSpectrum(Width, Count, hz => Lr24Response(CrossoverKind.LowPass, hz)))),
+        Channel("tw-l", ChannelRole.Tweeter, Lr24(2_000.0), null,
+            (upperPoint, LevelAcoustics.ComplexSpectrum(Width, Count,
+                hz => (invertUpper ? -1.0 : 1.0) * Lr24Response(CrossoverKind.HighPass, hz)))),
+    ];
+
+    private static readonly Dictionary<string, double> ZeroGains = new() { ["mid-l"] = 0.0, ["tw-l"] = 0.0 };
+
+    [Fact]
+    public void AlignedLr24Pair_SumsFlat_AndAnInvertedOneOpensAHoleAtTheCrossing()
+    {
+        var messages = new List<WizardMessage>();
+
+        IReadOnlyList<double?> aligned = ResidualDeviation.SystemBands(Lr24Pair(false), ZeroGains, Flat, new LevelPlanOptions(), messages);
+        IReadOnlyList<double?> inverted = ResidualDeviation.SystemBands(Lr24Pair(true), ZeroGains, Flat, new LevelPlanOptions(), messages);
+
+        Assert.All(aligned, value => Assert.InRange(value!.Value, -0.05, 0.05));
+        Assert.True(inverted[20]!.Value < -6.0, $"2 kHz band read {inverted[20]} dB");
+        Assert.Empty(messages);
+    }
+
+    [Fact]
+    public void SystemSum_AppliesEachChannelsGain()
+    {
+        var gains = new Dictionary<string, double> { ["mid-l"] = 0.0, ["tw-l"] = -6.02 };
+
+        IReadOnlyList<double?> residual = ResidualDeviation.SystemBands(Lr24Pair(false), gains, Flat, new LevelPlanOptions(), []);
+
+        // The tweeter's half of the sum is 6.02 dB down: 10 kHz against 300 Hz.
+        Assert.InRange(residual[27]!.Value - residual[12]!.Value + 6.02, -0.1, 0.1);
+    }
+
+    [Fact]
+    public void SystemWithoutACommonPointOrWithMixedReads_IsLeftEmptyAndSaidSo()
+    {
+        var noCommon = new List<WizardMessage>();
+        IReadOnlyList<double?> apart = ResidualDeviation.SystemBands(
+            Lr24Pair(false, upperPoint: "p9"), ZeroGains, Flat, new LevelPlanOptions(), noCommon);
+
+        LevelChannelInput[] mixed = Lr24Pair(false);
+        mixed[1] = mixed[1] with
+        {
+            Points = [new LevelPointResponse("p1", LevelAcoustics.Spectrum(Width * 2.0, Count, _ => 0.0))]
+        };
+        var layout = new List<WizardMessage>();
+        IReadOnlyList<double?> mixedRead = ResidualDeviation.SystemBands(mixed, ZeroGains, Flat, new LevelPlanOptions(), layout);
+
+        Assert.All(apart, value => Assert.Null(value));
+        Assert.Equal(LevelCodes.SystemNoCommonPoint, Assert.Single(noCommon).Code);
+        Assert.All(mixedRead, value => Assert.Null(value));
+        WizardMessage warning = Assert.Single(layout);
+        Assert.Equal(LevelCodes.SystemLayout, warning.Code);
+        Assert.Contains("p1", warning.Message);
     }
 }

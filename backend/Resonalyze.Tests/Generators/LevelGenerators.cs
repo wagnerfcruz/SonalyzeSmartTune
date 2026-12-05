@@ -29,6 +29,26 @@ public sealed record GainCase(
     bool ForcedClamp,
     string? DeadId);
 
+/// <summary>One generated residual problem for Property 36: a target (parametric, or imported over the whole Grade_Log), a
+/// channel's filters, a linear-bin layout, one offset per point, a delay for the phase, the band to move and by how much,
+/// and the bands to blank out entirely or in part. Choices are resolved against the channel's own bands by the test.</summary>
+public sealed record ResidualCase(
+    bool ImportedTarget,
+    double BoostDb,
+    double TiltDbPerDecade,
+    double[] TargetHz,
+    double[] TargetDb,
+    double? HighPassHz,
+    double? LowPassHz,
+    int SampleRateHz,
+    int FftSize,
+    double[] OffsetsDb,
+    double DelayMs,
+    int MovedChoice,
+    double MoveDb,
+    int[] BlankChoices,
+    int[] PartialChoices);
+
 /// <summary>FsCheck generators of the level planner's properties.</summary>
 public static class LevelGenerators
 {
@@ -115,6 +135,56 @@ public static class LevelGenerators
         }
 
         return new GainCase(min, max, step, result, adjust, threshold, forced, deadId);
+    }
+
+    public static Arbitrary<ResidualCase> ResidualCases() =>
+        (from imported in Gen.Elements(true, false)
+         from boost in Uniform(0.0, 15.0)
+         from tilt in Uniform(-6.0, 2.0)
+         from targetCount in Gen.Choose(2, 30)
+         from targetInner in Gen.ListOf(targetCount, LogUniform(16.0, 23_000.0))
+         from targetLevels in Gen.ListOf(targetCount + 2, Uniform(-15.0, 15.0))
+         from hpKind in Gen.Choose(0, 2)
+         from hp in LogUniform(40.0, 400.0)
+         from lpKind in Gen.Choose(0, 2)
+         from lp in LogUniform(2_000.0, 16_000.0)
+         from rate in Gen.Elements(48_000, 96_000)
+         from size in Gen.Elements(16_384, 32_768)
+         from pointCount in Gen.Choose(1, 5)
+         from offsets in Gen.ListOf(pointCount, Uniform(-20.0, 20.0))
+         from delay in Uniform(0.0, 20.0)
+         from moved in Gen.Choose(0, 1_000)
+         from magnitude in Uniform(0.5, 12.0)
+         from negative in Gen.Elements(true, false)
+         from blankCount in Gen.Choose(0, 2)
+         from blanks in Gen.ListOf(blankCount, Gen.Choose(0, 1_000))
+         from partialCount in Gen.Choose(0, 3)
+         from partials in Gen.ListOf(partialCount, Gen.Choose(0, 1_000))
+         select Residual(imported, boost, tilt, targetInner.ToArray(), targetLevels.ToArray(),
+             hpKind == 0 ? null : hp, lpKind == 0 ? null : lp, rate, size, offsets.ToArray(), delay, moved,
+             negative ? -magnitude : magnitude, blanks.ToArray(), partials.ToArray()))
+        .ToArbitrary();
+
+    private static ResidualCase Residual(
+        bool imported, double boost, double tilt, double[] inner, double[] levels, double? hp, double? lp, int rate, int size,
+        double[] offsets, double delay, int moved, double move, int[] blanks, int[] partials)
+    {
+        var hz = new List<double> { 15.0, 1_000.0, 24_000.0 };
+        hz.AddRange(inner);
+        hz.Sort();
+        var distinct = new List<double>();
+        foreach (double f in hz)
+        {
+            if (distinct.Count == 0 || f > distinct[^1] * 1.0005)
+            {
+                distinct.Add(f);
+            }
+        }
+
+        distinct[^1] = 24_000.0;
+        double[] db = distinct.Select((_, i) => levels[i % levels.Length]).ToArray();
+        return new ResidualCase(imported, boost, tilt, distinct.ToArray(), db, hp, lp, rate, size, offsets, delay, moved,
+            move, blanks, partials);
     }
 
     private static Gen<TargetCase> ParametricCase() =>

@@ -127,6 +127,26 @@ public static class LevelAcoustics
         return new LevelSpectrum(binWidthHz, Array.AsReadOnly(bins));
     }
 
+    /// <summary>A linear-bin spectrum with the given complex value per frequency; a null value is a null bin.</summary>
+    public static LevelSpectrum ComplexSpectrum(double binWidthHz, int count, Func<double, Complex?> value)
+    {
+        var bins = new Complex?[count];
+        for (int k = 1; k < count; k++)
+        {
+            bins[k] = value(k * binWidthHz);
+        }
+
+        return new LevelSpectrum(binWidthHz, Array.AsReadOnly(bins));
+    }
+
+    /// <summary>The median, by sorting.</summary>
+    public static double Median(IEnumerable<double> values)
+    {
+        double[] sorted = values.OrderBy(v => v).ToArray();
+        int middle = sorted.Length / 2;
+        return sorted.Length % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2.0;
+    }
+
     /// <summary>A linear-bin spectrum with the given power ratio per frequency (0 allowed).</summary>
     public static LevelSpectrum PowerSpectrum(double binWidthHz, int count, Func<double, double> power)
     {

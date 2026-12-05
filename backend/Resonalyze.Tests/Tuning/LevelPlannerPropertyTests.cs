@@ -1,4 +1,5 @@
 using FsCheck.Xunit;
+using Resonalyze.Dsp;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -196,6 +197,107 @@ public class LevelPlannerPropertyTests
             {
                 Assert.InRange(after[i].Y!.Value - original, -0.01, 0.01);
             }
+        }
+    }
+
+    // Feature: car-audio-alignment-wizard, Property 36: Tabela de desvio residual
+    // **Validates: Requirements 18.9**
+    [Property(MaxTest = 100, Arbitrary = new[] { typeof(LevelGenerators) })]
+    public void Residual_ShowsOnlyShape_KeepsAMovedBandToItself_AndInventsNoData(ResidualCase sample)
+    {
+        TargetCurve target = (sample.ImportedTarget
+            ? TargetCurve.FromRewText(LevelAcoustics.RewText(sample.TargetHz, sample.TargetDb))
+            : TargetCurve.CreateParametric(sample.BoostDb, sample.TiltDbPerDecade)).Curve!;
+        FilterSetting? highPass = sample.HighPassHz is { } hp ? new(CrossoverFilterFamily.LinkwitzRiley, 24, hp) : null;
+        FilterSetting? lowPass = sample.LowPassHz is { } lp ? new(CrossoverFilterFamily.LinkwitzRiley, 24, lp) : null;
+        LevelBand band = LevelBands.For(ChannelRole.Midrange, highPass, lowPass, target).Band!.Value;
+        double width = sample.SampleRateHz / (double)sample.FftSize;
+        int count = (sample.FftSize / 2) + 1;
+
+        // The ISO bands from their own formula, clipped to the Grade_Log; a band is the channel's when half its weight is in.
+        (double Low, double High) Support(int n)
+        {
+            (_, double low, double high) = LevelAcoustics.IsoBand(n);
+            return (Math.Max(low, 20.0), Math.Min(high, 20_000.0));
+        }
+
+        (double From, double To) ReadOn(int n)
+        {
+            (double low, double high) = Support(n);
+            return (Math.Max(low, band.LowHz), Math.Min(high, band.HighHz));
+        }
+
+        bool Member(int n)
+        {
+            (double low, double high) = Support(n);
+            (double from, double to) = ReadOn(n);
+            return to > from && Math.Log(to / from) >= (0.5 * Math.Log(high / low)) - 1e-12;
+        }
+
+        int BinsIn(int n)
+        {
+            (double from, double to) = ReadOn(n);
+            int first = Math.Max(1, (int)Math.Ceiling(from / width));
+            int last = Math.Min(count - 1, (int)Math.Floor(to / width));
+            return Math.Max(0, last - first + 1);
+        }
+
+        bool InSupport(int n, double hz)
+        {
+            (_, double low, double high) = LevelAcoustics.IsoBand(n);
+            return hz >= low && hz < high;
+        }
+
+        int[] candidates = Enumerable.Range(0, 31).Where(n => Member(n) && BinsIn(n) >= 1).ToArray();
+        Assert.NotEmpty(candidates);
+        int moved = candidates[sample.MovedChoice % candidates.Length];
+        var blanked = sample.BlankChoices.Select(c => candidates[c % candidates.Length]).Where(n => n != moved).ToHashSet();
+        var partial = sample.PartialChoices.Select(c => candidates[c % candidates.Length])
+            .Where(n => n != moved && !blanked.Contains(n) && BinsIn(n) >= 20 && ReadOn(n) == Support(n))
+            .ToHashSet();
+
+        bool Missing(double hz) =>
+            blanked.Any(n => InSupport(n, hz)) ||
+            partial.Any(n =>
+            {
+                (_, double low, double high) = LevelAcoustics.IsoBand(n);
+                return hz >= low && hz < low * Math.Pow(high / low, 0.25);
+            });
+
+        LevelChannelInput Channel(double moveDb) => new(
+            "mid-l", ChannelRole.Midrange, ChannelSide.Left, highPass, lowPass, 0.0,
+            sample.OffsetsDb.Select((offset, p) => new LevelPointResponse(
+                $"p{p + 1}",
+                LevelAcoustics.Spectrum(
+                    width,
+                    count,
+                    hz => Missing(hz) || target.LevelAt(hz) is not { } t ? null : t + offset + (InSupport(moved, hz) ? moveDb : 0.0),
+                    hz => -2.0 * Math.PI * hz * sample.DelayMs / 1_000.0))).ToArray());
+
+        IReadOnlyList<double?> still = ResidualDeviation.ChannelBands(Channel(0.0), band, target);
+        IReadOnlyList<double?> moving = ResidualDeviation.ChannelBands(Channel(sample.MoveDb), band, target);
+
+        // What each band must read: the points' median offset, plus the move in the moved band, levelled by the median.
+        int[] withData = candidates.Where(n => !blanked.Contains(n)).ToArray();
+        double centre = LevelAcoustics.Median(sample.OffsetsDb);
+        double leveling = LevelAcoustics.Median(withData.Select(n => n == moved ? centre + sample.MoveDb : centre));
+        for (int n = 0; n < ThirdOctaveBands.Count; n++)
+        {
+            bool has = withData.Contains(n);
+            Assert.Equal(has, still[n].HasValue);
+            Assert.Equal(has, moving[n].HasValue);
+            if (has)
+            {
+                Assert.InRange(still[n]!.Value, -0.01, 0.01);
+                double expected = (n == moved ? centre + sample.MoveDb : centre) - leveling;
+                Assert.InRange(moving[n]!.Value - expected, -0.01, 0.01);
+            }
+        }
+
+        if (withData.Length >= 3)
+        {
+            Assert.InRange(moving[moved]!.Value - sample.MoveDb, -0.01, 0.01);
+            Assert.All(withData.Where(n => n != moved), n => Assert.InRange(moving[n]!.Value, -0.01, 0.01));
         }
     }
 }
