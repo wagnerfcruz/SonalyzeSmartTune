@@ -2,6 +2,7 @@ using System.Globalization;
 using FsCheck;
 using FsCheck.Xunit;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Verification;
@@ -33,8 +34,50 @@ public sealed class VariantLevelPropertyTests
 
     /// <summary>The gains a generated variant is built with, in dB of tenths. The spread reaches past the profile's −20 dB
     /// floor, so the clamped case is exercised rather than assumed away, and the repeats make two variants land on the same
-    /// trim often enough for the tiebreak to matter.</summary>
+    /// gain often enough for the ordinal tiebreak to matter. The set is capped at the three the panel shows, so the property
+    /// never depends on which three a longer list would have selected.</summary>
     private static readonly int[] GainTenths = { 0, -2, -5, -30, -31, -120, -200, -250, -300 };
+
+    /// <summary>One independent reading of a variant's level from its spectrum, computed here and never taken from the
+    /// leveller: the 1/f-weighted power between 100 Hz and 10 kHz, in dB, over the bins the spectrum actually carries.</summary>
+    private static double OneOverFLevelDb(PointSpectrum spectrum)
+    {
+        double weighted = 0.0;
+        double weight = 0.0;
+        for (int i = 0; i < spectrum.Count; i++)
+        {
+            double hz = spectrum.FrequenciesHz[i];
+            if (hz < 100.0 || hz > 10_000.0 || spectrum.Values[i] is not { } value)
+            {
+                continue;
+            }
+
+            double magnitude = value.Magnitude;
+            if (!(magnitude > 0.0) || !double.IsFinite(magnitude))
+            {
+                continue;
+            }
+
+            double w = 1.0 / hz;
+            weighted += w * magnitude * magnitude;
+            weight += w;
+        }
+
+        return weight > 0.0 && weighted > 0.0 ? 10.0 * Math.Log10(weighted / weight) : double.NaN;
+    }
+
+    /// <summary>The median of the finite readings, computed here: even counts average the two middle ones.</summary>
+    private static double Median(IEnumerable<double> values)
+    {
+        double[] ordered = values.Where(double.IsFinite).Order().ToArray();
+        if (ordered.Length == 0)
+        {
+            return double.NaN;
+        }
+
+        int middle = ordered.Length / 2;
+        return ordered.Length % 2 == 1 ? ordered[middle] : (ordered[middle - 1] + ordered[middle]) / 2.0;
+    }
 
     /// <summary>One generated case: the gain of each variant, in tenths of a dB.</summary>
     public sealed record LevelCase(int[] VariantGainTenths)
@@ -48,7 +91,9 @@ public sealed class VariantLevelPropertyTests
     }
 
     public static Arbitrary<LevelCase> LevelCases() =>
-        (from count in Gen.Choose(1, 3)
+        // Four is the smallest count at which "select the best three first, then level them" differs from "level everything,
+        // then take three": with three or fewer, both orders return the same set and the defect hides.
+        (from count in Gen.Choose(1, 4)
          from gains in Gen.ArrayOf(count, Gen.Elements(GainTenths))
          select new LevelCase(gains)).ToArbitrary();
 
@@ -100,6 +145,19 @@ public sealed class VariantLevelPropertyTests
         return Array.AsReadOnly(variants.ToArray());
     }
 
+    /// <summary>The chains a variant dials: the same channels, each at <paramref name="gainDb"/>.</summary>
+    private static IReadOnlyDictionary<string, ChannelChain> VariantChains(double gainDb, DeviceProfile profile)
+    {
+        IReadOnlyList<VariantDocument> variants = Variants(new[] { gainDb });
+        var chains = new Dictionary<string, ChannelChain>(StringComparer.Ordinal);
+        foreach (ChannelConfig config in variants[0].Channels)
+        {
+            chains[config.ChannelId] = SumPredictor.ChainOf(config, profile);
+        }
+
+        return chains;
+    }
+
     private static ChannelConfig Channel(string channelId, double gainDb) =>
         new(channelId, 0.0, false, gainDb, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty);
 
@@ -116,6 +174,46 @@ public sealed class VariantLevelPropertyTests
         return (trim == 0.0 ? 0.0 : trim, wanted < gain.MinDb - 1e-9);
     }
 
+    [Fact]
+    public void TheBestThreeAreSelectedBeforeTheQuietestIsFound()
+    {
+        // Four variants in the project's own order, the QUIETEST last. "Level everything then take three" would cut the three
+        // loudest towards a reference that never appears in the panel, and the last of them — the quietest of the three — would
+        // be dropped by the Take(3), leaving no uncut row at all. The spec's order is: select the best three, then level those.
+        (VerificationInputs baseInputs, IReadOnlyList<ChannelPlant> plants) = Round.Value;
+        IReadOnlyList<double> gains = new[] { 0.0, -1.0, -2.0, -30.0 };
+        VerificationInputs inputs = baseInputs with { Variants = Variants(gains) };
+
+        IReadOnlyList<AbVariant> ab = VariantLeveler.Level(inputs, plants);
+        GainRange gain = inputs.Profile.Grid.Gain;
+
+        Assert.Equal(new[] { "var-0", "var-1", "var-2" }, ab.Select(entry => entry.VariantId).ToArray());
+
+        // The reference is the quietest of the three shown, not of the four in the project: the fourth never reaches the ear.
+        double quietest = ab.Min(entry => entry.LevelDb);
+        Assert.Equal(-2.0, quietest - ab.First(entry => entry.VariantId == "var-0").LevelDb, 6);
+
+        AbVariant reference = Assert.Single(ab, entry => Math.Abs(entry.TrimDb) < 1e-12);
+        Assert.Equal("var-2", reference.VariantId);
+        Assert.Equal(quietest, reference.LevelDb, 6);
+
+        // Every row is a cut (never a boost), and the residual it publishes is what really remains between it and the
+        // reference — nothing rounded away.
+        Assert.All(ab, entry =>
+        {
+            Assert.True(entry.TrimDb <= 1e-12, entry.VariantId);
+            Assert.Equal(Math.Abs(entry.LevelledLevelDb - quietest), entry.ResidualDb, 9);
+        });
+
+        // The cut of the loudest of the three is what its own level needs to reach the third — 2 dB, on the step, uncut by
+        // the range — and the variant left out would have needed far more than that, which is exactly why it is not shown.
+        AbVariant loudest = ab[0];
+        Assert.Equal(-2.0, loudest.TrimDb, 6);
+        Assert.Equal(0.0, loudest.ResidualDb, 6);
+        Assert.False(loudest.Clamped);
+        Assert.True(gain.MinDb < -2.0);
+    }
+
     // Feature: car-audio-alignment-wizard, Property 44: Nivelamento A/B
     [Property(MaxTest = 100, Arbitrary = new[] { typeof(VariantLevelPropertyTests) })]
     public bool EveryTrimIsOnTheStepAndCutsOnlyAndTheResidualStaysWithinHalfAStep(LevelCase levelCase)
@@ -127,9 +225,10 @@ public sealed class VariantLevelPropertyTests
         IReadOnlyList<AbVariant> ab = VariantLeveler.Level(inputs, plants);
         GainRange gain = inputs.Profile.Grid.Gain;
 
-        // Every variant was readable, so the leveller must return one entry per variant (there are at most three, which is
-        // all the panel shows).
-        if (ab.Count != gains.Count)
+        // Every variant was readable, so the leveller returns the first three in the project's own order — the three the
+        // panel shows, selected BEFORE any trim is computed (Req. 23.4, 25.6).
+        int shown = Math.Min(gains.Count, VariantLeveler.ShownVariants);
+        if (ab.Count != shown)
         {
             return false;
         }
@@ -137,10 +236,36 @@ public sealed class VariantLevelPropertyTests
         // The physical oracle: a uniform gain moves the level by exactly itself, so the levels' differences are the gains'
         // differences — whatever the cabin, whatever the point.
         AbVariant first = ab.First(entry => entry.VariantId == "var-0");
-        for (int i = 1; i < ab.Count; i++)
+        foreach (AbVariant entry in ab)
         {
-            AbVariant entry = ab.First(candidate => candidate.VariantId == $"var-{i}");
-            if (Math.Abs((entry.LevelDb - first.LevelDb) - (gains[i] - gains[0])) > 1e-6)
+            int index = int.Parse(entry.VariantId["var-".Length..], CultureInfo.InvariantCulture);
+            if (Math.Abs((entry.LevelDb - first.LevelDb) - (gains[index] - gains[0])) > 1e-6)
+            {
+                return false;
+            }
+        }
+
+        // The LEVEL oracle, computed here from the spectra the round actually captured: each variant's level is the median
+        // over points of its own 1/f reading, and the published LevelDb must match that — never the production value read back
+        // from its own report (which would let a levelling that read the wrong thing agree with itself).
+        foreach (AbVariant entry in ab)
+        {
+            int index = int.Parse(entry.VariantId["var-".Length..], CultureInfo.InvariantCulture);
+            var perPoint = new List<double>();
+            foreach (string point in new[] { Point, OtherPoint })
+            {
+                IReadOnlyDictionary<string, ChannelChain> chains = VariantChains(gains[index], baseInputs.Profile);
+                PredictedSum? sum = SumPredictor.Sum(
+                    baseInputs.Profile, plants, chains,
+                    new[] { "sub", "mb-l", "mb-r" }, point);
+                if (sum is not null)
+                {
+                    perPoint.Add(OneOverFLevelDb(sum.Spectrum));
+                }
+            }
+
+            double expected = Median(perPoint);
+            if (!double.IsFinite(expected) || Math.Abs(entry.LevelDb - expected) > 1e-6)
             {
                 return false;
             }
@@ -191,13 +316,16 @@ public sealed class VariantLevelPropertyTests
             }
         }
 
-        // The order the panel shows: least cut first, ties by id, so two runs never swap places (Req. 25.4).
+        // The quietest of the shown variants carries no cut at all: the reference the listener hears is always in the panel.
+        if (!ab.Any(entry => Math.Abs(entry.TrimDb) < 1e-12 && Math.Abs(entry.LevelDb - quietest) < 1e-9))
+        {
+            return false;
+        }
+
+        // Deterministic order: the project's own variant order (var-0, var-1, ...), the same on every run (Req. 25.4).
         for (int i = 1; i < ab.Count; i++)
         {
-            bool ordered = ab[i - 1].TrimDb < ab[i].TrimDb ||
-                (ab[i - 1].TrimDb == ab[i].TrimDb &&
-                 string.CompareOrdinal(ab[i - 1].VariantId, ab[i].VariantId) < 0);
-            if (!ordered)
+            if (string.CompareOrdinal(ab[i - 1].VariantId, ab[i].VariantId) >= 0)
             {
                 return false;
             }

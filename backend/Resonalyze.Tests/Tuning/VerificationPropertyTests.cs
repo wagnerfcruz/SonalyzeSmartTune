@@ -10,8 +10,9 @@ namespace Resonalyze.Tests.Tuning;
 
 /// <summary>
 /// Property 43 (Req. 23.2, 23.3, 25.2): a measurement equal to the prediction, with up to 0.2 dB of noise, is approved; and a
-/// measurement carrying exactly ONE injected mistake — a delay typed ten times too large or too small, a polarity inversion, a
-/// common shift from another round, or a microphone at another point — is refused, with that mistake as the first cause.
+/// measurement carrying exactly ONE injected mistake — a delay typed ten times too large or too small, a delay whose last two
+/// digits were swapped, a polarity inversion, a common shift from another round, or a microphone at another point — is refused,
+/// with that mistake as the first cause.
 /// </summary>
 /// <remarks>
 /// The oracle is independent of the service: the test reads each sum's own error from the two spectra and checks that "refused"
@@ -33,7 +34,8 @@ public sealed class VerificationPropertyTests
         DelayTooSmall = 2,
         Polarity = 3,
         CommonShift = 4,
-        Microphone = 5
+        Microphone = 5,
+        DelayDigitSwap = 6
     }
 
     public static Arbitrary<InjectedMistake> Mistakes() =>
@@ -43,11 +45,13 @@ public sealed class VerificationPropertyTests
     /// One generated case: the mistake, the flight times the fake backend synthesizes and the shift the "other round" carries.
     /// The flight times stay inside a window where every member reaches the microphone inside the reading's own band.
     /// </summary>
-    public sealed record CaseSpec(InjectedMistake Mistake, double SubArrivalMs, double MidbassArrivalMs, double ShiftMs)
+    /// <param name="NoiseDb">The level ripple the measurement carries, in dB; up to 0.2 dB, which must never trip the bar.</param>
+    public sealed record CaseSpec(
+        InjectedMistake Mistake, double SubArrivalMs, double MidbassArrivalMs, double ShiftMs, double NoiseDb)
     {
         public override string ToString() =>
             string.Create(CultureInfo.InvariantCulture,
-                $"{Mistake} sub={SubArrivalMs:0.00} mb={MidbassArrivalMs:0.00} shift={ShiftMs:0.00}");
+                $"{Mistake} sub={SubArrivalMs:0.00} mb={MidbassArrivalMs:0.00} shift={ShiftMs:0.00} noise={NoiseDb:0.00}");
     }
 
     public static Arbitrary<CaseSpec> CaseSpecs() =>
@@ -60,7 +64,11 @@ public sealed class VerificationPropertyTests
          // range: a round's loopback latency differs by a fraction of a millisecond, never by tens.
          from shiftTenths in Gen.Choose(10, 49)
          let shift = shiftTenths * 0.02
-         select new CaseSpec(mistake, 8.0, 3.0, shift)).ToArbitrary();
+         // The noise the property allows on every case — a consistent measurement and an injected one alike — stays at or
+         // under 0.2 dB, comfortably below the 1 dB bar the magnitude reading is compared with.
+         from noiseTenths in Gen.Choose(0, 2)
+         let noise = noiseTenths * 0.1
+         select new CaseSpec(mistake, 8.0, 3.0, shift, noise)).ToArbitrary();
 
     /// <summary>
     /// Builds the case: every channel captured at both points, the measured sum built from the settings the DSP ACTUALLY had
@@ -85,6 +93,10 @@ public sealed class VerificationPropertyTests
                 case InjectedMistake.DelayTooSmall when channelId != "sub":
                     actual = reported / 10.0;
                     break;
+                case InjectedMistake.DelayDigitSwap when channelId != "sub":
+                    // 1.38 → 1.83: the same magnitude of value, one digit out of place — a typo no factor-of-ten search sees.
+                    actual = 1.83;
+                    break;
             }
 
             bool actualInvert = spec.Mistake == InjectedMistake.Polarity && channelId == "sub";
@@ -108,7 +120,7 @@ public sealed class VerificationPropertyTests
             {
                 new VerificationCases.SumSpec(
                     SumKind.SubMidbassLeft, DeclaredPointId: Point, ContentPointId: contentPoint,
-                    UseActual: true, CommonShiftMs: shift)
+                    UseActual: true, CommonShiftMs: shift, NoiseDb: spec.NoiseDb)
             },
             points: new[] { Point, OtherPoint });
     }
@@ -117,7 +129,8 @@ public sealed class VerificationPropertyTests
     private static CauseKind? ExpectedCause(InjectedMistake mistake) => mistake switch
     {
         InjectedMistake.None => null,
-        InjectedMistake.DelayTooLarge or InjectedMistake.DelayTooSmall => CauseKind.TypoDelay,
+        InjectedMistake.DelayTooLarge or InjectedMistake.DelayTooSmall or InjectedMistake.DelayDigitSwap
+            => CauseKind.TypoDelay,
         InjectedMistake.Polarity => CauseKind.Polarity,
         InjectedMistake.CommonShift => CauseKind.DifferentRound,
         InjectedMistake.Microphone => CauseKind.MicPosition,

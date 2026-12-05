@@ -41,19 +41,51 @@ public sealed class VerifyEndpointsTests
         var dto = Assert.IsType<JsonHttpResult<VerifyDto>>(result.Result).Value!;
         VerificationContextDto context = dto.Context;
 
-        // A manual version is a new tuning with no preset reference; the round's raw version, the applied one and the base
-        // the variants start from are each their own id (Req. 16.9, 21.10, 23.5).
+        // A manual version is a new tuning with no preset reference; the round's raw version and the applied one are each
+        // their own id (Req. 16.9, 21.10, 23.5). The applied version was hand-typed, NOT built from a saved variant, so there
+        // is no variant base to report — it must not borrow the first variant's base just because one exists.
         Assert.Equal(nameof(PresetIntent.NewTuning), context.Intent);
         Assert.Null(context.PresetConfigVersionId);
         Assert.Equal(Round, context.RoundId);
         Assert.Equal("v0", context.RoundConfigVersionId);
         Assert.Equal(applied, context.AppliedConfigVersionId);
-        Assert.Equal("v0", context.BaseConfigVersionId);
+        Assert.Null(context.BaseConfigVersionId);
 
-        // The five are separate CONCEPTS, not five values that must differ: a variant may be based on the version the
-        // round was measured under. What must never happen is one standing in for another.
-        Assert.Equal("v0", context.RoundConfigVersionId);
+        // The references are separate CONCEPTS, not five values that must differ. What must never happen is one standing in
+        // for another.
         Assert.NotEqual(context.RoundConfigVersionId, context.AppliedConfigVersionId);
+    }
+
+    [Fact]
+    public async Task TheBaseVersionBelongsToTheAppliedVariantNotTheFirstOneSaved()
+    {
+        // Two variants on DIFFERENT bases. The project's first variant ("a") is based on v0 and dials something else; the
+        // second ("b") is based on v1 and dials exactly what v1 applied. Verifying against v1 must report v1, never the
+        // arbitrary first variant's v0.
+        WizardSessionState state = await ProjectAsync();
+        state.AddVariant(Variant("a", gainDb: -3.0, baseVersionId: "v0"));
+        state.AddVariant(Variant("b", baseVersionId: "v1", channels: AppliedChannels()));
+
+        var result = VerificationEndpoints.Verify(new VerifyRequest(Round, "v1"), state);
+
+        var dto = Assert.IsType<JsonHttpResult<VerifyDto>>(result.Result).Value!;
+        Assert.Equal("v1", dto.Context.AppliedConfigVersionId);
+        Assert.Equal("v1", dto.Context.BaseConfigVersionId);
+    }
+
+    [Fact]
+    public async Task AVariantChosenByIdCarriesItsOwnBase()
+    {
+        // The applied version names a variant by id; that variant's base is what the answer reports, whatever the other
+        // variants of the project are based on.
+        WizardSessionState state = await ProjectAsync();
+        state.AddVariant(Variant("a", baseVersionId: "v1", channels: AppliedChannels()));
+        state.AddVariant(Variant("v1", gainDb: -6.0, baseVersionId: "v0"));
+
+        var result = VerificationEndpoints.Verify(new VerifyRequest(Round, "v1"), state);
+
+        var dto = Assert.IsType<JsonHttpResult<VerifyDto>>(result.Result).Value!;
+        Assert.Equal("v0", dto.Context.BaseConfigVersionId);
     }
 
     [Fact]
@@ -78,6 +110,32 @@ public sealed class VerifyEndpointsTests
         Assert.Equal("v2", dto.Context.PresetConfigVersionId);
         Assert.Equal("v2", dto.Context.AppliedConfigVersionId);
         Assert.Equal("v0", dto.Context.RoundConfigVersionId);
+    }
+
+    [Fact]
+    public async Task TheSumDtoCarriesTheBackendVerdictNotJustTheWorstBand()
+    {
+        // A sum whose magnitudes agree but whose arrival is off must reach the client as passed=false, with the per-band
+        // arrival visible: the panel's status badge reads `passed`, so a DTO that only carried the worst magnitude would let a
+        // displaced sum show green (Req. 23.2, 26.6).
+        WizardSessionState state = await ProjectAsync();
+
+        var result = VerificationEndpoints.Verify(new VerifyRequest(Round, AppliedVersionId(state)), state);
+        var dto = Assert.IsType<JsonHttpResult<VerifyDto>>(result.Result).Value!;
+
+        SumComparisonDto sum = Assert.Single(dto.Sums);
+
+        // The DTO's verdict is exactly the contract the bands express — a readable band over 1 dB, OR a band displaced past
+        // 0,10 ms — so a client can colour the row without re-deriving half the rule, and a displaced sum never shows green.
+        bool expected = sum.Bands.Any(band => band.RmsErrorDb is not null) &&
+            sum.Bands.All(band =>
+                (band.RmsErrorDb is not { } error || error <= 1.0) &&
+                (band.ArrivalDifferenceMs is not { } shift || Math.Abs(shift) <= 0.10));
+        Assert.Equal(expected, sum.Passed);
+        Assert.Equal(dto.Sums.All(candidate => candidate.Passed), dto.Passed);
+
+        // And the band's arrival reaches the client, which is what lets the panel say "deslocada" rather than "erro".
+        Assert.All(sum.Bands, band => Assert.True(band.Bins > 0 || band.RmsErrorDb is null));
     }
 
     [Fact]
@@ -162,6 +220,40 @@ public sealed class VerifyEndpointsTests
     }
 
     [Fact]
+    public async Task TheAbShowsOnlyTheBestThreeAndTheReferenceAmongThemIsUncut()
+    {
+        // Four variants, and the QUIETEST is the fourth. Selecting by volume would show the three loudest and cut the loudest
+        // of all to reach a reference the listener never hears; the spec says the three BEST are shown, so the fourth (quietest)
+        // is not among them and the reference is the quietest OF THE THREE THAT ARE.
+        WizardSessionState state = await ProjectAsync();
+        state.AddVariant(Variant("a", gainDb: 0.0));
+        state.AddVariant(Variant("b", gainDb: -2.0));
+        state.AddVariant(Variant("c", gainDb: -4.0));
+        state.AddVariant(Variant("d", gainDb: -6.0));
+
+        var result = VerificationEndpoints.Ab(Round, AppliedVersionId(state), state);
+
+        var dto = Assert.IsType<JsonHttpResult<AbDto>>(result.Result).Value!;
+        Assert.Equal(VariantLeveler.ShownVariants, dto.Variants.Count);
+        Assert.Equal(new[] { "a", "b", "c" }, dto.Variants.Select(variant => variant.VariantId).ToArray());
+
+        // The quietest OF THE THREE keeps TrimDb == 0 and is still shown — never dropped by a Take(3) applied after the cut.
+        double loudest = dto.Variants.Max(variant => variant.LevelDb);
+        double quietest = dto.Variants.Min(variant => variant.LevelDb);
+        AbVariantDto reference = Assert.Single(dto.Variants, variant => Math.Abs(variant.TrimDb) < 1e-9);
+        Assert.Equal(quietest, reference.LevelDb, 6);
+        Assert.True(reference.LevelDb < loudest, "a referência é a mais baixa das três, não a mais alta");
+
+        // Every cut is measured from that reference, never from the variant left out of the panel.
+        foreach (AbVariantDto variant in dto.Variants)
+        {
+            Assert.True(variant.TrimDb <= 1e-12, variant.VariantId);
+            Assert.True(Math.Abs(variant.LevelDb + variant.TrimDb - quietest) <= ApplicationProfile().Grid.Gain.StepDb / 2.0 + 1e-9,
+                variant.VariantId);
+        }
+    }
+
+    [Fact]
     public async Task TheAbVariantIdsAreOrderedAndTieBrokenByTheMentionedId()
     {
         WizardSessionState state = await ProjectAsync();
@@ -189,17 +281,29 @@ public sealed class VerifyEndpointsTests
     private static Resonalyze.Tuning.Profiles.DeviceProfile ApplicationProfile() =>
         Resonalyze.Tuning.Profiles.DeviceProfile.FromPreset("steg-ss-dsp12");
 
-    private static VariantDocument Variant(string id, double gainDb, string baseVersionId = "v1") =>
+    private static VariantDocument Variant(
+        string id,
+        double gainDb = 0.0,
+        string baseVersionId = "v1",
+        IReadOnlyList<ChannelConfig>? channels = null) =>
         new(
             Id: id,
             Name: $"Variante {id}",
             BaseConfigVersionId: baseVersionId,
-            Channels: Array.AsReadOnly(new[]
+            Channels: channels ?? Array.AsReadOnly(new[]
             {
                 new ChannelConfig("sub", 0.0, false, gainDb, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
                 new ChannelConfig("mb-l", 0.0, false, gainDb, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
             }),
             Origin: "test");
+
+    /// <summary>The channels the applied version v1 dials, exactly: the settings a variant must carry to be "the one on the DSP".</summary>
+    private static IReadOnlyList<ChannelConfig> AppliedChannels() =>
+        Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-l", 1.38, false, 0.0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
+        });
 
     /// <summary>
     /// A session with the two channels of the A/B, a raw version, the applied version and one round whose captures came from

@@ -25,7 +25,8 @@ internal sealed record VerificationWay(
     double ActualDelayMs,
     bool ReportedInvert = false,
     bool ActualInvert = false,
-    double GainDb = 0.0);
+    double GainDb = 0.0,
+    double ReportedGainDb = 0.0);
 
 /// <summary>
 /// A whole verification case: the raw captures, the reported configuration and the measured sums, all derived from captures
@@ -101,7 +102,8 @@ internal static class VerificationCases
     /// </summary>
     /// <param name="ways">The channels that played.</param>
     /// <param name="commonShiftMs">A shift applied to every channel, which is what another round's loopback leaves behind.</param>
-    public static (double[] Impulse, int PeakIndex) Sum(IReadOnlyList<VerificationWay> ways, double commonShiftMs = 0.0)
+    public static (double[] Impulse, int PeakIndex) Sum(
+        IReadOnlyList<VerificationWay> ways, double commonShiftMs = 0.0, double noiseDb = 0.0)
     {
         int length = ways[0].Impulse.Length;
         var spectrum = new Complex[length];
@@ -122,7 +124,10 @@ internal static class VerificationCases
             {
                 double hz = FrequencyOf(bin, length, SampleRate);
                 Complex rotation = Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * delayMs / 1000.0);
-                spectrum[bin] += channel[bin] * rotation * gain;
+                double noise = noiseDb > 0.0
+                    ? Math.Pow(10.0, noiseDb * Math.Sin(Math.Tau * bin / length) / 20.0)
+                    : 1.0;
+                spectrum[bin] += channel[bin] * rotation * gain * noise;
             }
         }
 
@@ -157,12 +162,17 @@ internal static class VerificationCases
     /// <param name="UseActual">True measures what the DSP actually did; false measures exactly what was reported, which is the
     /// case where the verification must pass.</param>
     /// <param name="CommonShiftMs">A time shift every member carries, which is what another round's loopback leaves behind.</param>
+    /// <param name="NoiseDb">
+    /// The peak of the per-bin level ripple the measurement carries, in dB (≤ 0.2 dB in the property). It is applied to the
+    /// sum's own spectrum as a smooth ripple over the record, never as a synthetic offset on one bin.
+    /// </param>
     public sealed record SumSpec(
         SumKind Kind,
         string DeclaredPointId,
         string? ContentPointId = null,
         bool UseActual = true,
-        double CommonShiftMs = 0.0);
+        double CommonShiftMs = 0.0,
+        double NoiseDb = 0.0);
 
     /// <summary>
     /// Assembles the project side of a case: the car, the round, an empty raw version (so nothing is divided out of the
@@ -198,8 +208,8 @@ internal static class VerificationCases
             {
                 VerificationWay first = group.First();
                 return new ChannelConfig(
-                    group.Key, first.ReportedDelayMs, first.ReportedInvert, first.GainDb, null, null, null, null, true,
-                    DeclaredPeqBank.ConfirmedEmpty);
+                    group.Key, first.ReportedDelayMs, first.ReportedInvert, first.ReportedGainDb, null, null, null, null,
+                    true, DeclaredPeqBank.ConfirmedEmpty);
             }).ToArray()));
 
         var captures = new List<CaptureDocument>();
@@ -214,8 +224,8 @@ internal static class VerificationCases
             string contentPoint = spec.ContentPointId ?? spec.DeclaredPointId;
             IReadOnlyList<VerificationWay> members = MembersOf(spec.Kind, ways, contentPoint);
             (double[] impulse, int peak) = spec.UseActual
-                ? Sum(members, spec.CommonShiftMs)
-                : ReportedSum(members, spec.CommonShiftMs);
+                ? Sum(members, spec.CommonShiftMs, spec.NoiseDb)
+                : ReportedSum(members, spec.CommonShiftMs, spec.NoiseDb);
             sumDocuments.Add(SumDocument(spec.Kind, spec.DeclaredPointId, impulse, peak, members));
         }
 
@@ -223,12 +233,18 @@ internal static class VerificationCases
             car, round, raw, reported, Array.AsReadOnly(captures.ToArray()), Array.AsReadOnly(sumDocuments.ToArray()));
     }
 
-    private static (double[] Impulse, int PeakIndex) ReportedSum(IReadOnlyList<VerificationWay> members, double commonShiftMs)
+    private static (double[] Impulse, int PeakIndex) ReportedSum(
+        IReadOnlyList<VerificationWay> members, double commonShiftMs, double noiseDb)
     {
         var reported = members
-            .Select(way => way with { ActualDelayMs = way.ReportedDelayMs, ActualInvert = way.ReportedInvert })
+            .Select(way => way with
+            {
+                ActualDelayMs = way.ReportedDelayMs,
+                ActualInvert = way.ReportedInvert,
+                GainDb = way.ReportedGainDb
+            })
             .ToArray();
-        return Sum(reported, commonShiftMs);
+        return Sum(reported, commonShiftMs, noiseDb);
     }
 
     private static IReadOnlyList<VerificationWay> MembersOf(

@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Numerics;
 using Resonalyze.Tuning;
+using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Verification;
 using Xunit;
@@ -18,7 +20,7 @@ public sealed class VerificationExampleTests
 
     /// <summary>The second point every channel is captured at, next to the first. It is what lets a case say "the microphone
     /// was really here" while the capture still declares <see cref="Point"/>.</summary>
-    private const string OtherPoint = "p7";
+    private const string OtherPoint = "p3";
 
     private static readonly (string ChannelId, double ArrivalMs)[] Channels =
     {
@@ -91,10 +93,11 @@ public sealed class VerificationExampleTests
         VerificationReport report = VerificationService.Verify(VerificationCaseInputs.Of(data));
 
         Assert.False(report.Passed, Describe(report));
+
+        // Strictly a delay: only the timing moved, every level is where the sheet said. A gain typo would be a different
+        // mistake, and accepting it here would let the search explain a delay with the wrong physics.
         CauseHypothesis first = Assert.IsType<CauseHypothesis>(report.Causes.FirstOrDefault());
-        Assert.True(
-            first.Kind is CauseKind.TypoDelay or CauseKind.TypoGain,
-            $"primeira causa foi {first.Kind}: {first.Description}");
+        Assert.Equal(CauseKind.TypoDelay, first.Kind);
         Assert.Contains("mb-l", first.ChannelId, StringComparison.Ordinal);
     }
 
@@ -118,6 +121,64 @@ public sealed class VerificationExampleTests
     }
 
     [Fact]
+    public async Task AGainSixDecibelsOffInPhaseIsRefusedAtSixDecibels()
+    {
+        // Every channel of the sum was played 6 dB louder than the sheet says, phase untouched. A uniform gain moves every bin
+        // by exactly 6 dB, so the RMS magnitude difference the verdict reads must be 6,0 dB — never a signed complex ratio,
+        // never a floored number, and never 0 dB "because the magnitudes agree".
+        IReadOnlyList<VerificationWay> ways = (await WaysAsync(subDelay: 0.0, midbassDelay: 1.38))
+            .Select(way => way with { GainDb = 6.0, ReportedGainDb = 0.0 })
+            .ToArray();
+
+        VerificationCaseData data = VerificationCases.Build(
+            ways,
+            new[] { new VerificationCases.SumSpec(SumKind.SubMidbassLeft, Point) },
+            points: new[] { Point });
+
+        VerificationReport report = VerificationService.Verify(VerificationCaseInputs.Of(data));
+
+        Assert.False(report.Passed, Describe(report));
+        SumBand band = Assert.Single(Assert.Single(report.Sums).Bands);
+        Assert.NotNull(band.RmsErrorDb);
+        Assert.Equal(6.0, band.RmsErrorDb!.Value, 1);
+
+    }
+
+    [Fact]
+    public async Task TheCauseErrorsAreOnTheSameScaleAsTheBandError()
+    {
+        // A delay typed ten times too large: one sum, one band. The cause's "before" is the SAME reading the band shows and the
+        // verdict decides on — one reader, one band, one scale (Req. 23.1, 23.3). An aggregate that multiplied by the bin count
+        // would read ~10·log10(bins) dB higher and is exactly what this pins.
+        IReadOnlyList<VerificationWay> ways = (await WaysAsync(subDelay: 0.0, midbassDelay: 1.38))
+            .Select(way => way.ChannelId == "sub"
+                ? way
+                : way with { ReportedDelayMs = VerificationCaseInputs.CorrectChannelDelayMs, ActualDelayMs = VerificationCaseInputs.MismatchedChannelDelayMs })
+            .ToArray();
+
+        VerificationCaseData data = VerificationCases.Build(
+            ways,
+            new[] { new VerificationCases.SumSpec(SumKind.SubMidbassLeft, Point) },
+            points: new[] { Point });
+
+        VerificationReport report = VerificationService.Verify(VerificationCaseInputs.Of(data));
+
+        Assert.False(report.Passed, Describe(report));
+        SumBand band = Assert.Single(Assert.Single(report.Sums).Bands);
+        Assert.NotNull(band.RmsErrorDb);
+
+        CauseHypothesis primary = report.Causes[0];
+        Assert.Equal(band.RmsErrorDb.Value, primary.ErrorBeforeDb, 6);
+        Assert.True(primary.ErrorAfterDb >= 0.0, $"erro depois {primary.ErrorAfterDb:0.00} dB");
+        Assert.True(primary.ErrorAfterDb <= primary.ErrorBeforeDb, $"erro depois {primary.ErrorAfterDb:0.00} dB");
+        Assert.All(report.Causes, cause =>
+        {
+            Assert.Equal(primary.ErrorBeforeDb, cause.ErrorBeforeDb, 6);
+            Assert.True(cause.ErrorAfterDb >= 0.0, $"{cause.Kind}: erro depois {cause.ErrorAfterDb:0.00} dB");
+        });
+    }
+
+    [Fact]
     public async Task ASumFromAnotherRoundIsRefusedWithTheRoundFirst()
     {
         // The measurement was taken in a round whose loopback ran 3 ms late: every channel of the sum moved by 3 ms, which
@@ -137,8 +198,8 @@ public sealed class VerificationExampleTests
     [Fact]
     public async Task ASumMeasuredAtAnotherPointIsRefusedWithTheMicrophoneFirst()
     {
-        // The capture says p5, but its impulse was built from the channels measured at p3: a different arrival on every
-        // member, which a shared shift cannot undo.
+        // The capture says p5, but its impulse was built from the channels measured at the OTHER point: a different arrival on
+        // every member, which a shared shift cannot undo.
         IReadOnlyList<VerificationWay> ways = await WaysAsync(subDelay: 0.0, midbassDelay: 1.38);
         VerificationCaseData data = VerificationCases.Build(
             ways,
@@ -149,6 +210,100 @@ public sealed class VerificationExampleTests
 
         Assert.False(report.Passed, Describe(report));
         Assert.Equal(CauseKind.MicPosition, report.Causes[0].Kind);
+    }
+
+    [Fact]
+    public async Task ASumWhoseSubWasNeverMeasuredIsNotExplainedByTheMicrophone()
+    {
+        // The round captured the midbasses at p1..p9 but never the subwoofer. A "sub + MB L" sum has no full-member prediction
+        // anywhere, so the search must not fall back to summing the midbass alone: at p5 the midbass-only prediction matches the
+        // measurement exactly, and a search that summed what it had would report "the microphone was at p5 — explains 100%" on
+        // an error it never actually looked at.
+        string[] points = { "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9" };
+        var ways = new List<VerificationWay>();
+        foreach (string point in points)
+        {
+            foreach ((string channelId, double arrival) in new[] { ("mb-l", 3.0), ("mb-r", 3.2) })
+            {
+                (double[] impulse, int peak) = await VerificationCases.CaptureAsync(channelId, point, arrival);
+                ways.Add(new VerificationWay(channelId, point, impulse, peak, ReportedDelayMs: 1.38, ActualDelayMs: 1.38));
+            }
+        }
+
+        // The subwoofer exists on the car and in the applied version — it was simply never captured at a protocol point. Its
+        // one capture sits at a non-protocol point, so it yields no plant anywhere on the shared grid.
+        (double[] strayImpulse, int strayPeak) = await VerificationCases.CaptureAsync("sub", "px", 8.0);
+        ways.Add(new VerificationWay("sub", "px", strayImpulse, strayPeak, ReportedDelayMs: 0.0, ActualDelayMs: 0.0));
+
+        VerificationCaseData data = VerificationCases.Build(
+            ways,
+            new[] { new VerificationCases.SumSpec(SumKind.SubMidbassLeft, Point, UseActual: true) },
+            points: points);
+        VerificationInputs inputs = VerificationCaseInputs.Of(data);
+        IReadOnlyList<ChannelPlant> plants = SumPredictor.Plants(inputs, refusals: null);
+        Assert.DoesNotContain(plants, plant => string.Equals(plant.ChannelId, "sub", StringComparison.Ordinal));
+
+        // The measurement is the left midbass alone (what the DSP actually played), declared as sub + MB left.
+        VerificationWay left = ways.First(way => way.PointId == Point && way.ChannelId == "mb-l");
+        PointSpectrum measured = TransferReader.Read(left.Impulse, VerificationCases.SampleRate, TransferReader.Grid);
+
+        IReadOnlyDictionary<string, ChannelChain> chains = new Dictionary<string, ChannelChain>(StringComparer.Ordinal)
+        {
+            ["sub"] = SumPredictor.ChainOf(inputs.AppliedConfig("sub")!, inputs.Profile),
+            ["mb-l"] = SumPredictor.ChainOf(inputs.AppliedConfig("mb-l")!, inputs.Profile)
+        };
+        var target = new CauseTarget(
+            "SubMidbassLeft",
+            new[] { "mb-l", "sub" },
+            Point,
+            new[] { JunctionClass.Bass },
+            measured,
+            chains);
+
+        IReadOnlyList<CauseHypothesis> causes = CauseSearch.Search(inputs, plants, new[] { target });
+
+        // No complete prediction exists: nothing is explained, and above all the microphone hypothesis does not claim 100% by
+        // comparing a partial sum with a measurement that happens to match it.
+        Assert.DoesNotContain(causes, cause => cause.Kind == CauseKind.MicPosition);
+        Assert.DoesNotContain(causes, cause => cause.ExplainedFraction >= 1.0 - 1e-9);
+    }
+
+    [Fact]
+    public async Task APointWithNoComparableBinNeverWinsTheMicrophoneHypothesis()
+    {
+        // The round captured the sum's members at p5 and at a point OUTSIDE the reading band the sum is compared in — a point
+        // whose plant reads nothing where the junction sits. A candidate point with zero comparable bins must be ignored: it
+        // cannot "explain 100%" of an error it read on no bin at all.
+        IReadOnlyList<VerificationWay> ways = await WaysAsync(subDelay: 0.0, midbassDelay: 1.38);
+        VerificationCaseData data = VerificationCases.Build(
+            ways,
+            new[] { new VerificationCases.SumSpec(SumKind.SubMidbassLeft, Point, UseActual: true, CommonShiftMs: 3.0) },
+            points: new[] { Point, OtherPoint });
+        VerificationInputs inputs = VerificationCaseInputs.Of(data);
+        IReadOnlyList<ChannelPlant> plants = SumPredictor.Plants(inputs, refusals: null);
+
+        // A measured spectrum with no value at all in the bass band: every candidate reads zero bins against it, and the
+        // search must report nothing rather than pick the "quietest" empty comparison.
+        var empty = new Complex?[TransferReader.Grid.Count];
+        var measured = new PointSpectrum(TransferReader.Grid, Array.AsReadOnly(empty), VerificationCases.SampleRate);
+
+        IReadOnlyDictionary<string, ChannelChain> chains = new Dictionary<string, ChannelChain>(StringComparer.Ordinal)
+        {
+            ["sub"] = SumPredictor.ChainOf(inputs.AppliedConfig("sub")!, inputs.Profile),
+            ["mb-l"] = SumPredictor.ChainOf(inputs.AppliedConfig("mb-l")!, inputs.Profile)
+        };
+        var target = new CauseTarget(
+            "SubMidbassLeft",
+            new[] { "mb-l", "sub" },
+            Point,
+            new[] { JunctionClass.Bass },
+            measured,
+            chains);
+
+        IReadOnlyList<CauseHypothesis> causes = CauseSearch.Search(inputs, plants, new[] { target });
+
+        Assert.DoesNotContain(causes, cause => cause.Kind == CauseKind.MicPosition);
+        Assert.All(causes, cause => Assert.True(double.IsFinite(cause.ExplainedFraction)));
     }
 
     [Fact]
