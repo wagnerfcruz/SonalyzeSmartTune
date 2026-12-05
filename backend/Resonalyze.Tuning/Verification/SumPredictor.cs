@@ -148,10 +148,12 @@ public static class SumPredictor
         int counted = 0;
         foreach (string channelId in memberChannelIds)
         {
-            if (!chains.TryGetValue(channelId, out ChannelChain chain))
+            if (!chains.TryGetValue(channelId, out ChannelChain? maybeChain) || maybeChain is null)
             {
                 continue;
             }
+
+            ChannelChain chain = maybeChain;
 
             ChannelPlant? plant = plants.FirstOrDefault(candidate =>
                 string.Equals(candidate.ChannelId, channelId, StringComparison.Ordinal) &&
