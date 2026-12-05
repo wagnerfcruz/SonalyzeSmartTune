@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 
@@ -28,20 +30,29 @@ public static class WizardSetupEndpoints
                 return Invalid(error.Message);
             }
         });
-        endpoints.MapPost("/api/project/wizard-target", (TargetFile input) =>
-        {
-            if (string.IsNullOrWhiteSpace(input.Text) ||
-                !FrequencyResponseTextFile.TryParse(input.Text, out var file, out _))
-            {
-                return Invalid("Use uma resposta em frequência do REW com frequências crescentes em Hz e níveis em dB.");
-            }
-            var points = file!.FrequenciesHz.Zip(file.LevelsDb, (hz, db) => new TargetPoint(hz, db)).ToArray();
-            return Results.Json(new TargetSpec(TargetKind.Imported, input.Name, null, points), ProjectEndpoints.JsonOptions);
-        });
+        endpoints.MapPost("/api/project/wizard-target", (TargetFile? input) => ImportTarget(input));
         endpoints.MapPost("/api/project/baseline", Declare);
     }
 
     public sealed record TargetFile(string Name, string Text);
+
+    /// <summary>
+    /// The setup screen's target import (Req. 18.1, 18.2), delegated to <see cref="TargetCurve"/>: the REW file is validated
+    /// with the target's own reasons and comes back as its canonical spec, resampled on the Grade_Log and anchored at 0 dB at
+    /// 1 kHz, the same curve the level stage reads. The session's target is set by the baseline that carries it.
+    /// </summary>
+    public static Results<JsonHttpResult<TargetSpec>, ProblemHttpResult> ImportTarget(TargetFile? input)
+    {
+        if (input is null || string.IsNullOrWhiteSpace(input.Text))
+        {
+            return Invalid("Envie o arquivo de resposta em frequência do REW (.txt) da curva-alvo.");
+        }
+
+        TargetCurveResult read = TargetCurve.FromRewText(input.Text, input.Name);
+        return read.Curve is { } curve
+            ? TypedResults.Json(curve.ToSpec(), ProjectEndpoints.JsonOptions)
+            : Invalid(read.Message ?? "Use uma resposta em frequência do REW com frequências crescentes em Hz e níveis em dB.");
+    }
 
     private static DeviceProfile ResolveProfile(WizardProfileRequest request, DeviceProfile current)
     {
@@ -125,7 +136,7 @@ public static class WizardSetupEndpoints
         }
     }
 
-    private static IResult Invalid(string message) =>
+    private static ProblemHttpResult Invalid(string message) =>
         ApiProblems.Create(400, "Configuração inválida", "INVALID_WIZARD_SETUP", message);
 
     private static IResult View(WizardSessionSnapshot snapshot)
