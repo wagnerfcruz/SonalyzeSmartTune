@@ -10,7 +10,9 @@ import {
   formatNumber,
   junctionLabel,
   rankedCauses,
+  requiredSumStates,
   sumLabel,
+  sumOutcome,
   verdictLine
 } from './labels';
 
@@ -69,6 +71,8 @@ export function VerifyPanel({
         </div>
       )}
 
+      <RequiredSums report={report} />
+
       {report === null ? (
         <div className="chart-empty">
           <span className="chart-empty-icon">✓∿</span>
@@ -94,13 +98,72 @@ export function VerifyPanel({
   );
 }
 
+/**
+ * The four sums the guided protocol requires (Req. 23.1), each showing whether it was captured — and, when it was, whether
+ * the backend's own verdict for it passed. A pending sum says how to capture it, so the guide doubles as the protocol's
+ * checklist; a sum that failed on arrival alone is called out as such rather than left looking like a level problem.
+ */
+function RequiredSums({ report }: { report: VerifyDto | null }) {
+  const states = requiredSumStates(report);
+  const captured = states.filter((state) => state.captured).length;
+
+  return (
+    <Card title="Somas obrigatórias" collapsible defaultCollapsed={captured === states.length}>
+      <p className="field-hint">
+        {captured} de {states.length} capturadas. Meça cada uma com o microfone no ponto do ajuste e só depois verifique.
+      </p>
+      <ul className="verify-required">
+        {states.map((state) => {
+          const sum = state.sum;
+          return (
+            <li key={state.kind} className="verify-required-row">
+              <span className="verify-required-name">{state.label}</span>
+              {state.outcome === null ? (
+                <Badge tone="neutral" title="Ainda não capturada nesta rodada.">pendente</Badge>
+              ) : state.outcome === 'passed' ? (
+                <Badge tone="ok" title="Dentro de 1 dB em todas as bandas e sem deslocamento de chegada.">
+                  capturada · aprovada
+                </Badge>
+              ) : state.outcome === 'arrival' ? (
+                <Badge tone="fail" title="Chega em outro instante que a previsão.">capturada · deslocada</Badge>
+              ) : state.outcome === 'level' ? (
+                <Badge tone="fail" title="Alguma banda passa de 1 dB.">capturada · reprovada</Badge>
+              ) : (
+                <Badge tone="neutral" title="Nenhuma banda pôde ser lida.">capturada · sem leitura</Badge>
+              )}
+              <span className="field-hint">
+                {sum === null
+                  ? `Capture a soma ${state.label} nesta rodada.`
+                  : state.outcome === 'arrival'
+                    ? 'As magnitudes batem, mas as somas chegam em outro instante: refaça a captura nesta rodada.'
+                    : state.outcome === 'level'
+                      ? `Erro de ${formatDb(sum.worstRmsErrorDb, 2)}: confira os valores aplicados no DSP.`
+                      : state.outcome === 'unreadable'
+                        ? 'Nenhuma banda desta soma pôde ser lida; repita a captura.'
+                        : `Pior banda em ${formatDb(sum.worstRmsErrorDb, 2)}.`}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+}
+
 function SumCard({ sum }: { sum: SumComparisonDto }) {
+  // The badge carries the backend's own verdict, never a re-derivation from the worst band alone: a sum displaced past the
+  // arrival tolerance fails even when every band's magnitude error is under the bar.
+  const outcome = sumOutcome(sum);
   return (
     <Card
       title={sumLabel(sum)}
       actions={
-        <Badge tone={sum.worstRmsErrorDb === null ? 'neutral' : sum.worstRmsErrorDb > 1 ? 'fail' : 'ok'}>
-          {sum.worstRmsErrorDb === null ? 'sem leitura' : `pior ${formatDb(sum.worstRmsErrorDb, 2)}`}
+        <Badge tone={outcome === 'passed' ? 'ok' : outcome === 'unreadable' ? 'neutral' : 'fail'}>
+          {outcome === 'arrival'
+            ? 'deslocada'
+            : outcome === 'unreadable'
+              ? 'sem leitura'
+              : `pior ${formatDb(sum.worstRmsErrorDb, 2)}`}
         </Badge>
       }
     >

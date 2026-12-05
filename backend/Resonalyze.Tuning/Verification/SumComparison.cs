@@ -3,12 +3,15 @@ using Resonalyze.Tuning.Projects;
 namespace Resonalyze.Tuning.Verification;
 
 /// <summary>
-/// One junction band's comparison between the predicted and the measured sum (Req. 23.1, 23.2): the RMS error of the
-/// difference in dB on the method's own grid, and the Vale each side reads. A band with no usable bin carries no reading at
-/// all — it is null rather than a 0 dB error, so a capture measured too quietly never looks like an exact match.
+/// One junction band's comparison between the predicted and the measured sum (Req. 23.1, 23.2): the RMS magnitude difference
+/// in dB on the method's own grid, and the Vale each side reads. A band with no usable bin carries no reading at all — it is
+/// null rather than a 0 dB error, so a capture measured too quietly never looks like an exact match.
 /// </summary>
 /// <param name="Junction">The junction id the band belongs to, e.g. "sub-midbass".</param>
-/// <param name="RmsErrorDb">The relative complex error of predicted vs measured, in dB; null when the band cannot be read.</param>
+/// <param name="RmsErrorDb">
+/// The RMS of the per-bin magnitude difference between predicted and measured, in dB, always ≥ 0 (the reading the approval
+/// compares with its bar); null when the band cannot be read.
+/// </param>
 /// <param name="PredictedDipDb">The Vale the predicted sum reads, in dB relative to its fit band; null when none.</param>
 /// <param name="MeasuredDipDb">The Vale the measured sum reads, in dB relative to its fit band; null when none.</param>
 /// <param name="ArrivalDifferenceMs">

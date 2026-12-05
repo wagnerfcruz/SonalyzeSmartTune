@@ -6,8 +6,8 @@ namespace Resonalyze.Tuning.Verification;
 
 /// <summary>
 /// Levels the project's variants for A/B listening (Req. 23.4, 25.6): each variant's level is the 1/f reading over 100 Hz–10 kHz,
-/// the median over the microphone points; the trim is the profile's gain step quantised towards the quietest variant and is
-/// cut only; and the best three are shown, always.
+/// the median over the microphone points; the best three are selected FIRST, in the project's own ranking; and only then is the
+/// trim computed — the profile's gain step quantised towards the quietest OF THOSE THREE, cut only.
 /// </summary>
 /// <remarks>
 /// The quantisation is what makes the A/B honest: two variants whose trims differ by less than the step cannot be dialled
@@ -40,7 +40,7 @@ public static class VariantLeveler
         // Every variant gets its level at every point the project measured, and the variant's own level is the median over
         // those points: one point's seat dip must not decide an A/B.
         var levels = new List<(VariantDocument Variant, double LevelDb)>();
-        foreach (VariantDocument variant in inputs.Variants.OrderBy(v => v.Id, StringComparer.Ordinal))
+        foreach (VariantDocument variant in inputs.Variants)
         {
             var pointLevels = new List<double>();
             foreach (string point in Points(plants))
@@ -64,9 +64,20 @@ public static class VariantLeveler
             return Array.Empty<AbVariant>();
         }
 
-        double quietest = levels.Min(entry => entry.LevelDb);
-        var levelled = new List<AbVariant>(levels.Count);
-        foreach ((VariantDocument variant, double levelDb) in levels)
+        // The spec's own ranking decides WHICH three are heard before any trim is computed: the project's own variant order,
+        // which the wizard writes best first (Req. 23.4, 25.6). Ranking by raw volume or by the resulting trim would pick the
+        // three loudest — or the three already quiet — instead of the three best. The order is stable: the same project always
+        // yields the same three, and equal levels are only ever chosen by their position, never by a trim that does not exist
+        // yet (Req. 25.4).
+        IReadOnlyList<(VariantDocument Variant, double LevelDb)> shown = levels
+            .Take(ShownVariants)
+            .ToArray();
+
+        // The quietest is the quietest OF THOSE THREE, so the reference the listener hears always exists in the set and its
+        // trim is exactly 0 dB — it is never a variant that the cut would have dropped from the panel.
+        double quietest = shown.Min(entry => entry.LevelDb);
+        var levelled = new List<AbVariant>(shown.Count);
+        foreach ((VariantDocument variant, double levelDb) in shown)
         {
             double wanted = quietest - levelDb;
             double trim = Quantize(variant, wanted, inputs.Profile.Grid, out bool clamped);
@@ -74,13 +85,9 @@ public static class VariantLeveler
             levelled.Add(new AbVariant(variant.Id, variant.Name, variant.BaseConfigVersionId, levelDb, trim, residual, clamped));
         }
 
-        // The order the panel shows: the least cut first, then the id, so two identical variants never swap places between
-        // two runs (Req. 25.4).
-        return Array.AsReadOnly(levelled
-            .OrderBy(variant => variant.TrimDb)
-            .ThenBy(variant => variant.VariantId, StringComparer.Ordinal)
-            .Take(ShownVariants)
-            .ToArray());
+        // The order the panel shows preserves the selection's own order (best first), which keeps the A/B's ranking rather
+        // than re-sorting by the cut it computed. The three leave with their ids attached.
+        return Array.AsReadOnly(levelled.ToArray());
     }
 
     /// <summary>

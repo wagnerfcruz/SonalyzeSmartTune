@@ -17,17 +17,73 @@ public static partial class CauseSearch
     // ---------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// The summed squared relative ratio and bin count over every failing sum, with one channel's chain replaced by
-    /// <paramref name="override1"/>. A null channel id replaces the chain of EVERY channel — the round's common shift. The
-    /// caller turns it into dB or into a fraction; the raw squares are what a fraction is a fraction of.
+    /// One candidate change's readings over every failing sum: the summed squares of the per-bin MAGNITUDE differences (dB²,
+    /// the verdict's own scale) and of the per-bin complex differences, with the bins that entered both. Two squares, because
+    /// the two answer different questions: the magnitude one is the number the verdict reads, while the complex one tells apart
+    /// hypotheses the magnitudes cannot — inverting the sub and inverting the midbass leave |sum| bit-identical (the two sums are
+    /// each other's negation), and only the complex sum knows which channel moved.
     /// </summary>
-    private static (double Energy, int Bins) Energy(
+    private readonly record struct Score(double SquaredDb, double SquaredRatio, int Bins)
+    {
+        /// <summary>What an unreadable candidate reads: no bin in common, so it can neither win nor explain.</summary>
+        public static Score Empty { get; } = new(double.NaN, double.NaN, 0);
+
+        /// <summary>The RMS magnitude error in dB, on the same scale as <see cref="SumBand.RmsErrorDb"/>.</summary>
+        public double Db => VerificationErrorReader.ToDb(SquaredDb, Bins);
+
+        /// <summary>The mean squared magnitude difference PER BIN; NaN when none is readable.</summary>
+        public double MeanSquare => Mean(SquaredDb);
+
+        /// <summary>The mean squared complex ratio PER BIN; NaN when none is readable.</summary>
+        public double ComplexMeanSquare => Mean(SquaredRatio);
+
+        /// <summary>
+        /// The fraction of <paramref name="before"/>'s error this reading removes: <c>1 − média²(depois)/média²(antes)</c>, the
+        /// mean taken PER BIN so candidates with different coverage compare the same way. A hypothesis must explain BOTH halves
+        /// — the level the verdict reads and the complex difference that is the only witness of which channel moved — so the
+        /// credit is the smaller of the two. False when neither half has anything to compare: an unreadable candidate never wins
+        /// by default.
+        /// </summary>
+        public static bool TryExplained(Score before, Score after, out double explained)
+        {
+            bool hasMagnitude = TryFraction(before.MeanSquare, after.MeanSquare, out double magnitude);
+            bool hasComplex = TryFraction(before.ComplexMeanSquare, after.ComplexMeanSquare, out double complex);
+            explained = hasMagnitude && hasComplex
+                ? Math.Min(magnitude, complex)
+                : hasMagnitude ? magnitude : complex;
+            return hasMagnitude || hasComplex;
+        }
+
+        private static bool TryFraction(double beforeSquare, double afterSquare, out double explained)
+        {
+            explained = 0.0;
+            if (!(beforeSquare > 0.0) || !double.IsFinite(afterSquare))
+            {
+                return false;
+            }
+
+            explained = 1.0 - (afterSquare / beforeSquare);
+            return double.IsFinite(explained);
+        }
+
+        private double Mean(double squared) =>
+            Bins > 0 && double.IsFinite(squared) ? squared / Bins : double.NaN;
+    }
+
+    /// <summary>
+    /// The summed squared per-bin magnitude differences and bin count over every failing sum, with one channel's chain
+    /// replaced by <paramref name="override1"/>. A null channel id replaces the chain of EVERY channel — the round's common
+    /// shift. A sum any of whose members the round did not capture at its point is left out entirely: a partial sum is not the
+    /// sum that was measured.
+    /// </summary>
+    private static Score Energy(
         DeviceProfile profile,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
         (string? ChannelId, Func<ChannelChain, ChannelChain> Change)? override1)
     {
         double squared = 0.0;
+        double ratio = 0.0;
         int bins = 0;
         foreach (CauseTarget target in targets)
         {
@@ -53,17 +109,37 @@ public static partial class CauseSearch
             foreach (JunctionClass junction in target.Bands)
             {
                 (double low, double high) = VerificationTolerances.BandOf(junction);
-                (double bandSquared, int bandBins) = VerificationErrorReader.Ratios(
-                    sum.Spectrum, target.Measured, low, high);
-                if (bandBins >= VerificationTolerances.MinimumBins)
+                if (!TryBand(sum.Spectrum, target.Measured, junction, out double bandSquared, out double bandRatio, out int bandBins))
                 {
-                    squared += bandSquared;
-                    bins += bandBins;
+                    continue;
                 }
+
+                squared += bandSquared;
+                ratio += bandRatio;
+                bins += bandBins;
             }
         }
 
-        return (squared, bins);
+        return bins >= VerificationTolerances.MinimumBins ? new Score(squared, ratio, bins) : Score.Empty;
+    }
+
+    /// <summary>
+    /// One band's two readings against a target: the summed squared magnitude differences and the summed squared complex
+    /// ratios, with their bins. False when the band could not be read at all (fewer than
+    /// <see cref="VerificationTolerances.MinimumBins"/> comparable bins).
+    /// </summary>
+    private static bool TryBand(
+        PointSpectrum predicted,
+        PointSpectrum measured,
+        JunctionClass junction,
+        out double squaredDb,
+        out double squaredRatio,
+        out int bins)
+    {
+        (double low, double high) = VerificationTolerances.BandOf(junction);
+        (squaredDb, bins) = VerificationErrorReader.MagnitudeRatios(predicted, measured, low, high);
+        (squaredRatio, _) = VerificationErrorReader.ComplexRatios(predicted, measured, low, high);
+        return bins >= VerificationTolerances.MinimumBins;
     }
     // ---------------------------------------------------------------------------------------------------------------
     // Ordering and small helpers.
@@ -80,42 +156,6 @@ public static partial class CauseSearch
             .ThenBy(hypothesis => hypothesis.Kind)
             .ThenBy(hypothesis => hypothesis.ChannelId, StringComparer.Ordinal)
             .ToArray());
-
-    /// <summary>The median of the readings; NaN when there are none.</summary>
-    /// <summary>
-    /// The RMS magnitude error of the failing sums, in dB, relative to the geometric mean of the two sides — the reading that
-    /// says whether anything was dialled wrong, as opposed to merely moved in time.
-    /// </summary>
-    private static double MagnitudeError(
-        DeviceProfile profile,
-        IReadOnlyList<ChannelPlant> plants,
-        IReadOnlyList<CauseTarget> targets)
-    {
-        double squared = 0.0;
-        int bins = 0;
-        foreach (CauseTarget target in targets)
-        {
-            PredictedSum? sum = SumPredictor.Sum(profile, plants, target.Chains, target.MemberChannelIds, target.PointId);
-            if (sum is null)
-            {
-                continue;
-            }
-
-            foreach (JunctionClass junction in target.Bands)
-            {
-                (double low, double high) = VerificationTolerances.BandOf(junction);
-                (double bandSquared, int bandBins) = VerificationErrorReader.MagnitudeRatios(
-                    sum.Spectrum, target.Measured, low, high);
-                if (bandBins >= VerificationTolerances.MinimumBins)
-                {
-                    squared += bandSquared;
-                    bins += bandBins;
-                }
-            }
-        }
-
-        return bins > 0 ? Math.Sqrt(squared / bins) : double.NaN;
-    }
 
     private static double Median(IEnumerable<double> values)
     {

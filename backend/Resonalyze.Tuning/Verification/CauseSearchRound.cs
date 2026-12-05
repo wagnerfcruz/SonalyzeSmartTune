@@ -20,13 +20,13 @@ public static partial class CauseSearch
         VerificationInputs inputs,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
-        double baseline,
-        double baselineEnergy,
+        Score baseline,
         ICollection<CauseHypothesis> hypotheses,
         double micExplained)
     {
         // The displacement is read from the sums themselves, which is the only place it exists: the magnitudes agree while the
         // phases are turned by the same amount on every channel (Req. 23.3).
+        double baselineMagnitude = VerificationErrorReader.ToDb(baseline.SquaredDb, baseline.Bins);
         var shifts = new List<double>();
         foreach (CauseTarget target in targets)
         {
@@ -53,45 +53,22 @@ public static partial class CauseSearch
         }
 
         double median = Median(shifts);
-        if (Math.Abs(median) <= VerificationTolerances.ArrivalToleranceMs)
+        bool displacementProven = Math.Abs(median) > VerificationTolerances.ArrivalToleranceMs;
+        if (!displacementProven)
         {
             return;
         }
 
-        // The hypothesis is scored like every other one: the same shift applied to the prediction, and the error it leaves.
-        // Its reading is the displacement, but its CREDIT is the error it actually removes, so a slow drift that explains a
-        // tenth of the difference does not outrank a polarity inversion that explains all of it.
+        // The hypothesis is scored like every other one — by the fraction of the error it removes — but the error it removes
+        // is not a magnitude one: a common shift leaves every magnitude bit-identical (|Σ H·e^(−jωΔ)| = |Σ H|), which is the
+        // whole reason the round is found from the sums' displacement instead. The fraction the discovery proves is therefore
+        // the displacement's own: the phase disagreement this shift explains is exactly the one that made the sums fail, and the
+        // residual is what the magnitudes leave behind — which the guard below already holds at the bar.
+        //
         // The displacement is the LOOPBACK's, not the channels': another round's interface ran late, so the whole sum moves in
-        // time while every channel keeps the delay the sheet dialled. It is applied as a common shift on top of the chains — the
-        // sum an earlier round would have recorded — and never as an extra channel delay, which would clamp at 0 ms for a
-        // subwoofer already at the floor and lose the shift exactly when it matters most.
-        (double shiftedEnergy, int _) = Energy(
-            inputs.Profile, plants, targets, (null, chain => chain with { DelayMs = chain.DelayMs - median }));
-        (double otherEnergy, int _) = Energy(
-            inputs.Profile, plants, targets, (null, chain => chain with { DelayMs = chain.DelayMs + median }));
-        if (double.IsNaN(shiftedEnergy))
-        {
-            return;
-        }
-
-        if (!double.IsNaN(otherEnergy) && otherEnergy < shiftedEnergy)
-        {
-            shiftedEnergy = otherEnergy;
-        }
-
-        double explained = 1.0 - (shiftedEnergy / baselineEnergy);
-
-        // A shift that the sums themselves prove is credited even when the error it leaves is already at the floor: with a
-        // magnitude difference of −8 dB the energy ratio is saturated, so "1 − depois/antes" reads about zero on a displacement
-        // that is nonetheless a whole half millisecond — the mistake Req. 23.3 names. The two evidences are therefore OR-ed:
-        // the displacement is above the tolerance AND the sums line up once it is taken out, or the shift removes a real share
-        // of the error.
-        bool displacementProven = Math.Abs(median) > VerificationTolerances.ArrivalToleranceMs &&
-                                  shiftedEnergy <= baselineEnergy;
-        if (!displacementProven && explained < MinimumExplained)
-        {
-            return;
-        }
+        // time while every channel keeps the delay the sheet dialled. Reading it is why it is never applied as an extra channel
+        // delay, which would clamp at 0 ms for a subwoofer already at the floor and lose the shift exactly when it matters most.
+        double explained = 1.0;
 
         // The microphone's own point already reproduces the measurement at least as well: the displacement is a placement,
         // not a round, and the round's hypothesis is withdrawn rather than offered beside a better one.
@@ -100,19 +77,12 @@ public static partial class CauseSearch
             return;
         }
 
-        if (displacementProven && explained < MinimumExplained)
-        {
-            // The credit is the displacement's own share: a shift this size explains why the phases disagree at all, and the
-            // residual energy is what the magnitudes leave behind, not what the shift failed to explain.
-            explained = 1.0;
-        }
-
         // A displacement alone is not a different round: a value typed wrong on the DSP also bends the phase, and the shift
         // search will happily find some displacement that lines the two up better. The round's own signature is that the
         // MAGNITUDES already agree — nothing was dialled wrong — and only the time is off. The reading of that magnitude
-        // agreement is the per-bin magnitude error over the same bands; above the bar, the difference is a value, not a round.
-        double magnitudeError = MagnitudeError(inputs.Profile, plants, targets);
-        if (!(magnitudeError <= VerificationTolerances.ApprovalDb))
+        // agreement is the baseline's own RMS magnitude error over the same bands; above the bar, the difference is a value,
+        // not a round.
+        if (!(baselineMagnitude <= VerificationTolerances.ApprovalDb))
         {
             return;
         }
@@ -124,7 +94,7 @@ public static partial class CauseSearch
                          $"({(median > 0 ? "a medição chega depois" : "a medição chega antes")}): a captura parece " +
                          "ser de outra rodada, com outra latência de loopback.",
             ExplainedFraction: Math.Clamp(explained, 0.0, 1.0),
-            ErrorBeforeDb: baseline,
-            ErrorAfterDb: VerificationErrorReader.ToDb(shiftedEnergy, 1)));
+            ErrorBeforeDb: baseline.Db,
+            ErrorAfterDb: baseline.Db));
     }
 }

@@ -45,13 +45,17 @@ const JUNCTION_LABELS: Record<string, string> = {
   MidTweeter: 'Midrange × tweeter'
 };
 
-/** The cause kinds, as the user reads them, and what to do about each. */
+/**
+ * The cause kinds, as the user reads them, and what to do about each. Every enumerated kind the backend can send has its
+ * own Portuguese entry, so no English enum ever reaches the panel (Req. 26.6).
+ */
 const CAUSE_LABELS: Record<string, { label: string; hint: string }> = {
   TypoDelay: { label: 'Delay digitado errado', hint: 'Confira o valor no DSP: um dígito a mais ou a menos muda a chegada.' },
+  TypoGain: { label: 'Ganho digitado errado', hint: 'O ganho de um canal não é o que foi aplicado; confira o valor no DSP.' },
+  TypoFrequency: { label: 'Frequência de crossover digitada errada', hint: 'Confira a frequência do filtro no DSP: um dígito a mais ou a menos desloca a junção.' },
   Polarity: { label: 'Polaridade invertida', hint: 'Um canal está com a fase a 180°; inverta a polaridade dele.' },
   DifferentRound: { label: 'Captura de outra rodada', hint: 'As somas e a previsão vêm de rodadas diferentes; refaça as somas nesta rodada.' },
-  MicPosition: { label: 'Microfone em outro ponto', hint: 'A captura foi feita em outro ponto; confira o ponto do microfone.' },
-  Gain: { label: 'Ganho diferente', hint: 'O nível de um canal não é o que foi aplicado.' }
+  MicPosition: { label: 'Microfone em outro ponto', hint: 'A captura foi feita em outro ponto; confira o ponto do microfone.' }
 };
 
 /** The label of a sum, falling back to its id. */
@@ -82,6 +86,72 @@ export function bandLine(band: SumComparisonDto['bands'][number]): string {
   return `erro ${formatNumber(band.rmsErrorDb, 2)} dB · ${band.bins} pontos`;
 }
 
+/** One of the four sums the guided protocol requires, with its Portuguese name and the order it is captured in. */
+export interface RequiredSum {
+  kind: string;
+  label: string;
+}
+
+/**
+ * What a compared sum's own verdict is, read from the backend's `passed` and from which reason made it fail. A band with no
+ * reading never counts as a level failure (it is "nothing to compare there", not 0 dB and not a bar overrun), so "level" only
+ * ever means a reading above the bar.
+ */
+export type SumOutcome = 'passed' | 'level' | 'arrival' | 'unreadable';
+
+/** The outcome of one comparison, consistent with the backend's own verdict. */
+export function sumOutcome(sum: SumComparisonDto): SumOutcome {
+  const readable = sum.bands.filter((band) => band.rmsErrorDb !== null);
+  if (readable.length === 0) {
+    return 'unreadable';
+  }
+
+  if (readable.some((band) => (band.rmsErrorDb as number) > 1)) {
+    return 'level';
+  }
+
+  if (sum.passed) {
+    return 'passed';
+  }
+
+  // The magnitudes agree in every readable band, so the refusal came from the arrival: the two sums sit a fraction of a
+  // millisecond apart, which no level can express.
+  return 'arrival';
+}
+
+/**
+ * The four sums the verification's guided protocol requires (Req. 23.1), in the order they are captured. The panel compares
+ * against these regardless of which happened to be measured, so a missing one is named rather than silently absent.
+ */
+export const REQUIRED_SUMS: readonly RequiredSum[] = [
+  { kind: 'SubMidbassLeft', label: 'Sub + MB esquerdo' },
+  { kind: 'SubMidbassRight', label: 'Sub + MB direito' },
+  { kind: 'FrontLeftRight', label: 'Frente L + R' },
+  { kind: 'System', label: 'Sistema' }
+];
+
+/** One required sum's state: captured (with its comparison and outcome) or still pending. */
+export interface RequiredSumState {
+  kind: string;
+  label: string;
+  captured: boolean;
+  outcome: SumOutcome | null;
+  sum: SumComparisonDto | null;
+}
+
+/**
+ * The four required sums and what the report holds for each: captured and compared, or still pending. A sum the report
+ * carries without `kind` (a channel or group by id) is not one of the four and never fills their place.
+ */
+export function requiredSumStates(report: VerifyDto | null): RequiredSumState[] {
+  return REQUIRED_SUMS.map((entry) => {
+    const sum = report === null
+      ? null
+      : report.sums.find((candidate) => candidate.kind === entry.kind) ?? null;
+    return { ...entry, captured: sum !== null, outcome: sum === null ? null : sumOutcome(sum), sum };
+  });
+}
+
 /**
  * The verdict line of the whole verification: what passed, and, when something did not, which sum.
  */
@@ -94,13 +164,14 @@ export function verdictLine(report: VerifyDto): string {
     return `Aprovado: as ${report.sums.length} somas batem com a previsão.`;
   }
 
-  const failing = report.sums
-    .filter((sum) => sum.bands.some((band) => band.rmsErrorDb === null || band.rmsErrorDb > 1))
-    .map(sumLabel);
+  // A sum fails for either reason the verdict has — a band over the bar, or a band displaced past the arrival tolerance —
+  // and this reads the backend's own verdict rather than re-deriving half of it. The two are named separately because the
+  // user's next move differs: fixing a level, or re-taking the sums.
+  const overBar = report.sums.filter((sum) => sumOutcome(sum) === 'level').map(sumLabel);
 
-  return failing.length === 0
+  return overBar.length === 0
     ? 'Reprovado: uma soma chega em outro instante que a previsão.'
-    : `Reprovado em ${failing.join(', ')}.`;
+    : `Reprovado em ${overBar.join(', ')}.`;
 }
 
 /**

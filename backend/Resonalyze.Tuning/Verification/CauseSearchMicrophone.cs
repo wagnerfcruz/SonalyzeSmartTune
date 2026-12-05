@@ -19,8 +19,7 @@ public static partial class CauseSearch
         VerificationInputs inputs,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
-        double baseline,
-        double baselineEnergy,
+        Score baseline,
         ICollection<CauseHypothesis> hypotheses)
     {
         var points = plants
@@ -31,19 +30,28 @@ public static partial class CauseSearch
             .ToArray();
 
         double best = 0.0;
-        double bestEnergy = baselineEnergy;
+        Score bestScore = baseline;
         string? bestPoint = null;
         foreach (string point in points)
         {
-            // A sum predicted at a point no member was captured at has nothing to compare with; the walk skips it.
-            (double energy, int _) = EnergyAtPoint(inputs.Profile, plants, targets, point);
-            if (double.IsNaN(energy) || !(energy < bestEnergy - 1e-15))
+            // A sum predicted at a point where any member was not captured has no comparison at all; the walk skips it rather
+            // than scoring a partial sum that would "win" by predicting the wrong thing.
+            Score score = ScoreAtPoint(inputs.Profile, plants, targets, point);
+            if (!Score.TryExplained(baseline, score, out double explained) || !(explained > 1e-15))
             {
                 continue;
             }
 
-            bestEnergy = energy;
-            best = 1.0 - (energy / baselineEnergy);
+            // A point is only better when its error is actually smaller over a comparable span of bins: a point that read a
+            // handful of bins against a wide one would otherwise win on coverage alone. The grid is shared, so an honest point
+            // reads nearly the same bins; half of them is the fewest that still speaks for the band.
+            if (!(score.MeanSquare < bestScore.MeanSquare) || score.Bins * 2 < baseline.Bins)
+            {
+                continue;
+            }
+
+            bestScore = score;
+            best = explained;
             bestPoint = point;
         }
 
@@ -58,23 +66,24 @@ public static partial class CauseSearch
             Description: $"A soma medida casa melhor com a previsão no ponto {bestPoint}: o microfone parece ter " +
                          "sido posicionado ali, e não no ponto informado.",
             ExplainedFraction: Math.Clamp(best, 0.0, 1.0),
-            ErrorBeforeDb: baseline,
-            ErrorAfterDb: VerificationErrorReader.ToDb(bestEnergy, 1)));
+            ErrorBeforeDb: baseline.Db,
+            ErrorAfterDb: bestScore.Db));
 
         return Math.Clamp(best, 0.0, 1.0);
     }
 
     /// <summary>
-    /// The mean squared relative ratio over every failing sum, at one point, as an energy-like quantity: the caller compares
-    /// two of these as a ratio, which is the only domain in which "how much of the error this removes" means anything.
+    /// The reading over every failing sum at one point, with every member required at that point. <see cref="Score.Empty"/>
+    /// when no band could be read there, which the caller treats as "this point explains nothing".
     /// </summary>
-    private static (double Energy, int Bins) EnergyAtPoint(
+    private static Score ScoreAtPoint(
         DeviceProfile profile,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
         string pointId)
     {
         double squared = 0.0;
+        double ratio = 0.0;
         int bins = 0;
         foreach (CauseTarget target in targets)
         {
@@ -86,17 +95,17 @@ public static partial class CauseSearch
 
             foreach (JunctionClass junction in target.Bands)
             {
-                (double low, double high) = VerificationTolerances.BandOf(junction);
-                (double bandSquared, int bandBins) = VerificationErrorReader.Ratios(
-                    sum.Spectrum, target.Measured, low, high);
-                if (bandBins >= VerificationTolerances.MinimumBins)
+                if (!TryBand(sum.Spectrum, target.Measured, junction, out double bandSquared, out double bandRatio, out int bandBins))
                 {
-                    squared += bandSquared;
-                    bins += bandBins;
+                    continue;
                 }
+
+                squared += bandSquared;
+                ratio += bandRatio;
+                bins += bandBins;
             }
         }
 
-        return (squared, bins);
+        return bins >= VerificationTolerances.MinimumBins ? new Score(squared, ratio, bins) : Score.Empty;
     }
 }

@@ -20,8 +20,7 @@ public static partial class CauseSearch
         VerificationInputs inputs,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
-        double baseline,
-        double baselineEnergy,
+        Score baseline,
         ICollection<CauseHypothesis> hypotheses)
     {
         var channels = targets
@@ -40,22 +39,22 @@ public static partial class CauseSearch
 
             // Every candidate change to this channel is scored; only the best of each family survives, so a forty-candidate
             // delay sweep reports the single move that explains most, not forty entries that say the same thing.
-            Check(hypotheses, inputs, plants, targets, baseline, baselineEnergy, channelId,
+            Check(hypotheses, inputs, plants, targets, baseline, channelId,
                 CauseKind.TypoDelay, DelayCandidates(applied, inputs.Profile),
                 (chain, value) => chain with { DelayMs = value },
                 value => $"Delay de {channelId} digitado como {PtBr.Number(value, 2)} ms");
 
-            Check(hypotheses, inputs, plants, targets, baseline, baselineEnergy, channelId,
+            Check(hypotheses, inputs, plants, targets, baseline, channelId,
                 CauseKind.TypoGain, GainCandidates(applied, inputs.Profile),
                 (chain, value) => chain with { GainDb = value },
                 value => $"Ganho de {channelId} digitado como {PtBr.Number(value, 1)} dB");
 
-            Check(hypotheses, inputs, plants, targets, baseline, baselineEnergy, channelId,
+            Check(hypotheses, inputs, plants, targets, baseline, channelId,
                 CauseKind.Polarity, applied.Invert ? [0.0] : [1.0],
                 (chain, value) => chain with { Invert = value > 0.5 },
                 _ => $"Polaridade de {channelId} invertida (180°)");
 
-            Frequencies(hypotheses, inputs, plants, targets, baseline, baselineEnergy, channelId, applied);
+            Frequencies(hypotheses, inputs, plants, targets, baseline, channelId, applied);
         }
     }
 
@@ -64,8 +63,7 @@ public static partial class CauseSearch
         VerificationInputs inputs,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
-        double baseline,
-        double baselineEnergy,
+        Score baseline,
         string channelId,
         CauseKind kind,
         IReadOnlyList<double> candidates,
@@ -73,18 +71,18 @@ public static partial class CauseSearch
         Func<double, string> describe)
     {
         double best = 0.0;
-        double bestEnergy = baselineEnergy;
+        Score bestScore = baseline;
         string? bestText = null;
         foreach (double candidate in candidates)
         {
-            (double energy, int _) = Energy(inputs.Profile, plants, targets, (channelId, chain => change(chain, candidate)));
-            if (double.IsNaN(energy) || !(energy < bestEnergy - 1e-15))
+            Score score = Energy(inputs.Profile, plants, targets, (channelId, chain => change(chain, candidate)));
+            if (!Score.TryExplained(baseline, score, out double explained) || !(explained > best + 1e-15))
             {
                 continue;
             }
 
-            bestEnergy = energy;
-            best = 1.0 - (energy / baselineEnergy);
+            bestScore = score;
+            best = explained;
             bestText = describe(candidate);
         }
 
@@ -94,8 +92,7 @@ public static partial class CauseSearch
         }
 
         hypotheses.Add(new CauseHypothesis(
-            kind, channelId, bestText, Math.Clamp(best, 0.0, 1.0), baseline,
-            VerificationErrorReader.ToDb(bestEnergy, 1)));
+            kind, channelId, bestText, Math.Clamp(best, 0.0, 1.0), baseline.Db, bestScore.Db));
     }
 
     private static void Frequencies(
@@ -103,27 +100,26 @@ public static partial class CauseSearch
         VerificationInputs inputs,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
-        double baseline,
-        double baselineEnergy,
+        Score baseline,
         string channelId,
         ChannelConfig applied)
     {
         double best = 0.0;
-        double bestEnergy = baselineEnergy;
+        Score bestScore = baseline;
         string? bestText = null;
         foreach ((bool highPass, double frequency) in FrequencyCandidates(applied, inputs.Profile))
         {
-            (double energy, int _) = Energy(inputs.Profile, plants, targets,
+            Score score = Energy(inputs.Profile, plants, targets,
                 (channelId, chain => highPass
                     ? chain with { HighPass = chain.HighPass is { } highEdge ? highEdge with { FrequencyHz = frequency } : null }
                     : chain with { LowPass = chain.LowPass is { } lowEdge ? lowEdge with { FrequencyHz = frequency } : null }));
-            if (double.IsNaN(energy) || !(energy < bestEnergy - 1e-15))
+            if (!Score.TryExplained(baseline, score, out double explained) || !(explained > best + 1e-15))
             {
                 continue;
             }
 
-            bestEnergy = energy;
-            best = 1.0 - (energy / baselineEnergy);
+            bestScore = score;
+            best = explained;
             bestText = $"Frequência do {(highPass ? "passa-altas" : "passa-baixas")} de {channelId} " +
                        $"digitada como {PtBr.Number(frequency, 0)} Hz";
         }
@@ -134,7 +130,7 @@ public static partial class CauseSearch
         }
 
         hypotheses.Add(new CauseHypothesis(CauseKind.TypoFrequency, channelId, bestText, Math.Clamp(best, 0.0, 1.0),
-            baseline, VerificationErrorReader.ToDb(bestEnergy, 1)));
+            baseline.Db, bestScore.Db));
     }
 
     private static IReadOnlyList<double> DelayCandidates(ChannelConfig applied, DeviceProfile profile)

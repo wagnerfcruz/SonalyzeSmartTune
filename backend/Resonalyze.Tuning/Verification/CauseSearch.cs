@@ -79,15 +79,15 @@ public static partial class CauseSearch
             return hypotheses;
         }
 
-        // The scoring is done on the linear mean squared ratio, never on decibels: a fraction of an error only exists in the
-        // energy domain, and "1 − depois/antes" on two negative dB numbers would say a cause made the error worse.
-        (double baselineEnergy, int baselineBins) = Energy(inputs.Profile, plants, targets, override1: null);
-        if (!(baselineEnergy > 0.0) || baselineBins == 0 || !double.IsFinite(baselineEnergy))
+        // The scoring is done on the mean squared magnitude difference in dB², never on decibels directly: a fraction of an
+        // error only exists in the square domain, and the mean is taken PER BIN so a candidate that read more bins does not win
+        // by coverage.
+        Score baseline = Energy(inputs.Profile, plants, targets, override1: null);
+        if (!double.IsFinite(baseline.MeanSquare) || !(baseline.MeanSquare > 0.0))
         {
             return hypotheses;
         }
 
-        double baseline = VerificationErrorReader.ToDb(baselineEnergy * baselineBins, baselineBins);
         // The microphone is searched FIRST and its evidence is handed to the round hypothesis: a displacement that another
         // point of the protocol predicts away is a placement mistake, not a different round, and the two are physically the same
         // observation — a sum that moved in time — until the other points are consulted. Reading them in this order is what
@@ -96,9 +96,9 @@ public static partial class CauseSearch
         // separates them: both describe a sum that moved in time, and only the microphone at another point reproduces the
         // measurement from data the project actually HAS. When the other point explains at least as much, the round hypothesis
         // is withdrawn — its evidence is entirely contained in the microphone's.
-        double micExplained = MicHypothesis(inputs, plants, targets, baseline, baselineEnergy, hypotheses);
-        RoundHypothesis(inputs, plants, targets, baseline, baselineEnergy, hypotheses, micExplained);
-        ValueHypotheses(inputs, plants, targets, baseline, baselineEnergy, hypotheses);
+        double micExplained = MicHypothesis(inputs, plants, targets, baseline, hypotheses);
+        RoundHypothesis(inputs, plants, targets, baseline, hypotheses, micExplained);
+        ValueHypotheses(inputs, plants, targets, baseline, hypotheses);
 
         return Order(hypotheses);
     }

@@ -122,7 +122,9 @@ public static class SumPredictor
 
     /// <summary>
     /// The same sum, with the chains already built, so a cause search or the A/B leveller can swap one channel's chain and pay
-    /// nothing for the others. Chains are looked up by channel id and a channel with none in the map is left out of the sum.
+    /// nothing for the others. Every member must have BOTH a chain and a plant at the point; null otherwise. A sum missing one
+    /// of its channels is not the sum the microphone recorded — the sub alone is not "sub + MB L" — so it is refused rather than
+    /// predicted partially.
     /// </summary>
     /// <param name="profile">The active profile, whose rate and verified laws the simulation runs with.</param>
     /// <param name="plants">The round's plants.</param>
@@ -143,28 +145,32 @@ public static class SumPredictor
         ArgumentNullException.ThrowIfNull(memberChannelIds);
         ArgumentNullException.ThrowIfNull(pointId);
 
+        if (memberChannelIds.Count == 0)
+        {
+            return null;
+        }
+
         PointSpectrum? reference = null;
         Complex?[]? total = null;
-        int counted = 0;
         foreach (string channelId in memberChannelIds)
         {
+            // Every member must be dialled AND captured at this point. Skipping a missing one would silently predict a
+            // different sum — the common mistake the search then "explains" with a phantom cause.
             if (!chains.TryGetValue(channelId, out ChannelChain? maybeChain) || maybeChain is null)
             {
-                continue;
+                return null;
             }
-
-            ChannelChain chain = maybeChain;
 
             ChannelPlant? plant = plants.FirstOrDefault(candidate =>
                 string.Equals(candidate.ChannelId, channelId, StringComparison.Ordinal) &&
                 string.Equals(candidate.PointId, pointId, StringComparison.Ordinal));
             if (plant is null)
             {
-                continue;
+                return null;
             }
 
             PointSpectrum simulated = ChainSimulator.Simulate(
-                plant.Spectrum, chain, profile.Grid.ProcessorSampleRateHz,
+                plant.Spectrum, maybeChain, profile.Grid.ProcessorSampleRateHz,
                 ChainSimulator.LawFor(profile), ChainSimulator.BesselCornerScaleOf(profile));
 
             reference ??= simulated;
@@ -181,11 +187,9 @@ public static class SumPredictor
 
                 total[i] = total[i] is { } running ? running + value : value;
             }
-
-            counted++;
         }
 
-        if (reference is null || total is null || counted == 0)
+        if (reference is null || total is null)
         {
             return null;
         }

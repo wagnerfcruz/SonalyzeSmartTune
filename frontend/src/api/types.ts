@@ -89,6 +89,8 @@ export interface SumBandDto {
   predictedDipDb: number | null;
   measuredDipDb: number | null;
   bins: number;
+  /** The common arrival shift of this band, in ms; null when it could not be read. */
+  arrivalDifferenceMs: number | null;
 }
 
 /** One compared sum: the prediction against the capture of the same channels playing together (Req. 23.1, 23.5). */
@@ -101,6 +103,8 @@ export interface SumComparisonDto {
   worstRmsErrorDb: number | null;
   measuredArrivalMs: number | null;
   measurementId: string;
+  /** The backend's own verdict for this sum: every readable band at or under 1 dB AND none displaced past 0,10 ms. */
+  passed: boolean;
 }
 
 /** One suspected cause, best first (Req. 23.3). */

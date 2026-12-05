@@ -27,7 +27,8 @@ public sealed record SumBandDto(
     double? RmsErrorDb,
     double? PredictedDipDb,
     double? MeasuredDipDb,
-    int Bins);
+    int Bins,
+    double? ArrivalDifferenceMs);
 
 /// <summary>One compared sum, as the API shows it (Req. 23.1, 23.5).</summary>
 public sealed record SumComparisonDto(
@@ -38,7 +39,8 @@ public sealed record SumComparisonDto(
     IReadOnlyList<SumBandDto> Bands,
     double? WorstRmsErrorDb,
     double? MeasuredArrivalMs,
-    string MeasurementId);
+    string MeasurementId,
+    bool Passed);
 
 /// <summary>One suggested cause, as the API shows it (Req. 23.3).</summary>
 public sealed record CauseDto(
@@ -244,11 +246,14 @@ public static class VerificationEndpoints
         }
 
         // The five references stay distinct (Req. 16.9): the round's raw version, the applied one, the preset a reference
-        // names, the intent that reference implies and the base the project's variants start from.
+        // names, the intent that reference implies and the base the variant being heard starts from.
         ConfigVersion applied = project.ConfigVersion(appliedVersionId)!;
-        string? baseVersion = snapshot.Variants
-            .OrderBy(variant => variant.Id, StringComparer.Ordinal)
-            .FirstOrDefault()?.BaseConfigVersionId;
+
+        // The base is the one the variant ACTUALLY being verified was built on — resolved from the applied version, never
+        // from whichever variant happens to sort first: a project may hold variants of different bases, and borrowing another
+        // adjustment's base would misreport what the listener is comparing (Req. 23.5). A version that is not a variant (a
+        // hand-typed one, the raw round, an exported solution) has no variant base at all, and the answer says so.
+        string? baseVersion = BaseVersionOf(applied, snapshot.Variants);
 
         return new VerificationContext(
             Intent: applied.Kind == ConfigKind.Solution ? nameof(PresetIntent.ExistingPreset) : nameof(PresetIntent.NewTuning),
@@ -257,6 +262,40 @@ public static class VerificationEndpoints
             RoundConfigVersionId: project.Round(roundId!)!.ConfigVersionId,
             AppliedConfigVersionId: applied.Id,
             BaseConfigVersionId: baseVersion);
+    }
+
+    /// <summary>
+    /// The base configuration version of the variant the applied version IS, or null when the applied version is not a
+    /// variant. The project stores variants apart from versions, so a version counts as a variant when it carries the
+    /// variant's id (a version named after the variant it applies) or when every one of its channels is dialled exactly as the
+    /// variant's — the same settings on the DSP, which is what "hearing that variant" means. The first variant in the project's
+    /// own order wins a tie, never an arbitrary one, so the same project always resolves the same base (Req. 23.5, 25.4).
+    /// </summary>
+    private static string? BaseVersionOf(ConfigVersion applied, IReadOnlyList<VariantDocument> variants)
+    {
+        VariantDocument? variant =
+            variants.FirstOrDefault(candidate => string.Equals(candidate.Id, applied.Id, StringComparison.Ordinal)) ??
+            variants.FirstOrDefault(candidate => SameChannels(candidate.Channels, applied.Channels));
+        return variant?.BaseConfigVersionId;
+    }
+
+    /// <summary>True when two channel lists dial exactly the same settings, channel for channel.</summary>
+    private static bool SameChannels(IReadOnlyList<ChannelConfig> left, IReadOnlyList<ChannelConfig> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        foreach (ChannelConfig config in left)
+        {
+            if (!right.Any(other => other == config))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Projects the report onto the API's own DTOs.</summary>
@@ -292,11 +331,13 @@ public static class VerificationEndpoints
             sum.PointId,
             Array.AsReadOnly(sum.Bands
                 .Select(band => new SumBandDto(
-                    band.Junction, band.RmsErrorDb, band.PredictedDipDb, band.MeasuredDipDb, band.Bins))
+                    band.Junction, band.RmsErrorDb, band.PredictedDipDb, band.MeasuredDipDb, band.Bins,
+                    band.ArrivalDifferenceMs))
                 .ToArray()),
             sum.WorstRmsErrorDb,
             sum.MeasuredArrivalMs,
-            sum.MeasurementId);
+            sum.MeasurementId,
+            sum.MagnitudePassed);
     }
 
     private static AbVariantDto ToAbDto(AbVariant variant) =>

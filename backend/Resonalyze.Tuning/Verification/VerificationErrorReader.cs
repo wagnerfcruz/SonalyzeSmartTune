@@ -4,7 +4,8 @@ using Resonalyze.Tuning.Junctions;
 namespace Resonalyze.Tuning.Verification;
 
 /// <summary>
-/// Reads one band's error between a predicted and a measured sum, and the common displacement between them.
+/// Reads one band's error between a predicted and a measured sum — the RMS magnitude difference —
+/// and the common displacement between them.
 /// </summary>
 /// <remarks>
 /// The grid is the verification's shared grid, so both spectra arrive on the same frequencies and the walk never interpolates
@@ -27,8 +28,8 @@ public static class VerificationErrorReader
 
     /// <summary>
     /// Reads <paramref name="predicted"/> against <paramref name="measured"/> over [<paramref name="lowHz"/>,
-    /// <paramref name="highHz"/>]: the relative complex error, its magnitude-only counterpart and the best common displacement,
-    /// all from one walk over the same bins.
+    /// <paramref name="highHz"/>]: the RMS of the per-bin magnitude difference in dB and the best common displacement, both
+    /// from one walk over the same bins.
     /// </summary>
     /// <param name="predicted">The sum the applied configuration implies.</param>
     /// <param name="measured">The sum the microphone recorded.</param>
@@ -44,53 +45,18 @@ public static class VerificationErrorReader
         ArgumentNullException.ThrowIfNull(predicted);
         ArgumentNullException.ThrowIfNull(measured);
 
-        int count = Math.Min(predicted.Count, measured.Count);
-        double ratioSquared = 0.0;
-        double magnitudeSquared = 0.0;
-        int bins = 0;
-        for (int i = 0; i < count; i++)
-        {
-            double hz = predicted.FrequenciesHz[i];
-            if (hz < lowHz || hz > highHz)
-            {
-                continue;
-            }
-
-            if (!TryPair(predicted, measured, i, out Complex a, out Complex b))
-            {
-                continue;
-            }
-
-            ratioSquared += RelativeRatioSquared(a, b);
-            double magnitudeDb = 20.0 * Math.Log10(a.Magnitude / b.Magnitude);
-            magnitudeSquared += magnitudeDb * magnitudeDb;
-            bins++;
-        }
-
+        (double squaredDb, int bins) = MagnitudeRatios(predicted, measured, lowHz, highHz);
         if (bins < VerificationTolerances.MinimumBins)
         {
             return ErrorReading.Unreadable;
         }
 
-        // The relative ratio is dimensionless; its RMS in decibels is the reading, floored so a perfect match is a number.
-        double rms = Math.Sqrt(ratioSquared / bins);
-        double error = 20.0 * Math.Log10(Math.Max(rms, Math.Pow(10.0, ErrorReading.FloorDb / 20.0)));
-        double magnitudeError = Math.Sqrt(magnitudeSquared / bins);
+        // The reading is the RMS of the per-bin magnitude difference in dB — the number the user reads as "off by N dB", and
+        // the one the approval compares with its bar (Req. 23.1, 23.2). It is never negative: it is a root of squares.
+        double error = ToDb(squaredDb, bins);
 
         double? shift = BestDisplacement(predicted, measured, lowHz, highHz);
-        return new ErrorReading(error, magnitudeError, shift, bins);
-    }
-
-    /// <summary>
-    /// The squared relative complex ratio of one bin: <c>|a − b|² / (|a|·|b|)</c>. Dividing by the geometric mean rather than by
-    /// <c>|a|²</c> is what makes the reading symmetric — a measurement twice as loud and one half as loud read the same error,
-    /// and neither reads as agreement.
-    /// </summary>
-    private static double RelativeRatioSquared(Complex a, Complex b)
-    {
-        Complex difference = a - b;
-        double product = a.Magnitude * b.Magnitude;
-        return difference.Magnitude * difference.Magnitude / product;
+        return new ErrorReading(error, error, shift, bins);
     }
 
     /// <summary>
@@ -176,16 +142,17 @@ public static class VerificationErrorReader
     }
 
     /// <summary>
-    /// The squared relative complex ratios one band contributes to an aggregate reading, and how many bins entered them. The
-    /// caller sums the squares over the bands and sums of a comparison and takes one root at the end, so a search over many sums
-    /// reports one error rather than the average of unrelated ones — and with the same reading the approval uses.
+    /// The squared relative complex ratios one band contributes, and how many bins entered them. Used ONLY to identify which
+    /// channel a cause belongs to: two polarity inversions — one of the sub, one of the midbass — leave the SAME magnitudes,
+    /// so |a|·|b| cannot tell them apart, while the complex sums differ exactly by the channel that was inverted. It never
+    /// decides the verdict; the magnitude reading does (Req. 23.2).
     /// </summary>
     /// <param name="predicted">The predicted sum.</param>
     /// <param name="measured">The measured sum.</param>
     /// <param name="lowHz">The band's lower edge, in Hz.</param>
     /// <param name="highHz">The band's upper edge, in Hz.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    public static (double SquaredRatio, int Bins) Ratios(
+    public static (double SquaredRatio, int Bins) ComplexRatios(
         PointSpectrum predicted,
         PointSpectrum measured,
         double lowHz,
@@ -215,6 +182,17 @@ public static class VerificationErrorReader
         }
 
         return (squared, bins);
+    }
+
+    /// <summary>
+    /// The squared relative complex ratio of one bin: <c>|a − b|² / (|a|·|b|)</c>. Used ONLY by the displacement search, which
+    /// is inherently complex — a shift leaves every magnitude identical — and never by the dB reading the verdict decides on.
+    /// </summary>
+    private static double RelativeRatioSquared(Complex a, Complex b)
+    {
+        Complex difference = a - b;
+        double product = a.Magnitude * b.Magnitude;
+        return difference.Magnitude * difference.Magnitude / product;
     }
 
     /// <summary>
@@ -259,14 +237,14 @@ public static class VerificationErrorReader
         return (squared, bins);
     }
 
-    /// <summary>The error an aggregate of <see cref="Ratios"/> reads, in dB, floored at <see cref="ErrorReading.FloorDb"/>.</summary>
-    /// <param name="squaredRatio">The summed squares.</param>
+    /// <summary>
+    /// The RMS, in dB, of a summed set of per-bin magnitude differences: the mean square per bin, rooted — never the raw sum,
+    /// whose size would depend on how many bins entered it. NaN when no bin did.
+    /// </summary>
+    /// <param name="squaredDb">The summed squares of the per-bin magnitude differences, in dB².</param>
     /// <param name="bins">How many bins they came from.</param>
-    public static double ToDb(double squaredRatio, int bins) =>
-        bins > 0
-            ? 20.0 * Math.Log10(Math.Max(
-                Math.Sqrt(squaredRatio / bins), Math.Pow(10.0, ErrorReading.FloorDb / 20.0)))
-            : double.NaN;
+    public static double ToDb(double squaredDb, int bins) =>
+        bins > 0 && double.IsFinite(squaredDb) ? Math.Sqrt(squaredDb / bins) : double.NaN;
 
     private static bool TryPair(
         PointSpectrum predicted, PointSpectrum measured, int index, out Complex a, out Complex b)

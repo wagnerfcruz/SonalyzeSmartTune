@@ -4,24 +4,20 @@ namespace Resonalyze.Tuning.Verification;
 /// The error reading of one comparison, over one band.
 /// </summary>
 /// <remarks>
-/// The decision reads the two sums as COMPLEX responses, never their magnitudes alone. Per bin it forms the relative complex
-/// ratio <c>r = |previsto − medido| / √(|previsto|·|medido|)</c> and takes <c>20·log10</c> of its RMS over the band. Two
-/// properties are why this is the reading and not a magnitude-only one:<para>
-/// • <b>It is symmetric.</b> Normalising by the geometric mean makes a measurement 20 dB below the prediction read a large
-/// error, where a difference taken relative to the prediction alone would read about 0 dB. The denominator can never be
-/// dominated by the louder side, so neither a missing level nor a doubled one reads as agreement.</para>
-///<para>
-/// • <b>It sees phase.</b> A polarity inversion multiplies one channel by −1 and leaves every magnitude bit-identical; a common
-/// time shift moves the sum in time and leaves |Σ H·e^(−jωΔ)| = |Σ H| bit-identical. Both are invisible to a magnitude-only
-/// comparison and both are exactly the mistakes Req. 23.3 exists to catch, together with the level ones.</para>
-/// <see cref="MagnitudeErrorDb"/> is reported beside it because that is the number a user reads as "off by N dB", and it never
-/// decides.
+/// The reading the decision uses is the RMS of the per-bin MAGNITUDE difference in dB —
+/// <c>sqrt(mean((20·log10|previsto| − 20·log10|medido|)²))</c> — which is what a user reads as "off by N dB" and is always
+/// ≥ 0: a gain of +6 dB on an otherwise identical sum reads 6 dB and is refused. It is taken with no display smoothing, on the
+/// verification's own grid.<para>
+/// A magnitude-only reading is blind to phase, and two of the mistakes Req. 23.3 exists to catch are invisible to it: a
+/// polarity inversion and a common time shift leave every magnitude bit-identical. Those are read from the sums' own
+/// displacement (<see cref="ArrivalDifferenceMs"/>) and from the complex search the cause hypotheses run, never smuggled into
+/// the dB error — which is why the verdict needs both halves.
 /// </remarks>
 /// <param name="RmsErrorDb">
-/// 20·log10 of the RMS relative complex ratio, in dB; <see cref="FloorDb"/> for an exact match, NaN when the band carried too
-/// few bins.
+/// The RMS of the per-bin magnitude difference, in dB, always ≥ 0; 0 dB for an exact match; NaN when the band carried too few
+/// bins.
 /// </param>
-/// <param name="MagnitudeErrorDb">The RMS of the per-bin magnitude ratio in dB; NaN when unreadable.</param>
+/// <param name="MagnitudeErrorDb">The same reading; kept as a named alias so the API's own vocabulary stays readable.</param>
 /// <param name="ArrivalDifferenceMs">
 /// The common time shift that best lines the measurement up with the prediction, in ms, POSITIVE when the prediction arrives
 /// after the measurement; null when it could not be read.
@@ -33,10 +29,6 @@ public sealed record ErrorReading(
     double? ArrivalDifferenceMs,
     int Bins)
 {
-    /// <summary>The floor a perfect match reads at, in dB: an exact difference has no energy, and −∞ is not a number to
-    /// compare.</summary>
-    public const double FloorDb = -120.0;
-
     /// <summary>A reading with no usable bin: nothing was compared.</summary>
     public static ErrorReading Unreadable { get; } = new(double.NaN, double.NaN, null, 0);
 
