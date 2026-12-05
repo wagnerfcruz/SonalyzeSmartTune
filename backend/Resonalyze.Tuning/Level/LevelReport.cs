@@ -1,4 +1,84 @@
+using System.Text.Json.Serialization;
+using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Projects;
+
 namespace Resonalyze.Tuning.Level;
+
+/// <summary>One channel's line in the level report (Req. 18.4–18.6).</summary>
+/// <param name="ChannelId">The channel.</param>
+/// <param name="Role">What it plays.</param>
+/// <param name="Side">Where it plays from.</param>
+/// <param name="Band">The band its level was read on; null when nothing of its passband is left.</param>
+/// <param name="LevelOverTargetDb">Its level over the target before the gain; null without data.</param>
+/// <param name="PeakBiasDb">How far the energy level sits above the median level, in dB: a large value is a level pulled up
+/// by peaks; null without data.</param>
+/// <param name="DesiredGainDb">The cut that puts it on the anchored target, before the range and the step.</param>
+/// <param name="GainDb">The dialable gain.</param>
+/// <param name="PostGainOffsetDb">Where it lands relative to its anchored target after the gain; null without data.</param>
+/// <param name="Clamped">The cut needed was beyond the profile's range.</param>
+/// <param name="Excluded">It was left out of the levelling and kept at 0 dB.</param>
+/// <param name="ExclusionCode">Why it was left out (<see cref="LevelCodes.ChannelDead"/>, <see cref="LevelCodes.NoData"/>,
+/// <see cref="LevelCodes.NoSignal"/>); null when it was levelled.</param>
+/// <param name="PointsUsed">How many mic points had enough data in its band.</param>
+public sealed record ChannelGain(
+    string ChannelId,
+    ChannelRole Role,
+    ChannelSide Side,
+    LevelBand? Band,
+    double? LevelOverTargetDb,
+    double? PeakBiasDb,
+    double DesiredGainDb,
+    double GainDb,
+    double? PostGainOffsetDb,
+    bool Clamped,
+    bool Excluded,
+    string? ExclusionCode,
+    int PointsUsed);
+
+/// <summary>The residual deviation from the target per ISO third-octave band (Req. 18.9), the input of the Phase 2 EQ.</summary>
+/// <param name="BandCentersHz">The 31 bands' nominal centres, 20 Hz to 20 kHz.</param>
+/// <param name="DeviationDbByChannel">Per channel, in ordinal id order, one value per band; null where the channel has no
+/// data or the band is not its own.</param>
+/// <param name="SystemDeviationDb">The summed system (front and subwoofer), one value per band; null without data.</param>
+public sealed record ResidualTable(
+    IReadOnlyList<double> BandCentersHz,
+    IReadOnlyDictionary<string, IReadOnlyList<double?>> DeviationDbByChannel,
+    IReadOnlyList<double?> SystemDeviationDb);
+
+/// <summary>The level planner's report (Req. 18, design C5).</summary>
+/// <param name="Gains">One line per front and subwoofer channel, in ordinal id order; rear fill is the rear planner's.</param>
+/// <param name="SubLevelOverTargetDb">Where the subwoofer lands over the anchored target; null without a live one.</param>
+/// <param name="Rechecks">The junctions before and after the gains; empty when no evaluator was given.</param>
+/// <param name="Residual">The residual deviation table.</param>
+public sealed record LevelReport(
+    IReadOnlyList<ChannelGain> Gains,
+    double? SubLevelOverTargetDb,
+    IReadOnlyList<JunctionRecheck> Rechecks,
+    ResidualTable Residual);
+
+/// <summary>Whether the level planner could plan. Stored and exchanged as text.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<LevelPlanStatus>))]
+public enum LevelPlanStatus
+{
+    /// <summary>The gains were planned.</summary>
+    Planned = 0,
+
+    /// <summary>No front or subwoofer channel had data in its level band: nothing was planned.</summary>
+    NoData = 1
+}
+
+/// <summary>What the level planner delivers.</summary>
+/// <param name="Status">Whether it could plan.</param>
+/// <param name="Report">The report; null when nothing was planned.</param>
+/// <param name="ReferenceLevelDb">R, the level the target is anchored at; null when nothing was planned.</param>
+/// <param name="Messages">What the user must know, in Portuguese, in a stable order.</param>
+/// <param name="Log">The decisions, in Portuguese, one per line.</param>
+public sealed record LevelPlanResult(
+    LevelPlanStatus Status,
+    LevelReport? Report,
+    double? ReferenceLevelDb,
+    IReadOnlyList<WizardMessage> Messages,
+    string Log);
 
 /// <summary>The stable codes of the level planner's messages (Req. 18); the text the user reads is in Portuguese.</summary>
 public static class LevelCodes

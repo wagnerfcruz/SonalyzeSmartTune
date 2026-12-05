@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
@@ -45,6 +46,159 @@ public static class LevelPlanner
     public const double MaxSubAdjustDb = 6.0;
 
     private static readonly ChannelRole[] PairedRoles = [ChannelRole.Tweeter, ChannelRole.Midrange, ChannelRole.Midbass];
+
+    /// <summary>
+    /// Reads <paramref name="captures"/> through the proposed <paramref name="chains"/> (<see cref="LevelReader.Read"/>)
+    /// and plans the levels on what was read (<see cref="Plan(LevelPlanRequest, IJunctionGainEvaluator?)"/>). The reader's
+    /// refusals come first in the messages.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException">The channels or the captures are malformed.</exception>
+    public static LevelPlanResult Plan(
+        IReadOnlyList<ChannelSetup> channels,
+        IReadOnlyList<LevelCapture> captures,
+        IReadOnlyDictionary<string, ChannelChain> chains,
+        TargetCurve target,
+        DeviceProfile profile,
+        LevelPlanOptions options,
+        IJunctionGainEvaluator? recheck = null)
+    {
+        var messages = new List<WizardMessage>();
+        IReadOnlyList<LevelChannelInput> inputs = LevelReader.Read(channels, captures, chains, profile, messages);
+        LevelPlanResult planned = Plan(new LevelPlanRequest(inputs, target, profile, options), recheck);
+        return planned with { Messages = Array.AsReadOnly(messages.Concat(planned.Messages).ToArray()) };
+    }
+
+    /// <summary>
+    /// Plans the levels (Req. 18.4–18.9, design C5). Rear fill is left out and said so: its level is the rear planner's.
+    /// Every other channel's level over the target is read (<see cref="MeasureLevel"/>); a narrow band and a level pulled
+    /// up by peaks are an Info, a channel without data a Warning, and it stays at 0 dB, out of the levelling and of the
+    /// system's sum. The gains are cut-only and anchored (<see cref="PlanGains"/>). The residual table is read per channel
+    /// on its own bands and for the system on the sum of the levelled channels with their new gains. With an evaluator,
+    /// every junction is rechecked between the channels' current gains and the new ones (<see cref="LevelRecheck"/>);
+    /// without one the recheck is a Warning that it was not done. Everything comes out in ordinal channel order, so the
+    /// order of the input changes nothing.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">The request or one of its parts is null.</exception>
+    /// <exception cref="ArgumentException">A channel is null, its id is empty or repeated, or its points are malformed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">An option is not usable.</exception>
+    public static LevelPlanResult Plan(LevelPlanRequest request, IJunctionGainEvaluator? recheck = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Channels);
+        ArgumentNullException.ThrowIfNull(request.Target);
+        ArgumentNullException.ThrowIfNull(request.Profile);
+        ArgumentNullException.ThrowIfNull(request.Options);
+        LevelPlanOptions options = request.Options;
+        options.Validate();
+        LevelChannelInput[] ordered = ValidateChannels(request.Channels);
+        var messages = new List<WizardMessage>();
+        var log = new List<string> { $"Curva-alvo: {request.Target.Name}." };
+
+        foreach (LevelChannelInput rear in ordered.Where(channel => channel.Role == ChannelRole.Rear))
+        {
+            messages.Add(new WizardMessage(
+                LevelCodes.RearExcluded,
+                WizardMessageSeverity.Info,
+                $"O canal {rear.ChannelId} é preenchimento traseiro: o nível dele vem do planejador do traseiro, fora do " +
+                "nivelamento da frente e do sub."));
+        }
+
+        LevelChannelInput[] front = ordered.Where(channel => channel.Role != ChannelRole.Rear).ToArray();
+        var readings = new Dictionary<string, ChannelLevelReading>(StringComparer.Ordinal);
+        foreach (LevelChannelInput channel in front)
+        {
+            ChannelLevelReading reading = MeasureLevel(channel, request.Target, options);
+            readings[channel.ChannelId] = reading;
+            ReportReading(channel, reading, options, messages);
+        }
+
+        ChannelLevel[] levels = front
+            .Where(channel => readings[channel.ChannelId].EnergyLevelDb is not null)
+            .Select(channel => new ChannelLevel(
+                channel.ChannelId, channel.Role, channel.Side, readings[channel.ChannelId].EnergyLevelDb!.Value))
+            .ToArray();
+        if (levels.Length == 0)
+        {
+            messages.Add(new WizardMessage(
+                LevelCodes.NoData,
+                WizardMessageSeverity.Warning,
+                "Nenhum canal da frente ou do sub tem dado na banda de nível; os ganhos não foram calculados."));
+            log.Add("Sem dado para nivelar: nada foi planejado.");
+            return new LevelPlanResult(
+                LevelPlanStatus.NoData, null, null, Array.AsReadOnly(messages.ToArray()), string.Join('\n', log));
+        }
+
+        GainPlan plan = PlanGains(levels, options.SubAdjustDb, request.Profile.Grid, options.DeadBelowLoudestDb);
+        messages.AddRange(plan.Messages);
+        var decisions = plan.Decisions.ToDictionary(decision => decision.ChannelId, StringComparer.Ordinal);
+
+        var gains = new List<ChannelGain>(front.Length);
+        var byChannel = new SortedDictionary<string, IReadOnlyList<double?>>(StringComparer.Ordinal);
+        foreach (LevelChannelInput channel in front)
+        {
+            ChannelLevelReading reading = readings[channel.ChannelId];
+            double? bias = reading.EnergyLevelDb is { } energy && reading.MedianLevelDb is { } median ? energy - median : null;
+            if (decisions.TryGetValue(channel.ChannelId, out GainDecision decision))
+            {
+                gains.Add(new ChannelGain(
+                    channel.ChannelId, channel.Role, channel.Side, reading.Band, reading.EnergyLevelDb, bias,
+                    decision.DesiredGainDb, decision.GainDb, decision.PostGainOffsetDb, decision.Clamped, decision.Excluded,
+                    decision.Excluded ? LevelCodes.ChannelDead : null, reading.PointsUsed));
+            }
+            else
+            {
+                gains.Add(new ChannelGain(
+                    channel.ChannelId, channel.Role, channel.Side, reading.Band, null, null, 0.0, 0.0, null, false, true,
+                    reading.ExclusionCode, reading.PointsUsed));
+            }
+
+            byChannel[channel.ChannelId] = reading.EnergyLevelDb is not null && reading.Band is { } band
+                ? ResidualDeviation.ChannelBands(channel, band, request.Target, options.MinWeightCoverage)
+                : Array.AsReadOnly(new double?[ThirdOctaveBands.Count]);
+        }
+
+        LevelChannelInput[] members = front.Where(channel => decisions.ContainsKey(channel.ChannelId)).ToArray();
+        var memberGains = members.ToDictionary(
+            channel => channel.ChannelId, channel => decisions[channel.ChannelId].GainDb, StringComparer.Ordinal);
+        IReadOnlyList<double?> system = ResidualDeviation.SystemBands(members, memberGains, request.Target, options, messages);
+
+        IReadOnlyList<JunctionRecheck> rechecks;
+        if (recheck is null)
+        {
+            messages.Add(new WizardMessage(
+                LevelCodes.RecheckUnavailable,
+                WizardMessageSeverity.Warning,
+                "As junções não foram reavaliadas com os novos ganhos (não há avaliador); confira a Margem e o Vale delas no " +
+                "ajuste fino antes de gravar."));
+            rechecks = Array.Empty<JunctionRecheck>();
+        }
+        else
+        {
+            var before = new SortedDictionary<string, double>(StringComparer.Ordinal);
+            var after = new SortedDictionary<string, double>(StringComparer.Ordinal);
+            foreach (LevelChannelInput channel in front)
+            {
+                before[channel.ChannelId] = channel.CurrentGainDb;
+            }
+
+            foreach (ChannelGain gain in gains)
+            {
+                after[gain.ChannelId] = gain.GainDb;
+            }
+
+            rechecks = LevelRecheck.Run(recheck, before, after, messages);
+        }
+
+        var report = new LevelReport(
+            Array.AsReadOnly(gains.ToArray()),
+            plan.SubLevelOverTargetDb,
+            rechecks,
+            new ResidualTable(ThirdOctaveBands.NominalCentersHz, new ReadOnlyDictionary<string, IReadOnlyList<double?>>(byChannel), system));
+        WriteLog(log, plan, gains, rechecks, recheck is not null);
+        return new LevelPlanResult(
+            LevelPlanStatus.Planned, report, plan.ReferenceLevelDb, Array.AsReadOnly(messages.ToArray()), string.Join('\n', log));
+    }
 
     /// <summary>
     /// Cut-only gains for <paramref name="levels"/>. The target is anchored at R, the lowest (level − adjustment) among the
@@ -244,6 +398,94 @@ public static class LevelPlanner
             : new ChannelLevelReading(
                 channel.ChannelId, band, Median(energies), Median(medians), energies.Count, null, choice.Fallback);
     }
+
+    private static void ReportReading(
+        LevelChannelInput channel, ChannelLevelReading reading, LevelPlanOptions options, ICollection<WizardMessage> messages)
+    {
+        if (reading.BandFallback && reading.Band is { } narrow)
+        {
+            messages.Add(new WizardMessage(
+                LevelCodes.BandNarrow,
+                WizardMessageSeverity.Info,
+                $"A banda de passagem do canal {channel.ChannelId} é estreita demais para a guarda de " +
+                $"{PtBr.Number(options.GuardOctaves)} oitava em cada corte; o nível foi lido entre os próprios cortes, de " +
+                $"{Hz(narrow.LowHz)} a {Hz(narrow.HighHz)} Hz."));
+        }
+
+        if (reading.EnergyLevelDb is { } energy && reading.MedianLevelDb is { } median && energy - median > options.PeakBiasInfoDb)
+        {
+            messages.Add(new WizardMessage(
+                LevelCodes.PeakDominated,
+                WizardMessageSeverity.Info,
+                $"O nível do canal {channel.ChannelId} é puxado por picos: a média de energia fica {Db(energy - median)} dB " +
+                "acima da mediana na banda de nível. Confira modos e ressonâncias antes de confiar no ganho."));
+        }
+
+        if (reading.ExclusionCode is { } code)
+        {
+            string why = code == LevelCodes.NoSignal ? "não tem sinal" : "não tem dado suficiente";
+            string where = reading.Band is { } band
+                ? $" na banda de {Hz(band.LowHz)} a {Hz(band.HighHz)} Hz"
+                : " porque não sobra banda de passagem dentro da curva-alvo";
+            messages.Add(new WizardMessage(
+                code,
+                WizardMessageSeverity.Warning,
+                $"O canal {channel.ChannelId} {why}{where}; ele ficou fora do nivelamento e da soma do sistema, em 0 dB."));
+        }
+    }
+
+    private static void WriteLog(
+        List<string> log, GainPlan plan, IReadOnlyList<ChannelGain> gains, IReadOnlyList<JunctionRecheck> rechecks, bool rechecked)
+    {
+        string anchors = PtBr.List(gains
+            .Where(gain => !gain.Excluded && gain.GainDb == 0.0 && gain.PostGainOffsetDb is { } offset && Math.Abs(offset) < 1e-9)
+            .Select(gain => gain.ChannelId)
+            .ToArray());
+        log.Add($"Referência: {Db(plan.ReferenceLevelDb)} dB sobre o alvo" + (anchors.Length > 0 ? $", pelo canal {anchors}." : "."));
+        log.Add($"Ajuste do sub sobre o alvo: {SignedDb(plan.SubAdjustAppliedDb)} dB.");
+        foreach (ChannelGain gain in gains)
+        {
+            if (gain.LevelOverTargetDb is not { } level || gain.Band is not { } band)
+            {
+                log.Add($"{gain.ChannelId}: sem dado ({gain.ExclusionCode}), fora do nivelamento, em 0 dB.");
+                continue;
+            }
+
+            string points = gain.PointsUsed == 1 ? "1 ponto" : $"{gain.PointsUsed} pontos";
+            string state = gain.Excluded ? $" fora do nivelamento ({gain.ExclusionCode}), em 0 dB."
+                : gain.Clamped ? $" ganho {Db(gain.GainDb)} dB, no limite do perfil (pedido {Db(gain.DesiredGainDb)} dB)."
+                : $" ganho {Db(gain.GainDb)} dB (pedido {Db(gain.DesiredGainDb)} dB); fica {SignedDb(gain.PostGainOffsetDb ?? 0.0)} dB do alvo.";
+            log.Add($"{gain.ChannelId}: nível {SignedDb(level)} dB sobre o alvo de {Hz(band.LowHz)} a {Hz(band.HighHz)} Hz ({points});{state}");
+        }
+
+        log.Add(rechecked
+            ? $"Junções reavaliadas: {rechecks.Count}; " +
+              $"{rechecks.Count(r => r.MarginDropExceeded || r.DipBelowLimit)} com aviso."
+            : "Junções não reavaliadas: não há avaliador.");
+    }
+
+    private static LevelChannelInput[] ValidateChannels(IReadOnlyList<LevelChannelInput> channels)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (LevelChannelInput? channel in channels)
+        {
+            if (channel is null || string.IsNullOrWhiteSpace(channel.ChannelId) || !ids.Add(channel.ChannelId))
+            {
+                throw new ArgumentException("Every channel needs its own non-empty id.", nameof(channels));
+            }
+
+            if (!Enum.IsDefined(channel.Role) || !Enum.IsDefined(channel.Side) || !double.IsFinite(channel.CurrentGainDb))
+            {
+                throw new ArgumentException(
+                    $"Channel '{channel.ChannelId}' has an unknown role or side, or a current gain that is not finite.",
+                    nameof(channels));
+            }
+        }
+
+        return channels.OrderBy(channel => channel.ChannelId, StringComparer.Ordinal).ToArray();
+    }
+
+    private static string Hz(double value) => PtBr.Number(Math.Round(value, 1));
 
     internal static LevelPointResponse[] ValidatePoints(LevelChannelInput channel)
     {
