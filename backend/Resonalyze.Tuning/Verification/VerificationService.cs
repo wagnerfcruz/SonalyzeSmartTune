@@ -58,7 +58,7 @@ public static class VerificationService
             ? Array.Empty<CauseHypothesis>()
             : CauseSearch.Search(inputs, plants, causeTargets);
 
-        return new VerificationReport(passed, inputs.Context, ordered, causes, Array.Empty<AbVariant>());
+        return new VerificationReport(passed, inputs.Context, ordered, causes, VariantLeveler.Level(inputs, plants));
     }
 
     /// <summary>
