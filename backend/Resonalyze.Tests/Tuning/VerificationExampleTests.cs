@@ -198,41 +198,39 @@ public sealed class VerificationExampleTests
     [Fact]
     public async Task AnExactMagnitudeMatchWithADisplacedSumStillNamesTheRoundFirst()
     {
-        // The measurement is the channels' own sum delayed by a whole 1 ms, so the magnitudes read at the floor (0,0 dB) —
-        // the reading the search must NOT take as "nothing to explain". A common shift leaves |Σ H·e^(−jωΔ)| = |Σ H|, so a
-        // search that stopped at a zero magnitude error would pass a displaced sum and never offer the round.
+        // The measurement is the channels' own sum delayed by a whole 1 ms, so the magnitudes read at the floor — the reading
+        // the search must NOT take as "nothing to explain". A common shift leaves |Σ H·e^(−jωΔ)| = |Σ H|, so a search that
+        // stopped at a zero magnitude error would pass a displaced sum and never offer the round.
         IReadOnlyList<VerificationWay> ways = await WaysAsync(subDelay: 0.0, midbassDelay: 1.38);
         VerificationCaseData data = VerificationCases.Build(
             ways,
             new[] { new VerificationCases.SumSpec(SumKind.SubMidbassLeft, Point, UseActual: true, CommonShiftMs: 1.0) },
             points: new[] { Point });
 
-        VerificationInputs inputs = VerificationCaseInputs.Of(data);
-        IReadOnlyList<ChannelPlant> plants = SumPredictor.Plants(inputs, refusals: null);
-        CauseTarget target = SumTarget(inputs, Point);
-        (double squaredDb, int bins) = VerificationErrorReader.MagnitudeRatios(
-            SumPredictor.Sum(inputs.Profile, plants, target.Chains, target.MemberChannelIds, target.PointId)!.Spectrum,
-            target.Measured,
-            VerificationTolerances.BandOf(JunctionClass.Bass).LowHz,
-            VerificationTolerances.BandOf(JunctionClass.Bass).HighHz);
-        double magnitudeDb = VerificationErrorReader.ToDb(squaredDb, bins);
+        VerificationReport report = VerificationService.Verify(VerificationCaseInputs.Of(data));
 
-        IReadOnlyList<CauseHypothesis> causes = CauseSearch.Search(inputs, plants, new[] { target });
+        // The floor, read from the band the verdict decides on: the magnitude error is 0,0000 dB — the measurement is the
+        // prediction times a pure linear phase e^(−jωΔt), which no magnitude can see — and the sum is refused for its
+        // displacement alone. This is the case the old early exit (MeanSquare > 0) swallowed whole. The reading is compared to
+        // four decimals rather than bit-exactly because the measurement reaches the reader through an IFFT→FFT round-trip,
+        // which leaves a ~2e-5 dB floating-point residue; the floor itself is what the assertion pins.
+        SumBand band = Assert.Single(Assert.Single(report.Sums).Bands);
+        Assert.NotNull(band.RmsErrorDb);
+        Assert.Equal(0.0, band.RmsErrorDb!.Value, 4);
+        Assert.True(band.ArrivalDifferenceMs is { } shift && Math.Abs(shift) > VerificationTolerances.ArrivalToleranceMs,
+            $"a soma não está deslocada: {band.ArrivalDifferenceMs:0.000} ms");
+        Assert.False(report.Passed, Describe(report));
 
-        Assert.True(double.IsFinite(magnitudeDb), "a banda não pôde ser lida");
-        Assert.True(magnitudeDb <= 1e-3, $"o erro de magnitude não está no piso: {magnitudeDb:0.000} dB");
-        Assert.NotEmpty(causes);
-        Assert.Equal(CauseKind.DifferentRound, causes[0].Kind);
+        Assert.NotEmpty(report.Causes);
+        Assert.Equal(CauseKind.DifferentRound, report.Causes[0].Kind);
     }
 
     [Fact]
     public async Task ABassPolarityInversionIsNotCreditedAsADifferentRound()
     {
         // The subwoofer was inverted, so the bass phases are turned by a CONSTANT π, not by a linear −ωτ. No common delay
-        // subtracts a constant phase, so the displacement the search finds does NOT reduce the complex error consistently —
-        // its credit stays far from 100% and the round hypothesis stays OUT: the answer is the inverted channel, not "another
-        // round". The measurement still fails on its magnitude (an inverted member is not a small deviation), which is why
-        // this also checks the round is not smuggled in beside the polarity.
+        // subtracts a constant phase, so the displacement the search finds does NOT reduce the complex error consistently:
+        // the round hypothesis must not be emitted at all. The answer is the inverted channel.
         IReadOnlyList<VerificationWay> ways = (await WaysAsync(subDelay: 0.0, midbassDelay: 1.38))
             .Select(way => way.ChannelId == "sub" ? way with { ActualInvert = true } : way)
             .ToArray();
@@ -247,18 +245,47 @@ public sealed class VerificationExampleTests
 
         IReadOnlyList<CauseHypothesis> causes = CauseSearch.Search(inputs, plants, new[] { target });
 
-        // The polarity of the inverted channel is the first cause, and it explains the whole difference.
         Assert.NotEmpty(causes);
         Assert.Equal(CauseKind.Polarity, causes[0].Kind);
         Assert.Equal("sub", causes[0].ChannelId);
+        Assert.DoesNotContain(causes, cause => cause.Kind == CauseKind.DifferentRound);
+    }
 
-        // And the round is not credited as if the displacement had explained it: either it is absent, or it explains well
-        // under half — a constant phase is not a delay, which is exactly what the complex credit measures.
-        CauseHypothesis? round = causes.FirstOrDefault(cause => cause.Kind == CauseKind.DifferentRound);
-        if (round is not null)
-        {
-            Assert.True(round.ExplainedFraction < 0.5, $"a rodada explicou {round.ExplainedFraction:0.00}");
-        }
+    [Fact]
+    public async Task AWholeSumInvertedIsNotCreditedAsADifferentRoundEvenWhenTheMagnitudesAgree()
+    {
+        // Both members were inverted, so the measured sum is the prediction times −1: every magnitude is bit-identical and the
+        // magnitude gate passes with room to spare. This is the case the phase guard alone must catch — a constant π over the
+        // whole band is not a linear −ωτ, so the displacement's complex credit stays far under the round's floor and no
+        // different-round hypothesis is offered, even though the sums are "displaced" by the search's own reading.
+        IReadOnlyList<VerificationWay> ways = (await WaysAsync(subDelay: 0.0, midbassDelay: 1.38))
+            .Select(way => way with { ActualInvert = true })
+            .ToArray();
+        VerificationCaseData data = VerificationCases.Build(
+            ways,
+            new[] { new VerificationCases.SumSpec(SumKind.SubMidbassLeft, Point, UseActual: true) },
+            points: new[] { Point });
+
+        VerificationInputs inputs = VerificationCaseInputs.Of(data);
+        IReadOnlyList<ChannelPlant> plants = SumPredictor.Plants(inputs, refusals: null);
+        CauseTarget target = SumTarget(inputs, Point);
+
+        (double squaredDb, int bins) = VerificationErrorReader.MagnitudeRatios(
+            SumPredictor.Sum(inputs.Profile, plants, target.Chains, target.MemberChannelIds, target.PointId)!.Spectrum,
+            target.Measured,
+            VerificationTolerances.BandOf(JunctionClass.Bass).LowHz,
+            VerificationTolerances.BandOf(JunctionClass.Bass).HighHz);
+        double magnitudeDb = VerificationErrorReader.ToDb(squaredDb, bins);
+
+        IReadOnlyList<CauseHypothesis> causes = CauseSearch.Search(inputs, plants, new[] { target });
+
+        // The magnitude gate is passed — this is not a case the early exit could ever have hidden behind a large error.
+        Assert.True(double.IsFinite(magnitudeDb), "a banda não pôde ser lida");
+        Assert.True(magnitudeDb <= VerificationTolerances.ApprovalDb,
+            $"o desvio de magnitude passou da barra: {magnitudeDb:0.000} dB");
+
+        // And the phase guard alone keeps the round out.
+        Assert.DoesNotContain(causes, cause => cause.Kind == CauseKind.DifferentRound);
     }
 
     /// <summary>The failing sum of one point, as a search target: the sub + MB left sum at <paramref name="pointId"/>, with the

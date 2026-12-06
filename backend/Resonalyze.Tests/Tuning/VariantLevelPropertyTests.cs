@@ -146,32 +146,20 @@ public sealed class VariantLevelPropertyTests
         return Array.AsReadOnly(variants.ToArray());
     }
 
-    /// <summary>The chains a variant dials: the same channels, each at <paramref name="gainDb"/>.</summary>
-    private static IReadOnlyDictionary<string, ChannelChain> VariantChains(double gainDb, DeviceProfile profile)
-    {
-        IReadOnlyList<VariantDocument> variants = Variants(new[] { gainDb });
-        var chains = new Dictionary<string, ChannelChain>(StringComparer.Ordinal);
-        foreach (ChannelConfig config in variants[0].Channels)
-        {
-            chains[config.ChannelId] = SumPredictor.ChainOf(config, profile);
-        }
-
-        return chains;
-    }
-
     /// <summary>
-    /// The sum of the variant's channels at one point, built HERE from the plants the round captured and the chain each member
-    /// dials: every channel's plant simulated through its own chain and added bin by bin, with a bin any member cannot read
-    /// left null. This is the oracle's own arithmetic, so the level the test compares against never comes from the production
-    /// sum predictor — a leveller that summed the wrong thing could not agree with itself through it.
+    /// The sum of the variant's channels at one point, built HERE from the plants the round captured and the variant's OWN
+    /// parameters: every channel's plant multiplied by the linear gain <c>10^(gainDb/20)</c> and added bin by bin, with a bin
+    /// any member cannot read left null. A variant is the same channels under a uniform gain and nothing else — no filter, no
+    /// delay, no polarity — so the gain is the whole chain, and the oracle needs neither the production sum predictor nor the
+    /// chain simulator to reproduce it. A leveller that summed the wrong thing could not agree with this.
     /// </summary>
     private static PointSpectrum SummedSpectrum(
-        DeviceProfile profile,
         IReadOnlyList<ChannelPlant> plants,
-        IReadOnlyDictionary<string, ChannelChain> chains,
         IReadOnlyList<string> memberChannelIds,
+        double gainDb,
         string pointId)
     {
+        double gain = Math.Pow(10.0, gainDb / 20.0);
         PointSpectrum? reference = null;
         Complex?[]? total = null;
         foreach (string channelId in memberChannelIds)
@@ -179,28 +167,25 @@ public sealed class VariantLevelPropertyTests
             ChannelPlant? plant = plants.FirstOrDefault(candidate =>
                 string.Equals(candidate.ChannelId, channelId, StringComparison.Ordinal) &&
                 string.Equals(candidate.PointId, pointId, StringComparison.Ordinal));
-            if (plant is null || !chains.TryGetValue(channelId, out ChannelChain? chain))
+            if (plant is null)
             {
                 // No member at this point means no sum here at all; the caller's checker treats an empty spectrum as unreadable.
                 return new PointSpectrum(TransferReader.Grid, Array.AsReadOnly(new Complex?[TransferReader.Grid.Count]),
                     VerificationCases.SampleRate);
             }
 
-            PointSpectrum simulated = ChainSimulator.Simulate(
-                plant.Spectrum, chain, profile.Grid.ProcessorSampleRateHz,
-                ChainSimulator.LawFor(profile), ChainSimulator.BesselCornerScaleOf(profile));
-
-            reference ??= simulated;
+            reference ??= plant.Spectrum;
             total ??= new Complex?[reference.Count];
             for (int i = 0; i < reference.Count; i++)
             {
-                if (simulated.Values[i] is not { } value)
+                if (plant.Spectrum.Values[i] is not { } value)
                 {
                     total[i] = null;
                     continue;
                 }
 
-                total[i] = total[i] is { } running ? running + value : value;
+                Complex scaled = value * gain;
+                total[i] = total[i] is { } running ? running + scaled : scaled;
             }
         }
 
@@ -309,10 +294,7 @@ public sealed class VariantLevelPropertyTests
             var perPoint = new List<double>();
             foreach (string point in new[] { Point, OtherPoint })
             {
-                IReadOnlyDictionary<string, ChannelChain> chains = VariantChains(gains[index], baseInputs.Profile);
-                PointSpectrum sum = SummedSpectrum(
-                    baseInputs.Profile, plants, chains,
-                    new[] { "sub", "mb-l", "mb-r" }, point);
+                PointSpectrum sum = SummedSpectrum(plants, new[] { "sub", "mb-l", "mb-r" }, gains[index], point);
                 perPoint.Add(OneOverFLevelDb(sum));
             }
 

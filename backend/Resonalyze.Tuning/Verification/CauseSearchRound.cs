@@ -13,6 +13,15 @@ namespace Resonalyze.Tuning.Verification;
 /// </summary>
 public static partial class CauseSearch
 {
+    /// <summary>
+    /// The fraction of the complex error a common shift must remove for the different-round hypothesis to be offered. A pure
+    /// round delay under agreeing magnitudes removes nearly all of it (the measurement is the prediction times e^(−jωΔt)), so
+    /// a genuine round reads at 1; a constant 180° inversion leaves a residual no linear phase can subtract, and a value typed
+    /// wrong leaves more still. The bar sits between the two, so the round is named only when the displacement really is the
+    /// whole story.
+    /// </summary>
+    public const double RoundExplainedFloor = 0.70;
+
     // ---------------------------------------------------------------------------------------------------------------
     // The round's common shift: no magnitude changes, so it is read from the displacement of the sums.
     // ---------------------------------------------------------------------------------------------------------------
@@ -80,7 +89,12 @@ public static partial class CauseSearch
             return;
         }
 
-        if (!(explained >= MinimumExplained))
+        // A pure common delay under agreeing magnitudes collapses almost ALL of the complex error — the measured sum is the
+        // predicted one times e^(−jωΔt) — so a genuine round reads near 1. A constant 180° inversion, by contrast, leaves a
+        // residual the linear phase cannot take away (measured: about a third), and a value typed wrong leaves more. The bar
+        // is therefore the ROUND's own signature, not the generic "explains something": below it the displacement is a
+        // by-product of another mistake, and offering it as a different round would name the wrong cause.
+        if (!(explained >= RoundExplainedFloor))
         {
             return;
         }
