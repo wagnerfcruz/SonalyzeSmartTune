@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
@@ -19,6 +20,8 @@ public sealed record WizardInputProblem(string Code, string Message);
 /// <param name="Profile">The device profile the whole solution is constrained by.</param>
 /// <param name="ListeningPosition">The seat the solution is for.</param>
 /// <param name="IncludeRearFill">Whether the car's rear channels take part at all (Req. 17.1).</param>
+/// <param name="Target">The project's target curve; null levels on a flat target (Req. 18.3).</param>
+/// <param name="SubAdjustDb">The user's subwoofer level over the target, limited to ±6 dB by the level planner (Req. 18.6).</param>
 public sealed record WizardInputs(
     ProjectSnapshot Project,
     string RoundId,
@@ -26,7 +29,8 @@ public sealed record WizardInputs(
     DeviceProfile Profile,
     ListeningPosition ListeningPosition,
     bool IncludeRearFill,
-    TargetSpec? Target = null);
+    TargetSpec? Target = null,
+    double SubAdjustDb = 0.0);
 
 /// <summary>The decision log, in Portuguese, in the order the engine took each decision (Req. 16.5).</summary>
 public sealed class WizardDecisionLog
@@ -134,14 +138,19 @@ public static class WizardBlockage
 }
 
 /// <summary>
-/// A stable id for a solution (Req. 16.6): a hash of the round, the profile, the listening position and the intent, so two
-/// identical requests always agree on it and no clock or random source enters the answer.
+/// A stable id for a solution (Req. 16.6): a hash of the round, the profile, the listening position, the intent, the target
+/// and the subwoofer adjustment, so two identical requests always agree on it and no clock or random source enters the
+/// answer. Numbers are written with the invariant culture, so the id does not depend on the machine's culture.
 /// </summary>
 public static class SolutionIds
 {
+    /// <summary>The target's marker when the project has none: the wizard levels on a flat target (Req. 18.3).</summary>
+    public const string FlatTargetMarker = "flat";
+
     /// <summary>The id of a solution over the given inputs.</summary>
     public static string For(
-        string roundId, string profileId, ListeningPosition listeningPosition, PresetIntent intent, string? presetVersionId, string? variantId = null)
+        string roundId, string profileId, ListeningPosition listeningPosition, PresetIntent intent, string? presetVersionId,
+        string? variantId = null, TargetSpec? target = null, double subAdjustDb = 0.0)
     {
         string seed = string.Join(
             '\u001f',
@@ -149,7 +158,9 @@ public static class SolutionIds
             profileId,
             listeningPosition.ToString(),
             intent.ToString(),
-            presetVersionId ?? string.Empty);
+            presetVersionId ?? string.Empty,
+            TargetSeed(target),
+            subAdjustDb.ToString("R", CultureInfo.InvariantCulture));
 
         if (variantId is not null) seed = string.Concat(seed, '\u001f', variantId);
 
@@ -159,6 +170,36 @@ public static class SolutionIds
             hash = (hash ^ b) * 1099511628211UL;
         }
 
-        return "sol-" + hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+        return "sol-" + hash.ToString("x16", CultureInfo.InvariantCulture);
+    }
+
+    // The target as it enters the id: the parameters of a parametric one, or every point of an imported one, at full
+    // round-trip precision. The name is deliberately left out — it is a label, not the curve the solution is levelled on.
+    private static string TargetSeed(TargetSpec? target)
+    {
+        if (target is null)
+        {
+            return FlatTargetMarker;
+        }
+
+        var seed = new StringBuilder();
+        seed.Append(target.Kind.ToString());
+        if (target.Parametric is { } parameters)
+        {
+            seed.Append('\u001e')
+                .Append(parameters.LfBoostDb.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+                .Append(parameters.LfCornerHz.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+                .Append(parameters.TiltDbPerDecade.ToString("R", CultureInfo.InvariantCulture));
+            return seed.ToString();
+        }
+
+        foreach (TargetPoint point in target.Points ?? Array.Empty<TargetPoint>())
+        {
+            seed.Append('\u001e')
+                .Append(point.FrequencyHz.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+                .Append(point.LevelDb.ToString("R", CultureInfo.InvariantCulture));
+        }
+
+        return seed.ToString();
     }
 }

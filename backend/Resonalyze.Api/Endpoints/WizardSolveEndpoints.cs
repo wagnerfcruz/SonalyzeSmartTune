@@ -17,13 +17,14 @@ namespace Resonalyze.Api.Endpoints;
 /// <param name="Intent">"NewTuning" for a fresh solution, "ExistingPreset" to reference one that exists (Req. 16.9).</param>
 /// <param name="PresetConfigVersionId">The existing preset's configuration version; required with "ExistingPreset".</param>
 /// <param name="IncludeRearFill">Whether the rear channels take part; true by default (Req. 17.1).</param>
+/// <param name="SubAdjustDb">The user's subwoofer level over the target, limited to ±6 dB (Req. 18.6).</param>
 public sealed record SolveRequest(
     string? RoundId = null,
     PresetIntent Intent = PresetIntent.NewTuning,
     string? PresetConfigVersionId = null,
     bool IncludeRearFill = true,
     int? TopN = null,
-    int? BassPairs = null, string? VariantId = null);
+    int? BassPairs = null, string? VariantId = null, double SubAdjustDb = 0.0);
 
 /// <summary>One sheet row as the API shows it (design C4).</summary>
 public sealed record SheetRowDto(
@@ -109,6 +110,9 @@ public static partial class WizardEndpoints
     /// <summary>Problem code of a solve whose bass budget would certify nothing.</summary>
     public const string SolveNoBassEvaluationCode = "SOLVE_NO_BASS_EVALUATION";
 
+    /// <summary>Problem code of a subwoofer adjustment that is not a finite number.</summary>
+    public const string SolveInvalidSubAdjustCode = "SOLVE_INVALID_SUB_ADJUST";
+
     /// <summary>Maps the solve endpoint.</summary>
     public static IEndpointRouteBuilder MapSolveEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -169,6 +173,14 @@ public static partial class WizardEndpoints
             return ApiProblems.Create(StatusCodes.Status400BadRequest, "Quantidade inválida", "SOLVE_INVALID_TOP_N",
                 "A quantidade de candidatos precisa ser positiva.");
 
+        // The level planner refuses a non-finite adjustment outright (Req. 18.6); the route says so in Portuguese instead.
+        if (!double.IsFinite(request.SubAdjustDb))
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Ajuste do sub inválido", SolveInvalidSubAdjustCode,
+                "O ajuste do sub precisa ser um número finito; o valor recebido não é.");
+        }
+
         VariantDocument? variant = null;
         if (request.VariantId is { } variantId)
         {
@@ -187,7 +199,8 @@ public static partial class WizardEndpoints
             snapshot.Profile,
             snapshot.Car.ListeningPosition,
             request.IncludeRearFill,
-            snapshot.Target);
+            snapshot.Target,
+            request.SubAdjustDb);
 
         var options = new PlannerOptions(
             TopN: request.TopN ?? 3,

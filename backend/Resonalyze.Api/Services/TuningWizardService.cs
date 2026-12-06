@@ -24,7 +24,8 @@ public static class TuningWizardService
         var presets = new List<Preset>();
         IReadOnlyList<SubCandidate> driverCandidates = [];
         IReadOnlyList<JunctionCandidates> driverCrossovers = [];
-        string id = SolutionIds.For(inputs.RoundId, inputs.Profile.PresetId, inputs.ListeningPosition, intent, presetVersionId, variant?.Id);
+        string id = SolutionIds.For(inputs.RoundId, inputs.Profile.PresetId, inputs.ListeningPosition, intent, presetVersionId,
+            variant?.Id, inputs.Target, inputs.SubAdjustDb);
         log.Add($"Rodada '{inputs.RoundId}', perfil '{inputs.Profile.DisplayName}'.");
         var refusals = new List<CaptureIssue>();
         var roles = Enum.GetValues<ChannelRole>().Where(r => inputs.IncludeRearFill || r != ChannelRole.Rear).ToArray();

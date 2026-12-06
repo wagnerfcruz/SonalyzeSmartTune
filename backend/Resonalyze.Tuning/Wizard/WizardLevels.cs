@@ -157,8 +157,11 @@ public static class WizardLevels
         }
 
         var evaluator = new WizardJunctionGainEvaluator(plan, sheet, ways, points, inputs.Profile, frontShiftTicks);
+        // The user's subwoofer adjustment reaches the planner through the inputs (Req. 18.6); explicit options win.
+        LevelPlanOptions planOptions = options ?? new LevelPlanOptions(SubAdjustDb: inputs.SubAdjustDb);
+
         LevelPlanResult result = LevelPlanner.Plan(
-            ways.Select(way => way.Channel).ToArray(), captures, chains, target, inputs.Profile, options ?? new LevelPlanOptions(),
+            ways.Select(way => way.Channel).ToArray(), captures, chains, target, inputs.Profile, planOptions,
             evaluator);
         if (result.Status != LevelPlanStatus.Planned || result.Report is null)
         {
