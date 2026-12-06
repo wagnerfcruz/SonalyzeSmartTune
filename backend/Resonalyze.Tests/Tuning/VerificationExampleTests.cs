@@ -226,6 +226,35 @@ public sealed class VerificationExampleTests
     }
 
     [Fact]
+    public void DifferentRoundRanksFirstWithExactlyZeroRmsMagnitudeError()
+    {
+        const double delaySeconds = 0.001;
+        const string channel = "sub";
+        double[] frequencies = [40, 60, 80, 100, 120, 160, 200];
+        Complex[] phasors = frequencies.Select(hz =>
+            Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * delaySeconds)).ToArray();
+        var measured = new PointSpectrum(frequencies, Array.ConvertAll(phasors, p => (Complex?)p), VerificationCases.SampleRate);
+        // Use each measured magnitude verbatim so rounding the phasor cannot introduce a level difference.
+        var predicted = new PointSpectrum(frequencies,
+            Array.ConvertAll(phasors, p => (Complex?)new Complex(p.Magnitude, 0.0)), VerificationCases.SampleRate);
+
+        VerificationInputs inputs = VerificationCaseInputs.Of(VerificationCases.Build(
+            [new VerificationWay(channel, Point, [1.0], 0, 0.0, 0.0)], [], [Point]));
+        var chains = new Dictionary<string, ChannelChain> { [channel] = SumPredictor.ChainOf(inputs.AppliedConfig(channel)!, inputs.Profile) };
+        var target = new CauseTarget(channel, [channel], Point, [JunctionClass.Bass], measured, chains);
+        var plant = new ChannelPlant(channel, Point, predicted);
+
+        (double low, double high) = VerificationTolerances.BandOf(JunctionClass.Bass);
+        ErrorReading reading = VerificationErrorReader.Read(predicted, measured, low, high);
+        Assert.Equal(0.0, reading.RmsErrorDb);
+        Assert.Equal(1.0, reading.ArrivalDifferenceMs);
+
+        IReadOnlyList<CauseHypothesis> causes = CauseSearch.Search(inputs, [plant], [target]);
+        Assert.NotEmpty(causes);
+        Assert.Equal(CauseKind.DifferentRound, causes[0].Kind);
+    }
+
+    [Fact]
     public async Task ABassPolarityInversionIsNotCreditedAsADifferentRound()
     {
         // The subwoofer was inverted, so the bass phases are turned by a CONSTANT π, not by a linear −ωτ. No common delay
