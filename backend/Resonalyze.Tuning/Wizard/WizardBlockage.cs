@@ -160,7 +160,7 @@ public static class SolutionIds
             intent.ToString(),
             presetVersionId ?? string.Empty,
             TargetSeed(target),
-            subAdjustDb.ToString("R", CultureInfo.InvariantCulture));
+            FormatDouble(subAdjustDb));
 
         if (variantId is not null) seed = string.Concat(seed, '\u001f', variantId);
 
@@ -173,8 +173,10 @@ public static class SolutionIds
         return "sol-" + hash.ToString("x16", CultureInfo.InvariantCulture);
     }
 
-    // The target as it enters the id: the parameters of a parametric one, or every point of an imported one, at full
-    // round-trip precision. The name is deliberately left out — it is a label, not the curve the solution is levelled on.
+    // The target as it enters the id, dispatched exactly as TargetCurve.FromSpec reads it: a parametric target by its
+    // parameters, an imported one by its points — even when it carries parameters too, so two imported curves that differ
+    // only in their points can never share an id. The name is deliberately left out: it is a label, not the curve the
+    // solution is levelled on.
     private static string TargetSeed(TargetSpec? target)
     {
         if (target is null)
@@ -184,22 +186,38 @@ public static class SolutionIds
 
         var seed = new StringBuilder();
         seed.Append(target.Kind.ToString());
-        if (target.Parametric is { } parameters)
+        if (target.Kind == TargetKind.Parametric)
         {
-            seed.Append('\u001e')
-                .Append(parameters.LfBoostDb.ToString("R", CultureInfo.InvariantCulture)).Append(',')
-                .Append(parameters.LfCornerHz.ToString("R", CultureInfo.InvariantCulture)).Append(',')
-                .Append(parameters.TiltDbPerDecade.ToString("R", CultureInfo.InvariantCulture));
+            if (target.Parametric is { } parameters)
+            {
+                seed.Append('\u001e')
+                    .Append(FormatDouble(parameters.LfBoostDb)).Append(',')
+                    .Append(FormatDouble(parameters.LfCornerHz)).Append(',')
+                    .Append(FormatDouble(parameters.TiltDbPerDecade));
+            }
+
             return seed.ToString();
         }
 
-        foreach (TargetPoint point in target.Points ?? Array.Empty<TargetPoint>())
+        // An imported target is seeded by its points; a null point still gets a marker of its own, so the id is stable
+        // and SolutionIds.For never throws before the level step can report LEVEL_TARGET_INVALID.
+        foreach (TargetPoint? point in target.Points ?? Array.Empty<TargetPoint>())
         {
-            seed.Append('\u001e')
-                .Append(point.FrequencyHz.ToString("R", CultureInfo.InvariantCulture)).Append(',')
-                .Append(point.LevelDb.ToString("R", CultureInfo.InvariantCulture));
+            seed.Append('\u001e');
+            if (point is null)
+            {
+                seed.Append("null");
+                continue;
+            }
+
+            seed.Append(FormatDouble(point.FrequencyHz)).Append(',').Append(FormatDouble(point.LevelDb));
         }
 
         return seed.ToString();
     }
+
+    // Round-trip precision under the invariant culture, with -0.0 folded onto +0.0: the two are the same number, so they
+    // must name the same solution.
+    private static string FormatDouble(double value) =>
+        (value == 0.0 ? 0.0 : value).ToString("R", CultureInfo.InvariantCulture);
 }

@@ -503,7 +503,7 @@ public static class LevelPlanner
                 continue;
             }
 
-            string points = gain.PointsUsed == 1 ? "1 ponto" : $"{gain.PointsUsed} pontos";
+            string points = gain.PointsUsed == 1 ? "1 ponto" : $"{PtBr.Number(gain.PointsUsed)} pontos";
             string state = gain.Excluded ? $" fora do nivelamento ({gain.ExclusionCode}), em 0 dB."
                 : gain.Clamped ? $" ganho {Db(gain.GainDb)} dB, no limite do perfil (pedido {Db(gain.DesiredGainDb)} dB)."
                 : $" ganho {Db(gain.GainDb)} dB (pedido {Db(gain.DesiredGainDb)} dB); fica {SignedDb(gain.PostGainOffsetDb ?? 0.0)} dB do alvo.";
@@ -515,8 +515,8 @@ public static class LevelPlanner
               "abaixo da frente pela mediana das bandas)."
             : "Sugestão de ajuste do sub: sem dado do sub ou da frente na soma do sistema.");
         log.Add(rechecked
-            ? $"Junções reavaliadas: {rechecks.Count}; " +
-              $"{rechecks.Count(r => r.MarginDropExceeded || r.DipBelowLimit)} com aviso."
+            ? $"Junções reavaliadas: {PtBr.Number(rechecks.Count)}; " +
+              $"{PtBr.Number(rechecks.Count(r => r.MarginDropExceeded || r.DipBelowLimit))} com aviso."
             : "Junções não reavaliadas: não há avaliador.");
     }
 
