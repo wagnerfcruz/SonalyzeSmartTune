@@ -57,7 +57,9 @@ public static partial class CauseSearch
 
     /// <summary>
     /// The hypotheses that explain part of the difference, best first. Empty when the search has nothing to explain, so a passing
-    /// verification never suggests a cause it does not have (Req. 23.2).
+    /// verification never suggests a cause it does not have (Req. 23.2). A run whose magnitude error is exactly 0 dB still runs
+    /// the two time-shift families — the microphone at another point and the different round — because a common shift leaves every
+    /// magnitude bit-identical and is therefore INVISIBLE to the magnitude guard.
     /// </summary>
     /// <param name="inputs">The round, the applied version and the profile.</param>
     /// <param name="plants">The round's plants, as <see cref="SumPredictor.Plants"/> read them.</param>
@@ -83,10 +85,18 @@ public static partial class CauseSearch
         // error only exists in the square domain, and the mean is taken PER BIN so a candidate that read more bins does not win
         // by coverage.
         Score baseline = Energy(inputs.Profile, plants, targets, override1: null);
-        if (!double.IsFinite(baseline.MeanSquare) || !(baseline.MeanSquare > 0.0))
+        if (!double.IsFinite(baseline.MeanSquare))
         {
             return hypotheses;
         }
+
+        // The magnitude error at the floor does NOT end the search: a common time shift leaves every magnitude bit-identical
+        // (|Σ H·e^(−jωΔ)| = |Σ H|), so "0,0 dB" is exactly the signature of a displaced sum, not of a run with nothing to
+        // explain. The two time-shift families are therefore read FIRST — they are the only ones that can speak when the
+        // magnitudes carry no error — and only the value typos, which need a magnitude difference to explain, stay behind the
+        // floor guard.
+        double baselineMagnitudeDb = baseline.Db;
+        bool magnitudeExplainsSomething = baseline.MeanSquare > 0.0;
 
         // The microphone is searched FIRST and its evidence is handed to the round hypothesis: a displacement that another
         // point of the protocol predicts away is a placement mistake, not a different round, and the two are physically the same
@@ -97,8 +107,11 @@ public static partial class CauseSearch
         // measurement from data the project actually HAS. When the other point explains at least as much, the round hypothesis
         // is withdrawn — its evidence is entirely contained in the microphone's.
         double micExplained = MicHypothesis(inputs, plants, targets, baseline, hypotheses);
-        RoundHypothesis(inputs, plants, targets, baseline, hypotheses, micExplained);
-        ValueHypotheses(inputs, plants, targets, baseline, hypotheses);
+        RoundHypothesis(inputs, plants, targets, baselineMagnitudeDb, hypotheses, micExplained);
+        if (magnitudeExplainsSomething)
+        {
+            ValueHypotheses(inputs, plants, targets, baseline, hypotheses);
+        }
 
         return Order(hypotheses);
     }

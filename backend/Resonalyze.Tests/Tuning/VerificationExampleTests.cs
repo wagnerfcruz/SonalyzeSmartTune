@@ -196,6 +196,101 @@ public sealed class VerificationExampleTests
     }
 
     [Fact]
+    public async Task AnExactMagnitudeMatchWithADisplacedSumStillNamesTheRoundFirst()
+    {
+        // The measurement is the channels' own sum delayed by a whole 1 ms, so the magnitudes read at the floor (0,0 dB) —
+        // the reading the search must NOT take as "nothing to explain". A common shift leaves |Σ H·e^(−jωΔ)| = |Σ H|, so a
+        // search that stopped at a zero magnitude error would pass a displaced sum and never offer the round.
+        IReadOnlyList<VerificationWay> ways = await WaysAsync(subDelay: 0.0, midbassDelay: 1.38);
+        VerificationCaseData data = VerificationCases.Build(
+            ways,
+            new[] { new VerificationCases.SumSpec(SumKind.SubMidbassLeft, Point, UseActual: true, CommonShiftMs: 1.0) },
+            points: new[] { Point });
+
+        VerificationInputs inputs = VerificationCaseInputs.Of(data);
+        IReadOnlyList<ChannelPlant> plants = SumPredictor.Plants(inputs, refusals: null);
+        CauseTarget target = SumTarget(inputs, Point);
+        (double squaredDb, int bins) = VerificationErrorReader.MagnitudeRatios(
+            SumPredictor.Sum(inputs.Profile, plants, target.Chains, target.MemberChannelIds, target.PointId)!.Spectrum,
+            target.Measured,
+            VerificationTolerances.BandOf(JunctionClass.Bass).LowHz,
+            VerificationTolerances.BandOf(JunctionClass.Bass).HighHz);
+        double magnitudeDb = VerificationErrorReader.ToDb(squaredDb, bins);
+
+        IReadOnlyList<CauseHypothesis> causes = CauseSearch.Search(inputs, plants, new[] { target });
+
+        Assert.True(double.IsFinite(magnitudeDb), "a banda não pôde ser lida");
+        Assert.True(magnitudeDb <= 1e-3, $"o erro de magnitude não está no piso: {magnitudeDb:0.000} dB");
+        Assert.NotEmpty(causes);
+        Assert.Equal(CauseKind.DifferentRound, causes[0].Kind);
+    }
+
+    [Fact]
+    public async Task ABassPolarityInversionIsNotCreditedAsADifferentRound()
+    {
+        // The subwoofer was inverted, so the bass phases are turned by a CONSTANT π, not by a linear −ωτ. No common delay
+        // subtracts a constant phase, so the displacement the search finds does NOT reduce the complex error consistently —
+        // its credit stays far from 100% and the round hypothesis stays OUT: the answer is the inverted channel, not "another
+        // round". The measurement still fails on its magnitude (an inverted member is not a small deviation), which is why
+        // this also checks the round is not smuggled in beside the polarity.
+        IReadOnlyList<VerificationWay> ways = (await WaysAsync(subDelay: 0.0, midbassDelay: 1.38))
+            .Select(way => way.ChannelId == "sub" ? way with { ActualInvert = true } : way)
+            .ToArray();
+        VerificationCaseData data = VerificationCases.Build(
+            ways,
+            new[] { new VerificationCases.SumSpec(SumKind.SubMidbassLeft, Point, UseActual: true) },
+            points: new[] { Point });
+
+        VerificationInputs inputs = VerificationCaseInputs.Of(data);
+        IReadOnlyList<ChannelPlant> plants = SumPredictor.Plants(inputs, refusals: null);
+        CauseTarget target = SumTarget(inputs, Point);
+
+        IReadOnlyList<CauseHypothesis> causes = CauseSearch.Search(inputs, plants, new[] { target });
+
+        // The polarity of the inverted channel is the first cause, and it explains the whole difference.
+        Assert.NotEmpty(causes);
+        Assert.Equal(CauseKind.Polarity, causes[0].Kind);
+        Assert.Equal("sub", causes[0].ChannelId);
+
+        // And the round is not credited as if the displacement had explained it: either it is absent, or it explains well
+        // under half — a constant phase is not a delay, which is exactly what the complex credit measures.
+        CauseHypothesis? round = causes.FirstOrDefault(cause => cause.Kind == CauseKind.DifferentRound);
+        if (round is not null)
+        {
+            Assert.True(round.ExplainedFraction < 0.5, $"a rodada explicou {round.ExplainedFraction:0.00}");
+        }
+    }
+
+    /// <summary>The failing sum of one point, as a search target: the sub + MB left sum at <paramref name="pointId"/>, with the
+    /// MEASURED impulse the round captured there — never a re-synthesis of the prediction — read on the shared grid, and the
+    /// applied chains the round dialled.</summary>
+    private static CauseTarget SumTarget(VerificationInputs inputs, string pointId)
+    {
+        CaptureDocument measuredCapture = inputs.Captures.Single(capture =>
+            capture.Kind == CaptureKind.VerificationSum &&
+            capture.Sum == SumKind.SubMidbassLeft &&
+            string.Equals(capture.PointId, pointId, StringComparison.Ordinal));
+        PointSpectrum measured = TransferReader.Read(
+            Float32Base64.DecodeToDoubles(measuredCapture.ImpulseFloat32Base64),
+            measuredCapture.SampleRateHz,
+            TransferReader.Grid);
+
+        IReadOnlyDictionary<string, ChannelChain> chains = new Dictionary<string, ChannelChain>(StringComparer.Ordinal)
+        {
+            ["sub"] = SumPredictor.ChainOf(inputs.AppliedConfig("sub")!, inputs.Profile),
+            ["mb-l"] = SumPredictor.ChainOf(inputs.AppliedConfig("mb-l")!, inputs.Profile)
+        };
+
+        return new CauseTarget(
+            "SubMidbassLeft",
+            new[] { "sub", "mb-l" },
+            pointId,
+            new[] { JunctionClass.Bass },
+            measured,
+            chains);
+    }
+
+    [Fact]
     public async Task ASumMeasuredAtAnotherPointIsRefusedWithTheMicrophoneFirst()
     {
         // The capture says p5, but its impulse was built from the channels measured at the OTHER point: a different arrival on

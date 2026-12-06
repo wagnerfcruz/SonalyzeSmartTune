@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using FsCheck;
 using FsCheck.Xunit;
 using Resonalyze.Dsp;
@@ -158,6 +159,60 @@ public sealed class VariantLevelPropertyTests
         return chains;
     }
 
+    /// <summary>
+    /// The sum of the variant's channels at one point, built HERE from the plants the round captured and the chain each member
+    /// dials: every channel's plant simulated through its own chain and added bin by bin, with a bin any member cannot read
+    /// left null. This is the oracle's own arithmetic, so the level the test compares against never comes from the production
+    /// sum predictor — a leveller that summed the wrong thing could not agree with itself through it.
+    /// </summary>
+    private static PointSpectrum SummedSpectrum(
+        DeviceProfile profile,
+        IReadOnlyList<ChannelPlant> plants,
+        IReadOnlyDictionary<string, ChannelChain> chains,
+        IReadOnlyList<string> memberChannelIds,
+        string pointId)
+    {
+        PointSpectrum? reference = null;
+        Complex?[]? total = null;
+        foreach (string channelId in memberChannelIds)
+        {
+            ChannelPlant? plant = plants.FirstOrDefault(candidate =>
+                string.Equals(candidate.ChannelId, channelId, StringComparison.Ordinal) &&
+                string.Equals(candidate.PointId, pointId, StringComparison.Ordinal));
+            if (plant is null || !chains.TryGetValue(channelId, out ChannelChain? chain))
+            {
+                // No member at this point means no sum here at all; the caller's checker treats an empty spectrum as unreadable.
+                return new PointSpectrum(TransferReader.Grid, Array.AsReadOnly(new Complex?[TransferReader.Grid.Count]),
+                    VerificationCases.SampleRate);
+            }
+
+            PointSpectrum simulated = ChainSimulator.Simulate(
+                plant.Spectrum, chain, profile.Grid.ProcessorSampleRateHz,
+                ChainSimulator.LawFor(profile), ChainSimulator.BesselCornerScaleOf(profile));
+
+            reference ??= simulated;
+            total ??= new Complex?[reference.Count];
+            for (int i = 0; i < reference.Count; i++)
+            {
+                if (simulated.Values[i] is not { } value)
+                {
+                    total[i] = null;
+                    continue;
+                }
+
+                total[i] = total[i] is { } running ? running + value : value;
+            }
+        }
+
+        if (reference is null || total is null)
+        {
+            return new PointSpectrum(TransferReader.Grid, Array.AsReadOnly(new Complex?[TransferReader.Grid.Count]),
+                VerificationCases.SampleRate);
+        }
+
+        return new PointSpectrum(reference.FrequenciesHz, Array.AsReadOnly(total), reference.SampleRateHz);
+    }
+
     private static ChannelConfig Channel(string channelId, double gainDb) =>
         new(channelId, 0.0, false, gainDb, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty);
 
@@ -255,13 +310,10 @@ public sealed class VariantLevelPropertyTests
             foreach (string point in new[] { Point, OtherPoint })
             {
                 IReadOnlyDictionary<string, ChannelChain> chains = VariantChains(gains[index], baseInputs.Profile);
-                PredictedSum? sum = SumPredictor.Sum(
+                PointSpectrum sum = SummedSpectrum(
                     baseInputs.Profile, plants, chains,
                     new[] { "sub", "mb-l", "mb-r" }, point);
-                if (sum is not null)
-                {
-                    perPoint.Add(OneOverFLevelDb(sum.Spectrum));
-                }
+                perPoint.Add(OneOverFLevelDb(sum));
             }
 
             double expected = Median(perPoint);

@@ -289,13 +289,41 @@ public static class VerificationEndpoints
 
         foreach (ChannelConfig config in left)
         {
-            if (!right.Any(other => other == config))
+            // The PEQ bank is compared BY VALUE: it arrives as a separate list instance from the session, so a reference
+            // comparison would read two identical banks as different and misreport which variant the applied version is.
+            if (!right.Any(other => SameChannel(config, other)))
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    /// <summary>True when two channels dial the same settings, including the same PEQ bank declared slot by slot. Every
+    /// member is compared by value, not by the record's own equality: the bank is a list instance, which would compare by
+    /// reference.</summary>
+    private static bool SameChannel(ChannelConfig left, ChannelConfig right) =>
+        string.Equals(left.ChannelId, right.ChannelId, StringComparison.Ordinal) &&
+        left.DelayMs == right.DelayMs &&
+        left.Invert == right.Invert &&
+        left.GainDb == right.GainDb &&
+        Equals(left.HighPass, right.HighPass) &&
+        Equals(left.LowPass, right.LowPass) &&
+        left.RotationDegrees == right.RotationDegrees &&
+        Equals(left.AllPass, right.AllPass) &&
+        left.FiltersDeclared == right.FiltersDeclared &&
+        SamePeqBank(left.PeqBank, right.PeqBank);
+
+    /// <summary>True when two declared PEQ banks say the same thing, slot by slot; null counts as an unknown bank.</summary>
+    private static bool SamePeqBank(DeclaredPeqBank? left, DeclaredPeqBank? right)
+    {
+        if (left is null || right is null)
+        {
+            return left is null && right is null;
+        }
+
+        return left.State == right.State && left.Slots.SequenceEqual(right.Slots);
     }
 
     /// <summary>Projects the report onto the API's own DTOs.</summary>
