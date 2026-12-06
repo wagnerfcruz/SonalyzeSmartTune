@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
@@ -19,13 +20,17 @@ public sealed record WizardInputProblem(string Code, string Message);
 /// <param name="Profile">The device profile the whole solution is constrained by.</param>
 /// <param name="ListeningPosition">The seat the solution is for.</param>
 /// <param name="IncludeRearFill">Whether the car's rear channels take part at all (Req. 17.1).</param>
+/// <param name="Target">The project's target curve; null levels on a flat target (Req. 18.3).</param>
+/// <param name="SubAdjustDb">The user's subwoofer level over the target, limited to ±6 dB by the level planner (Req. 18.6).</param>
 public sealed record WizardInputs(
     ProjectSnapshot Project,
     string RoundId,
     string? RoundConfigVersionId,
     DeviceProfile Profile,
     ListeningPosition ListeningPosition,
-    bool IncludeRearFill);
+    bool IncludeRearFill,
+    TargetSpec? Target = null,
+    double SubAdjustDb = 0.0);
 
 /// <summary>The decision log, in Portuguese, in the order the engine took each decision (Req. 16.5).</summary>
 public sealed class WizardDecisionLog
@@ -133,14 +138,19 @@ public static class WizardBlockage
 }
 
 /// <summary>
-/// A stable id for a solution (Req. 16.6): a hash of the round, the profile, the listening position and the intent, so two
-/// identical requests always agree on it and no clock or random source enters the answer.
+/// A stable id for a solution (Req. 16.6): a hash of the round, the profile, the listening position, the intent, the target
+/// and the subwoofer adjustment, so two identical requests always agree on it and no clock or random source enters the
+/// answer. Numbers are written with the invariant culture, so the id does not depend on the machine's culture.
 /// </summary>
 public static class SolutionIds
 {
+    /// <summary>The target's marker when the project has none: the wizard levels on a flat target (Req. 18.3).</summary>
+    public const string FlatTargetMarker = "flat";
+
     /// <summary>The id of a solution over the given inputs.</summary>
     public static string For(
-        string roundId, string profileId, ListeningPosition listeningPosition, PresetIntent intent, string? presetVersionId, string? variantId = null)
+        string roundId, string profileId, ListeningPosition listeningPosition, PresetIntent intent, string? presetVersionId,
+        string? variantId = null, TargetSpec? target = null, double subAdjustDb = 0.0)
     {
         string seed = string.Join(
             '\u001f',
@@ -148,7 +158,9 @@ public static class SolutionIds
             profileId,
             listeningPosition.ToString(),
             intent.ToString(),
-            presetVersionId ?? string.Empty);
+            presetVersionId ?? string.Empty,
+            TargetSeed(target),
+            FormatDouble(subAdjustDb));
 
         if (variantId is not null) seed = string.Concat(seed, '\u001f', variantId);
 
@@ -158,6 +170,54 @@ public static class SolutionIds
             hash = (hash ^ b) * 1099511628211UL;
         }
 
-        return "sol-" + hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+        return "sol-" + hash.ToString("x16", CultureInfo.InvariantCulture);
     }
+
+    // The target as it enters the id, dispatched exactly as TargetCurve.FromSpec reads it: a parametric target by its
+    // parameters, an imported one by its points — even when it carries parameters too, so two imported curves that differ
+    // only in their points can never share an id. The name is deliberately left out: it is a label, not the curve the
+    // solution is levelled on.
+    private static string TargetSeed(TargetSpec? target)
+    {
+        if (target is null)
+        {
+            return FlatTargetMarker;
+        }
+
+        var seed = new StringBuilder();
+        seed.Append(target.Kind.ToString());
+        if (target.Kind == TargetKind.Parametric)
+        {
+            if (target.Parametric is { } parameters)
+            {
+                seed.Append('\u001e')
+                    .Append(FormatDouble(parameters.LfBoostDb)).Append(',')
+                    .Append(FormatDouble(parameters.LfCornerHz)).Append(',')
+                    .Append(FormatDouble(parameters.TiltDbPerDecade));
+            }
+
+            return seed.ToString();
+        }
+
+        // An imported target is seeded by its points; a null point still gets a marker of its own, so the id is stable
+        // and SolutionIds.For never throws before the level step can report LEVEL_TARGET_INVALID.
+        foreach (TargetPoint? point in target.Points ?? Array.Empty<TargetPoint>())
+        {
+            seed.Append('\u001e');
+            if (point is null)
+            {
+                seed.Append("null");
+                continue;
+            }
+
+            seed.Append(FormatDouble(point.FrequencyHz)).Append(',').Append(FormatDouble(point.LevelDb));
+        }
+
+        return seed.ToString();
+    }
+
+    // Round-trip precision under the invariant culture, with -0.0 folded onto +0.0: the two are the same number, so they
+    // must name the same solution.
+    private static string FormatDouble(double value) =>
+        (value == 0.0 ? 0.0 : value).ToString("R", CultureInfo.InvariantCulture);
 }

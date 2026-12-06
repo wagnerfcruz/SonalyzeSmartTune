@@ -115,6 +115,27 @@ public sealed class WizardSolveEndpointTests
     }
 
     /// <summary>
+    /// A subwoofer adjustment that is not a number is refused before any engine runs (Req. 18.6): the level planner would
+    /// throw on it, so the route answers a 400 ProblemDetails in Portuguese instead of a 500.
+    /// </summary>
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void ANonFiniteSubAdjustmentIsRefused(double adjust)
+    {
+        WizardSessionState state = Baseline();
+
+        var result = WizardEndpoints.Solve(new SolveRequest(SubAdjustDb: adjust), state);
+
+        ProblemHttpResult problem = Assert.IsType<ProblemHttpResult>(result.Result);
+        Assert.Equal(400, problem.StatusCode);
+        Assert.Equal(WizardEndpoints.SolveInvalidSubAdjustCode, problem.ProblemDetails.Extensions["codigo"]);
+        Assert.False(string.IsNullOrWhiteSpace(problem.ProblemDetails.Detail));
+        Assert.Contains("ajuste do sub", problem.ProblemDetails.Detail!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// A new tuning clears the preset reference: an intent that names a version anyway never leaks it into the answer
     /// (Req. 16.9). The route resolves the version only for <see cref="PresetIntent.ExistingPreset"/>.
     /// </summary>
@@ -313,7 +334,9 @@ public sealed class WizardSolveEndpointTests
     [Fact]
     public void ASolvedRoundEchoesItsIntentAndBothVersions()
     {
-        WizardSessionState state = Baseline();
+        // The session's target reaches the level step: a parametric one with a bass boost, named so the log can show it.
+        var target = new TargetSpec(TargetKind.Parametric, "Alvo do teste", new ParametricTarget(6.0, 100.0, -1.0), []);
+        WizardSessionState state = Baseline(target: target);
 
         // A one-pair bass budget keeps the endpoint's real path cheap; the request's own budget is what the route honours.
         var result = WizardEndpoints.Solve(
@@ -341,11 +364,54 @@ public sealed class WizardSolveEndpointTests
         // The prediction groups come through the API's own envelope.
         Assert.NotNull(dto.PredictionGroups);
         Assert.Contains("System", dto.PredictionGroups!.Keys);
+
+        // The level report comes through too, the driver's preset's, levelled on the session's target.
+        Assert.NotNull(dto.Level);
+        Assert.Same(dto.Presets[0].Level, dto.Level);
+        Assert.Contains("Curva-alvo: Alvo do teste.", dto.DecisionLog, StringComparison.Ordinal);
+        var rows = dto.Presets[0].Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        Assert.All(dto.Level!.Gains, gain => Assert.Equal(gain.GainDb, rows[gain.ChannelId].GainDb));
+    }
+
+    /// <summary>
+    /// The request's adjustment really reaches the level plan (Req. 18.6): the subwoofer lands exactly the requested number
+    /// of decibels over the anchored target, and the front's cuts move down by the same amount, because the anchor follows
+    /// the subwoofer. A route that only echoed the field would leave the report at 0 dB.
+    /// </summary>
+    [Fact]
+    public void ASubAdjustmentReachesTheLevelReport()
+    {
+        const double adjust = 2.0;
+        var target = new TargetSpec(TargetKind.Parametric, "Alvo do teste", new ParametricTarget(6.0, 100.0, -1.0), []);
+
+        SolveDto plain = Solve(new SolveRequest(BassPairs: 1, TopN: 1), Baseline(target: target));
+        SolveDto adjusted = Solve(new SolveRequest(BassPairs: 1, TopN: 1, SubAdjustDb: adjust), Baseline(target: target));
+
+        Assert.Equal("Solved", adjusted.Status);
+        Assert.NotNull(plain.Level);
+        Assert.Equal(0.0, plain.Level!.SubLevelOverTargetDb);
+        Assert.Equal(adjust, adjusted.Level!.SubLevelOverTargetDb);
+
+        // The subwoofer keeps its dialable gain; the anchor moved, so every front channel is cut further by the adjustment.
+        var plainRows = plain.Presets[0].Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        var adjustedRows = adjusted.Presets[0].Sheet.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        Assert.Equal(plainRows["sub"].GainDb, adjustedRows["sub"].GainDb);
+        Assert.Equal(-adjust, adjustedRows["mb-l"].GainDb - plainRows["mb-l"].GainDb);
+        Assert.Equal(-adjust, adjustedRows["tw-r"].GainDb - plainRows["tw-r"].GainDb);
+
+        // The adjustment is part of the solution's identity, so the two answers cannot share an id.
+        Assert.NotEqual(plain.SolutionId, adjusted.SolutionId);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
     // The fixture
     // ---------------------------------------------------------------------------------------------------------------
+
+    private static SolveDto Solve(SolveRequest request, WizardSessionState state)
+    {
+        var result = WizardEndpoints.Solve(request, state);
+        return Assert.IsType<JsonHttpResult<SolveDto>>(result.Result).Value!;
+    }
 
     private static SolveDto SolveWith(
         Func<IReadOnlyList<CaptureDocument>, IEnumerable<CaptureDocument>> mutate,
@@ -364,7 +430,8 @@ public sealed class WizardSolveEndpointTests
         Func<string, DeclaredPeqBank>? declarePeq = null,
         Func<string, ChannelConfig, ChannelConfig>? configureChannel = null,
         IReadOnlyList<string>? variants = null,
-        DeviceProfile? profile = null)
+        DeviceProfile? profile = null,
+        TargetSpec? target = null)
     {
         IReadOnlyList<CaptureDocument> documents = TrunkCarDocuments();
         if (mutate is not null)
@@ -375,7 +442,7 @@ public sealed class WizardSolveEndpointTests
         var state = new WizardSessionState(new InMemoryCaptureSession());
         state.LoadDocument(Document(
             documents, declarePeq, configureChannel, variants ?? Array.Empty<string>(),
-            profile ?? DeviceProfile.FromPreset("steg-ss-dsp12")));
+            profile ?? DeviceProfile.FromPreset("steg-ss-dsp12"), target));
         return state;
     }
 
@@ -388,7 +455,8 @@ public sealed class WizardSolveEndpointTests
         Func<string, DeclaredPeqBank>? declarePeq,
         Func<string, ChannelConfig, ChannelConfig>? configureChannel,
         IReadOnlyList<string> variantIds,
-        DeviceProfile profile)
+        DeviceProfile profile,
+        TargetSpec? target = null)
     {
         var channels = captures
             .Select(capture => capture.ChannelId)
@@ -428,7 +496,7 @@ public sealed class WizardSolveEndpointTests
             DateTimeOffset.UtcNow,
             car,
             ProjectMapper.ToProfileState(profile),
-            Target: null,
+            Target: target,
             ConfigVersions: Array.AsReadOnly(new[] { version }),
             Rounds: Array.AsReadOnly(new[] { round }),
             Captures: Array.AsReadOnly(captures.ToArray()),

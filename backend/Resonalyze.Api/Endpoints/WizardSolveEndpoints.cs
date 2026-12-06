@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -16,13 +17,14 @@ namespace Resonalyze.Api.Endpoints;
 /// <param name="Intent">"NewTuning" for a fresh solution, "ExistingPreset" to reference one that exists (Req. 16.9).</param>
 /// <param name="PresetConfigVersionId">The existing preset's configuration version; required with "ExistingPreset".</param>
 /// <param name="IncludeRearFill">Whether the rear channels take part; true by default (Req. 17.1).</param>
+/// <param name="SubAdjustDb">The user's subwoofer level over the target, limited to ±6 dB (Req. 18.6).</param>
 public sealed record SolveRequest(
     string? RoundId = null,
     PresetIntent Intent = PresetIntent.NewTuning,
     string? PresetConfigVersionId = null,
     bool IncludeRearFill = true,
     int? TopN = null,
-    int? BassPairs = null, string? VariantId = null);
+    int? BassPairs = null, string? VariantId = null, double SubAdjustDb = 0.0);
 
 /// <summary>One sheet row as the API shows it (design C4).</summary>
 public sealed record SheetRowDto(
@@ -51,12 +53,12 @@ public sealed record JunctionReportDto(
 /// <summary>The driver's loss at one junction under the "Ambos" preset (Req. 3.6).</summary>
 public sealed record DriverLossDto(string Junction, double MarginLossOct, double SumLossDeltaDb);
 
-/// <summary>One preset as the API shows it.</summary>
+/// <summary>One preset as the API shows it; <paramref name="Level"/> is its level report (Req. 18), null without one.</summary>
 public sealed record PresetDto(
     string Kind,
     IReadOnlyList<SheetRowDto> Sheet,
     IReadOnlyList<JunctionReportDto> Junctions,
-    IReadOnlyList<DriverLossDto>? DriverLoss, RearFillDto? RearFill);
+    IReadOnlyList<DriverLossDto>? DriverLoss, RearFillDto? RearFill, LevelReport? Level = null);
 
 /// <summary>A capture to redo (Req. 16.2).</summary>
 public sealed record CaptureIssueDto(string ChannelId, string PointId, string Reason, string Code);
@@ -74,7 +76,7 @@ public sealed record RearChannelPlanDto(
 /// <summary>The rear fill as the API shows it.</summary>
 public sealed record RearFillDto(IReadOnlyList<RearChannelPlanDto> Channels);
 
-/// <summary>The wizard's whole answer as the API shows it (Req. 16.5).</summary>
+/// <summary>The wizard's whole answer as the API shows it (Req. 16.5); <c>Level</c> is the driver's preset's level report.</summary>
 public sealed record SolveDto(
     string SolutionId,
     string Status,
@@ -87,7 +89,8 @@ public sealed record SolveDto(
     string DecisionLog,
     string Intent,
     string? PresetConfigVersionId,
-    string? RoundConfigVersionId, string? BaseConfigVersionId, string? VariantId, IReadOnlyDictionary<string, IReadOnlyList<string>>? PredictionGroups);
+    string? RoundConfigVersionId, string? BaseConfigVersionId, string? VariantId, IReadOnlyDictionary<string, IReadOnlyList<string>>? PredictionGroups,
+    LevelReport? Level = null);
 
 /// <summary>
 /// <c>POST /api/wizard/solve</c> (Req. 16.5): builds the round's inputs from the open project and hands them to
@@ -106,6 +109,9 @@ public static partial class WizardEndpoints
 
     /// <summary>Problem code of a solve whose bass budget would certify nothing.</summary>
     public const string SolveNoBassEvaluationCode = "SOLVE_NO_BASS_EVALUATION";
+
+    /// <summary>Problem code of a subwoofer adjustment that is not a finite number.</summary>
+    public const string SolveInvalidSubAdjustCode = "SOLVE_INVALID_SUB_ADJUST";
 
     /// <summary>Maps the solve endpoint.</summary>
     public static IEndpointRouteBuilder MapSolveEndpoints(this IEndpointRouteBuilder endpoints)
@@ -167,6 +173,14 @@ public static partial class WizardEndpoints
             return ApiProblems.Create(StatusCodes.Status400BadRequest, "Quantidade inválida", "SOLVE_INVALID_TOP_N",
                 "A quantidade de candidatos precisa ser positiva.");
 
+        // The level planner refuses a non-finite adjustment outright (Req. 18.6); the route says so in Portuguese instead.
+        if (!double.IsFinite(request.SubAdjustDb))
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Ajuste do sub inválido", SolveInvalidSubAdjustCode,
+                "O ajuste do sub precisa ser um número finito; o valor recebido não é.");
+        }
+
         VariantDocument? variant = null;
         if (request.VariantId is { } variantId)
         {
@@ -184,7 +198,9 @@ public static partial class WizardEndpoints
             project.ConfigVersionOfRound(roundId)?.Id,
             snapshot.Profile,
             snapshot.Car.ListeningPosition,
-            request.IncludeRearFill);
+            request.IncludeRearFill,
+            snapshot.Target,
+            request.SubAdjustDb);
 
         var options = new PlannerOptions(
             TopN: request.TopN ?? 3,
@@ -241,7 +257,7 @@ public static partial class WizardEndpoints
                 : null;
 
             presets.Add(new PresetDto(preset.Kind.ToString(), Array.AsReadOnly(sheet.ToArray()),
-                Array.AsReadOnly(junctions.ToArray()), loss, RearDto(preset.RearFill)));
+                Array.AsReadOnly(junctions.ToArray()), loss, RearDto(preset.RearFill), preset.Level));
         }
 
         var subCandidates = new List<SubCandidateDto>(solution.SubCandidates.Count);
@@ -280,7 +296,8 @@ public static partial class WizardEndpoints
             solution.DecisionLog,
             solution.SessionIntent.ToString(),
             solution.PresetConfigVersionId,
-            solution.RoundConfigVersionId, solution.BaseConfigVersionId, solution.VariantId, solution.PredictionGroups);
+            solution.RoundConfigVersionId, solution.BaseConfigVersionId, solution.VariantId, solution.PredictionGroups,
+            solution.Level);
     }
 
     private static RearFillDto? RearDto(RearFillReport? report) => report is { } fill

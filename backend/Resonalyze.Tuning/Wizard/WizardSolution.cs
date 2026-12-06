@@ -1,4 +1,5 @@
 using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 
@@ -80,11 +81,14 @@ public sealed record JunctionReport(string Junction, string Name, JunctionScore 
 /// <param name="Sheet">One row per channel, ordered by channel id.</param>
 /// <param name="Junctions">The junctions the preset resolves.</param>
 /// <param name="DriverLoss">For the "Ambos" preset, the driver's own loss per junction; null for the driver's preset.</param>
+/// <param name="RearFill">The preset's rear fill; null when the car has no rear channel.</param>
+/// <param name="Level">The preset's level report (Req. 18), read at the preset's own points; its gains are the sheet's.
+/// Null when no gains were levelled.</param>
 public sealed record Preset(
     PresetKind Kind,
     IReadOnlyList<SheetRow> Sheet,
     IReadOnlyList<JunctionReport> Junctions,
-    IReadOnlyList<DriverLoss>? DriverLoss, RearFillReport? RearFill = null);
+    IReadOnlyList<DriverLoss>? DriverLoss, RearFillReport? RearFill = null, LevelReport? Level = null);
 
 /// <summary>A capture the wizard needs and does not have, or has and cannot use (Req. 16.2).</summary>
 /// <param name="ChannelId">The channel whose capture it is.</param>
@@ -106,6 +110,7 @@ public sealed record CaptureIssue(string ChannelId, string PointId, string Reaso
 /// <param name="SessionIntent">The session intent the request carried, echoed back (Req. 16.9).</param>
 /// <param name="PresetConfigVersionId">The configuration version an existing preset refers to; null for a new tuning.</param>
 /// <param name="RoundConfigVersionId">The configuration version the round was measured under, the raw v0.</param>
+/// <param name="Level">The driver's preset's level report (Req. 18); null unless solved with levelled gains.</param>
 public sealed record WizardSolution(
     string SolutionId,
     SolveStatus Status,
@@ -118,7 +123,8 @@ public sealed record WizardSolution(
     string DecisionLog,
     PresetIntent SessionIntent,
     string? PresetConfigVersionId,
-    string? RoundConfigVersionId)
+    string? RoundConfigVersionId,
+    LevelReport? Level = null)
 {
     public IReadOnlyDictionary<string, IReadOnlyList<string>>? PredictionGroups { get; init; }
     public string? VariantId { get; init; }

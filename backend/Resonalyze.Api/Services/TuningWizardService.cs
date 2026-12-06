@@ -24,7 +24,8 @@ public static class TuningWizardService
         var presets = new List<Preset>();
         IReadOnlyList<SubCandidate> driverCandidates = [];
         IReadOnlyList<JunctionCandidates> driverCrossovers = [];
-        string id = SolutionIds.For(inputs.RoundId, inputs.Profile.PresetId, inputs.ListeningPosition, intent, presetVersionId, variant?.Id);
+        string id = SolutionIds.For(inputs.RoundId, inputs.Profile.PresetId, inputs.ListeningPosition, intent, presetVersionId,
+            variant?.Id, inputs.Target, inputs.SubAdjustDb);
         log.Add($"Rodada '{inputs.RoundId}', perfil '{inputs.Profile.DisplayName}'.");
         var refusals = new List<CaptureIssue>();
         var roles = Enum.GetValues<ChannelRole>().Where(r => inputs.IncludeRearFill || r != ChannelRole.Rear).ToArray();
@@ -99,6 +100,18 @@ public static class TuningWizardService
             if (kind == PresetKind.Driver) driverCandidates = selection.Candidates;
             log.Add($"A frente refinada recebe {PtBr.Number(selection.Candidates[0].FrontShiftMs, 2)} ms de deslocamento. O sub fica em 0 ms.");
 
+            // The levels come before the rear fill, which follows the levelled front (Req. 17.2, 18.4–18.8). Each preset is
+            // levelled at its own points: p1–p9 for the driver, p1–p9 and pa1–pa3 for "Ambos".
+            var levels = WizardLevels.Apply(inputs, documents, plan, measured, points, sheet, reports,
+                selection.Candidates[0].FrontShiftTicks);
+            sheet = levels.Sheet;
+            reports = levels.Junctions;
+            log.Add(kind == PresetKind.Driver ? "Níveis do motorista." : "Níveis de ambos os bancos.");
+            foreach (string line in levels.Log.Split('\n')) log.Add(line);
+            warnings.AddRange(kind == PresetKind.Driver
+                ? levels.Messages
+                : levels.Messages.Select(message => message with { Message = "Preset Ambos: " + message.Message }));
+
             RearFillReport? fill = null;
             if (rear.Length > 0)
             {
@@ -116,7 +129,7 @@ public static class TuningWizardService
                         select new DriverLoss(own.Junction, own.Score.MarginOct - other.Score.MarginOct,
                             own.Score.WorstLossDb - other.Score.WorstLossDb)).ToArray();
             }
-            presets.Add(new Preset(kind, sheet, reports, loss, fill));
+            presets.Add(new Preset(kind, sheet, reports, loss, fill, levels.Level));
         }
         log.Add($"Solução concluída com {PtBr.Number(presets.Count)} preset(s).");
         return Result(SolveStatus.Solved);
@@ -131,7 +144,8 @@ public static class TuningWizardService
         WizardSolution Result(SolveStatus status, IReadOnlyList<CaptureIssue>? issues = null) => new(
             id, status, status == SolveStatus.Solved ? presets : [], status == SolveStatus.Solved ? driverCandidates : [],
             driverCrossovers, status == SolveStatus.Solved ? presets[0].RearFill : null, warnings, issues ?? [],
-            log.ToString(), intent, presetVersionId, inputs.RoundConfigVersionId)
+            log.ToString(), intent, presetVersionId, inputs.RoundConfigVersionId,
+            status == SolveStatus.Solved ? presets[0].Level : null)
             {
                 VariantId = variant?.Id, VariantBaseConfigVersionId = variant?.BaseConfigVersionId,
                 PredictionGroups = status == SolveStatus.Solved ? WizardSheetEvaluation.Groups(ways) : null
