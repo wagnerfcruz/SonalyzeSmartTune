@@ -1,0 +1,128 @@
+/*
+ * The verification and A/B panels (Req. 23.1–23.4). They reuse the areas' toolbar and card furniture; only the tables and
+ * the cause list need layout of their own.
+ */
+
+.verify-panel,
+.ab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  overflow-y: auto;
+}
+
+.verify-context {
+  color: var(--color-text-dim);
+  font-size: var(--font-size-sm);
+}
+
+.verify-verdict {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--font-size-lg);
+}
+
+.verify-problem {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-fail);
+  border-radius: var(--radius-2);
+  color: var(--color-fail);
+  background-color: var(--color-surface-sunken);
+}
+
+.verify-sums {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--space-3);
+}
+
+.verify-sum-meta {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-dim);
+  font-size: var(--font-size-sm);
+}
+
+.verify-bands {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.verify-bands th,
+.verify-bands td {
+  padding: var(--space-1) var(--space-2);
+  text-align: right;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.verify-bands th:first-child,
+.verify-bands td:first-child {
+  text-align: left;
+}
+
+.verify-bands th {
+  color: var(--color-text-dim);
+  font-weight: 600;
+}
+
+.verify-bands td {
+  font-family: var(--font-mono);
+}
+
+.verify-causes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: cause;
+}
+
+.verify-causes > li {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-2);
+  background-color: var(--color-surface-sunken);
+}
+
+.verify-cause-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.verify-cause-why {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text);
+}
+
+.verify-cause-numbers {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+}
+
+.ab-variants {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ab-level {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+}
+
+.ab-base {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-faint);
+  font-size: var(--font-size-xs);
+}

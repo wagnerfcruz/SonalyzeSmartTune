@@ -5,6 +5,7 @@ import { Badge } from '../components/ui/Badge';
 import { AcousticChart } from '../components/charts/AcousticChart';
 import { DistortionView } from '../components/DistortionView';
 import { FilteredIrView } from '../components/FilteredIrView';
+import { VerifyArea } from '../features/verify/VerifyArea';
 import { buildAnalysisChartSpec } from '../charts/analysisSpec';
 import type { ChartView, IrSubView } from '../charts/analysisSpec';
 import { distortionUnavailableReason } from '../charts/distortionSpec';
@@ -35,7 +36,7 @@ const SMOOTHING_CHOICES: Array<{ code: number; label: string }> = [
  * 8.5 — the harmonic distortion and the filtered IR. They are views, not separate screens, because they read the same
  * capture the analysis views read.
  */
-type AnalyzeView = ChartView | 'distortion' | 'filtered';
+type AnalyzeView = ChartView | 'distortion' | 'filtered' | 'verify';
 
 const VIEWS: Array<{ id: AnalyzeView; label: string }> = [
   { id: 'spl', label: 'SPL + coerência' },
@@ -43,7 +44,8 @@ const VIEWS: Array<{ id: AnalyzeView; label: string }> = [
   { id: 'gd', label: 'Group delay' },
   { id: 'ir', label: 'Impulso' },
   { id: 'distortion', label: 'Distorção' },
-  { id: 'filtered', label: 'IR filtrada' }
+  { id: 'filtered', label: 'IR filtrada' },
+  { id: 'verify', label: 'Verificação' }
 ];
 
 const IR_VIEWS: Array<{ id: IrSubView; label: string }> = [
@@ -381,7 +383,9 @@ export function AnalyzeArea({
         </div>
       </div>
 
-      {analyzeView === 'distortion' ? (
+      {analyzeView === 'verify' ? (
+        <VerifyArea />
+      ) : analyzeView === 'distortion' ? (
         <DistortionView
           distortion={distortion}
           units={distortionUnits}

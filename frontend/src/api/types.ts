@@ -81,3 +81,83 @@ export interface BaselineRequest {
   sampleRateHz: number;
   noSubsonicConfirmed: boolean;
 }
+
+/** One junction band of one compared sum (Req. 23.1). A null error is a band with no reading, never 0 dB. */
+export interface SumBandDto {
+  junction: string;
+  rmsErrorDb: number | null;
+  predictedDipDb: number | null;
+  measuredDipDb: number | null;
+  bins: number;
+  /** The common arrival shift of this band, in ms; null when it could not be read. */
+  arrivalDifferenceMs: number | null;
+}
+
+/** One compared sum: the prediction against the capture of the same channels playing together (Req. 23.1, 23.5). */
+export interface SumComparisonDto {
+  kind: string | null;
+  channelOrGroupId: string | null;
+  memberChannelIds: string[];
+  pointId: string;
+  bands: SumBandDto[];
+  worstRmsErrorDb: number | null;
+  measuredArrivalMs: number | null;
+  measurementId: string;
+  /** The backend's own verdict for this sum: every readable band at or under 1 dB AND none displaced past 0,10 ms. */
+  passed: boolean;
+}
+
+/** One suspected cause, best first (Req. 23.3). */
+export interface CauseDto {
+  kind: string;
+  channelId: string | null;
+  description: string;
+  explainedFraction: number;
+  errorBeforeDb: number;
+  errorAfterDb: number;
+}
+
+/** One variant levelled for A/B listening (Req. 23.4). */
+export interface AbVariantDto {
+  variantId: string;
+  name: string;
+  baseConfigVersionId: string;
+  levelDb: number;
+  trimDb: number;
+  residualDb: number;
+  /** True when the cut needed is deeper than the profile's gain range, so the residual is larger than half the step. */
+  clamped: boolean;
+}
+
+/** The five references the report echoes back, kept apart (Req. 16.9, 21.10, 23.5). */
+export interface VerificationContextDto {
+  intent: string;
+  presetConfigVersionId: string | null;
+  roundId: string;
+  roundConfigVersionId: string | null;
+  appliedConfigVersionId: string | null;
+  baseConfigVersionId: string | null;
+}
+
+/** The verification's whole answer (Req. 23.1–23.4). */
+export interface VerifyDto {
+  passed: boolean;
+  context: VerificationContextDto;
+  sums: SumComparisonDto[];
+  causes: CauseDto[];
+  ab: AbVariantDto[];
+}
+
+/** The A/B alone, with the messages a client shows when there is nothing to compare (Req. 23.4, 25.6). */
+export interface AbDto {
+  context: VerificationContextDto;
+  variants: AbVariantDto[];
+  messages: string[];
+}
+
+/** What `POST /api/verify` sends (Req. 23.1). */
+export interface VerifyRequest {
+  roundId: string;
+  appliedConfigVersionId: string;
+  measurementIds?: string[];
+}
