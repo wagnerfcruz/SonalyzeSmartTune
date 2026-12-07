@@ -1,0 +1,242 @@
+using FsCheck.Xunit;
+using Resonalyze.Tests.Generators;
+using Resonalyze.Tuning;
+using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Sheets;
+using Resonalyze.Tuning.Wizard;
+using Xunit;
+
+namespace Resonalyze.Tests.Tuning;
+
+/// <summary>
+/// Property 39 (Req. 21.8, 21.9): for any Folha_STEG — names carrying the separator, quotes and accents, delays on the
+/// device's grid, optional filters, rotation and all-pass — writing the sheet as JSON and reading it back, and writing it
+/// as CSV and reading it back, both produce a sheet equal to the original.
+/// </summary>
+/// <remarks>
+/// The oracle is independent of the serializers: equality is checked field by field here, on the domain records, with
+/// the original sheet on one side and the re-read one on the other. Numbers must be bit-identical (the writer's
+/// round-trip format is the invariant one), the row order must be the channel id's, and an unavailable metric must keep
+/// its reason rather than come back as a zero. The CSV's table is also checked to start with the fixed header the design
+/// states, so a change of column order is a failure rather than a silently re-read sheet.
+/// </remarks>
+public sealed class SheetPropertyTests
+{
+    // Feature: car-audio-alignment-wizard, Property 39: Ida e volta da Folha_STEG
+    // **Validates: Requirements 21.8, 21.9**
+    [Property(MaxTest = 100, Arbitrary = new[] { typeof(SheetGenerators) })]
+    public void WritingTheSheetAsJsonAndCsvAndReadingItBackProducesTheSameSheet(DspSheet sheet)
+    {
+        DspSheet ordered = sheet.Ordered();
+
+        DspSheet fromJson = DspSheetJson.Read(DspSheetJson.Write(sheet));
+        DspSheet fromCsv = DspSheetCsv.Read(DspSheetCsv.Write(sheet));
+
+        AssertSheet(ordered, fromJson, "JSON");
+        AssertSheet(ordered, fromCsv, "CSV");
+
+        // Writing the re-read sheets again reproduces the same text, so the round trip is idempotent and the order is
+        // stable rather than merely equal by chance.
+        Assert.Equal(DspSheetJson.Write(ordered), DspSheetJson.Write(fromJson));
+        Assert.Equal(DspSheetCsv.Write(ordered), DspSheetCsv.Write(fromCsv));
+
+        // The table starts with the design's own header (design D2).
+        Assert.StartsWith(DspSheetCsv.Header + "\n", DspSheetCsv.Write(sheet), StringComparison.Ordinal);
+    }
+
+    private static void AssertSheet(DspSheet expected, DspSheet actual, string format)
+    {
+        Assert.Equal(expected.Context.Intent, actual.Context.Intent);
+        Assert.Equal(expected.Context.PresetConfigVersionId, actual.Context.PresetConfigVersionId);
+        Assert.Equal(expected.Context.BaseConfigVersionId, actual.Context.BaseConfigVersionId);
+        Assert.Equal(expected.Context.CandidateId, actual.Context.CandidateId);
+        Assert.Equal(expected.Context.ProfileRevision, actual.Context.ProfileRevision);
+        Assert.Equal(expected.Context.SolutionId, actual.Context.SolutionId);
+        Assert.Equal(expected.Context.Condition, actual.Context.Condition);
+        AssertMetrics(expected.Context.Metrics, actual.Context.Metrics, format);
+
+        Assert.Equal(expected.Rows.Count, actual.Rows.Count);
+        for (int i = 0; i < expected.Rows.Count; i++)
+        {
+            DspSheetRow row = expected.Rows[i];
+            DspSheetRow read = actual.Rows[i];
+            Assert.Equal(row.ChannelId, read.ChannelId);
+            Assert.Equal(row.ChannelName, read.ChannelName);
+            Assert.Equal(row.DelayMs, read.DelayMs);
+            Assert.Equal(row.DelayCm, read.DelayCm);
+            Assert.Equal(row.Invert, read.Invert);
+            Assert.Equal(row.PolarityDegrees, read.PolarityDegrees);
+            Assert.Equal(row.RotationDegrees, read.RotationDegrees);
+            Assert.Equal(row.AllPass, read.AllPass);
+            Assert.Equal(row.HighPass, read.HighPass);
+            Assert.Equal(row.LowPass, read.LowPass);
+            Assert.Equal(row.GainDb, read.GainDb);
+        }
+    }
+
+    private static void AssertMetrics(
+        IReadOnlyList<SheetMetric> expected, IReadOnlyList<SheetMetric> actual, string format)
+    {
+        Assert.Equal(expected.Count, actual.Count);
+        for (int i = 0; i < expected.Count; i++)
+        {
+            SheetMetric metric = expected[i];
+            SheetMetric read = actual[i];
+            Assert.Equal(metric.Key, read.Key);
+            Assert.Equal(metric.Label, read.Label);
+            Assert.Equal(metric.Unit, read.Unit);
+            Assert.Equal(metric.Value, read.Value);
+            Assert.Equal(metric.Reason, read.Reason);
+            Assert.Equal(metric.IsAvailable, read.IsAvailable);
+
+            // An unavailable metric never comes back as a zero: its reason is what the sheet carries.
+            if (!metric.IsAvailable)
+            {
+                Assert.Null(read.Value);
+                Assert.False(string.IsNullOrWhiteSpace(read.Reason));
+            }
+
+            Assert.True(metric.Display() == read.Display(), $"{format}: {metric.Key} reads differently after the round trip.");
+        }
+    }
+
+    /// <summary>The two formats agree on the sheet they encode: a CSV and a JSON of the same sheet read back to the same
+    /// rows, so an exporter never offers two files that disagree.</summary>
+    [Property(MaxTest = 100, Arbitrary = new[] { typeof(SheetGenerators) })]
+    public void TheTwoFormatsEncodeTheSameSheet(DspSheet sheet)
+    {
+        DspSheet fromJson = DspSheetJson.Read(DspSheetJson.Write(sheet));
+        DspSheet fromCsv = DspSheetCsv.Read(DspSheetCsv.Write(sheet));
+
+        Assert.Equal(fromJson.Rows, fromCsv.Rows);
+        Assert.Equal(fromJson.Context.Intent, fromCsv.Context.Intent);
+        Assert.Equal(fromJson.Context.BaseConfigVersionId, fromCsv.Context.BaseConfigVersionId);
+        Assert.Equal(fromJson.Context.Metrics, fromCsv.Context.Metrics);
+    }
+
+    /// <summary>A sheet whose row order is scrambled reads back ordered by channel id, and both formats agree on that
+    /// order: the export's determinism (Req. 16.6) holds for the sheet too.</summary>
+    [Property(MaxTest = 100, Arbitrary = new[] { typeof(SheetGenerators) })]
+    public void TheSheetIsAlwaysWrittenInChannelIdOrder(DspSheet sheet)
+    {
+        string[] expected = sheet.Rows.Select(row => row.ChannelId).Order(StringComparer.Ordinal).ToArray();
+
+        Assert.Equal(expected, DspSheetJson.Read(DspSheetJson.Write(sheet)).Rows.Select(row => row.ChannelId));
+        Assert.Equal(expected, DspSheetCsv.Read(DspSheetCsv.Write(sheet)).Rows.Select(row => row.ChannelId));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Examples: the sheet's numbers, its phase controls and the builder's own metrics.
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ADelayOnTheGridIsShownInMillisecondsAndCentimeters()
+    {
+        var profile = DeviceProfile.FromPreset("steg-ss-dsp12");
+        DeviceGrid grid = profile.Grid;
+        int ticks = grid.ToDelayTicks(1.379);
+
+        var row = new DspSheetRow("sub", "Sub", grid.DelayMs(ticks), grid.DelayCm(ticks), false, null, null, null, null, 0.0);
+
+        Assert.Equal(1.38, row.DelayMs, 9);
+        Assert.Equal(47.36, row.DelayCm, 9);
+        Assert.Equal(0, row.PolarityDegrees);
+        Assert.Equal("1,38", PtBr.Number(row.DelayMs, 2));
+    }
+
+    [Fact]
+    public void ThePhaseControlsAreCarriedOnlyWhenTheProfileVerifiesTheirLaws()
+    {
+        // The STEG's rotation and all-pass laws are unverified in the catalog (Req. 1.5), so the sheet drops them.
+        var profile = DeviceProfile.FromPreset("steg-ss-dsp12");
+        Assert.False(profile.CanProposeRotation);
+        Assert.False(profile.CanProposeAllPass);
+
+        Preset preset = PresetWith(
+            new SheetRow("sub", "Sub", 0.0, 0.0, true, 15.0, new AllPassSetting(2, 80, 0.707), null, null, -3.0));
+        var solution = Solution(preset);
+
+        DspSheet sheet = DspSheetBuilder.Build(solution, PresetKind.Driver, profile, "r1")!;
+
+        DspSheetRow row = Assert.Single(sheet.Rows);
+        Assert.True(row.Invert);
+        Assert.Equal(180, row.PolarityDegrees);
+        Assert.Null(row.RotationDegrees);
+        Assert.Null(row.AllPass);
+
+        // The metrics say why the controls are missing rather than leaving a silent blank.
+        Assert.Contains("não está verificada", sheet.Context.Metric(DspSheetBuilder.RotationKey)!.Reason);
+        Assert.Contains("não está verificada", sheet.Context.Metric(DspSheetBuilder.AllPassKey)!.Reason);
+    }
+
+    [Fact]
+    public void TheSheetCarriesTheIntentTheVersionsAndTheCandidate()
+    {
+        var profile = DeviceProfile.FromPreset("steg-ss-dsp12");
+        Preset preset = PresetWith(new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0));
+        WizardSolution solution = Solution(preset) with
+        {
+            SessionIntent = PresetIntent.ExistingPreset,
+            PresetConfigVersionId = "v2"
+        };
+
+        DspSheet sheet = DspSheetBuilder.Build(solution, PresetKind.Driver, profile, "r1")!;
+
+        Assert.Equal(PresetIntent.ExistingPreset, sheet.Context.Intent);
+        Assert.Equal("v2", sheet.Context.PresetConfigVersionId);
+        Assert.Equal("v2", sheet.Context.BaseConfigVersionId);
+        Assert.Equal(solution.SolutionId + "/driver", sheet.Context.CandidateId);
+        Assert.Equal("preset:steg-ss-dsp12", sheet.Context.ProfileRevision);
+        Assert.Equal(solution.SolutionId, sheet.Context.SolutionId);
+        Assert.Equal("r1", sheet.Context.Condition.RoundId);
+        Assert.Equal("p1–p9", sheet.Context.Condition.PointId);
+    }
+
+    [Fact]
+    public void AJunctionMetricCarriesItsUnitAndAnUnavailableOneCarriesItsReason()
+    {
+        var profile = DeviceProfile.FromPreset("steg-ss-dsp12");
+        var score = new JunctionScore(0.25, 0.8, 0.9, -2.5, -1.5, -1.0, true, -20.0, 80.0, []);
+        Preset preset = PresetWith(
+            new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0),
+            [new JunctionReport("sub-midbass", "Sub ↔ midbass", score, 80.0, 3, PowerSumDb: null)]);
+
+        IReadOnlyList<SheetMetric> metrics = DspSheetBuilder.Metrics(preset, profile);
+
+        SheetMetric crossing = metrics.Single(metric => metric.Key == DspSheetBuilder.CrossingHzKey);
+        Assert.Equal(80.0, crossing.Value);
+        Assert.Equal("Hz", crossing.Unit);
+        Assert.True(crossing.IsAvailable);
+        Assert.Equal("80 Hz", crossing.Display());
+
+        SheetMetric margin = metrics.Single(metric => metric.Key == DspSheetBuilder.MarginOctKey);
+        Assert.Equal("oct", margin.Unit);
+        Assert.Equal("0,25 oct", margin.Display());
+
+        SheetMetric power = metrics.Single(metric => metric.Key == DspSheetBuilder.PowerSumDbKey);
+        Assert.False(power.IsAvailable);
+        Assert.Null(power.Value);
+        Assert.False(string.IsNullOrWhiteSpace(power.Reason));
+        Assert.Equal(SheetMetric.UnavailableMarker, power.Display());
+    }
+
+    private static Preset PresetWith(SheetRow row, IReadOnlyList<JunctionReport>? junctions = null) =>
+        new(PresetKind.Driver, [row], junctions ?? [], null);
+
+    private static WizardSolution Solution(Preset preset) =>
+        new(
+            "sol-0123456789abcdef",
+            SolveStatus.Solved,
+            [preset],
+            [],
+            [],
+            null,
+            [],
+            [],
+            "Registro de decisões.",
+            PresetIntent.NewTuning,
+            null,
+            "v0");
+}

@@ -54,6 +54,7 @@ app.MapFingerprintEndpoints();
 app.MapWizardEndpoints();
 app.MapCrossoverEndpoints();
 app.MapSolveEndpoints();
+app.MapSheetEndpoints();
 app.MapVerifyEndpoints();
 app.MapTargetEndpoints();
 
