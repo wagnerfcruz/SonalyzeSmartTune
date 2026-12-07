@@ -18,15 +18,13 @@ export function SheetStep({
   driver,
   both,
   driverLoss,
-  busy,
-  onExported
+  busy
 }: {
   driver: DspSheetDto;
   /** The "Ambos" preset's sheet; null when the solution has none (Req. 21.6). */
   both: DspSheetDto | null;
   driverLoss: { junction: string; marginLossOct: number; sumLossDeltaDb: number }[] | null;
   busy: boolean;
-  onExported: (exported: ExportSheetDto) => void;
 }) {
   const { run, busy: exporting, error } = useWizardRequest();
   const [kind, setKind] = useState<'Driver' | 'Both'>('Driver');
@@ -42,9 +40,7 @@ export function SheetStep({
   function exportSheet() {
     void run(async signal => {
       const result = await wizardApi.exportSheet({ presetKind: preset.kind, roundId: sheet.context.roundId }, signal);
-      if (signal.aborted) return;
-      setSaved(result);
-      onExported(result);
+      if (!signal.aborted) setSaved(result);
     });
   }
 
