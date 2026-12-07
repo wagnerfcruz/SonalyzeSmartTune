@@ -349,6 +349,80 @@ public sealed class TrunkBassDiagnosisTests
     }
 
     [Fact]
+    public void AMidbassThatCouldNotBeComparedToTheTargetIsNotACoverageClaim()
+    {
+        // The response is finite at 160 Hz, but the target has no value there: no third-octave band of either midbass
+        // check can be compared. A finite curve is NOT a pass — the run must say it verified nothing (Req. 19.13).
+        AssertUnverifiedWithoutTargetComparison(filtered: false);
+        AssertUnverifiedWithoutTargetComparison(filtered: true);
+    }
+
+    [Fact]
+    public void AMidbassThatWasComparedAndFitsIsACleanRun()
+    {
+        // The control: the same response, now with a target that covers it. The comparison happens, every band fits, and
+        // the run is a legitimate clean pass that names what it verified.
+        DiagnosisInputs inputs = Inputs(
+            midbassRaw: Curve(hz => hz is >= 150.0 and <= 170.0 ? 0.0 : double.NaN),
+            midbassFiltered: Curve(hz => hz is >= 150.0 and <= 170.0 ? 0.0 : double.NaN),
+            targetAt: _ => 0.0);
+
+        DiagnosisFinding only = Assert.Single(TrunkBassDiagnosis.Run(inputs));
+
+        Assert.Equal(DiagnosisCause.NoCauseFound, only.Cause);
+        Assert.Contains("midbass bruto cobre", only.Detail);
+    }
+
+    [Fact]
+    public void ATerminalActionNamesTheChecksThatActuallyRan()
+    {
+        DiagnosisInputs unverified = new(
+            Current: null,
+            Best: null,
+            Leak: null,
+            SubLevelOverTargetDb: null,
+            Distortion: null,
+            SubsonicWarning: null,
+            SubsonicSlopeDbPerOctave: null,
+            ResidualGroupDelayMs: double.NaN,
+            ResidualGroupDelayReason: "a fase não sustentou a leitura",
+            MidbassRawDb: Array.Empty<CurveValue>(),
+            TargetDb: Array.Empty<double?>(),
+            MidbassFilteredDb: Array.Empty<CurveValue>());
+        DiagnosisInputs clean = Inputs(
+            current: new DiagnosisCandidate(FrontShiftMs: 3.0, WorstWidthOct: 1.6, CrossingHz: 70.0),
+            residualMs: double.NaN,
+            residualReason: "a fase não sustentou a leitura");
+
+        // Both terminal states carry a factual count, so neither action is left without a number (Req. 19.11).
+        DiagnosisFinding notVerified = Top(unverified);
+        Assert.Equal(DiagnosisCause.NotVerified, notVerified.Cause);
+        Assert.Contains("0 de 9 verificações concluídas", notVerified.Action);
+
+        DiagnosisFinding noCause = Top(clean);
+        Assert.Equal(DiagnosisCause.NoCauseFound, noCause.Cause);
+        Assert.Contains("1 de 9 verificações concluídas", noCause.Action);
+        Assert.Contains("sem atraso residual medido", noCause.Action);
+    }
+
+    // A response that is finite only around 160 Hz with a target that never covers it: nothing can be compared.
+    private static void AssertUnverifiedWithoutTargetComparison(bool filtered)
+    {
+        IReadOnlyList<CurveValue> band = Curve(hz => hz is >= 150.0 and <= 170.0 ? 0.0 : double.NaN);
+        var empty = Array.Empty<CurveValue>();
+        DiagnosisInputs inputs = Inputs(
+            midbassRaw: filtered ? empty : band,
+            midbassFiltered: filtered ? band : empty,
+            targetAt: _ => null);
+
+        DiagnosisFinding only = Assert.Single(TrunkBassDiagnosis.Run(inputs));
+
+        Assert.Equal(DiagnosisCause.NotVerified, only.Cause);
+        Assert.DoesNotContain("cobre", only.Detail);
+        Assert.DoesNotContain("Nenhuma causa encontrada", only.Title);
+    }
+
+    [Fact]
     public void OneReadCheckIsEnoughToClaimACleanRun()
     {
         // The width was read and passed; the rest was not read at all. The run may say no cause was found, and it lists
@@ -401,12 +475,19 @@ public sealed class TrunkBassDiagnosisTests
         string? residualReason = null,
         IReadOnlyList<CurveValue>? midbassRaw = null,
         IReadOnlyList<CurveValue>? midbassFiltered = null,
-        DiagnosisLocation location = DiagnosisLocation.Undetermined)
+        DiagnosisLocation location = DiagnosisLocation.Undetermined,
+        Func<double, double?>? targetAt = null)
     {
         IReadOnlyList<CurveValue> raw = midbassRaw ?? Array.Empty<CurveValue>();
         IReadOnlyList<CurveValue> filtered = midbassFiltered ?? Array.Empty<CurveValue>();
-        IReadOnlyList<double?> target = raw.Count > 0
-            ? Array.AsReadOnly(raw.Select(point => (double?)0.0).ToArray())
+
+        // The target is on the RAW curve's grid, flat at 0 dB by default. A case that needs the target to have NO value in
+        // a band passes targetAt, which is how "a comparison that never happened" is exercised.
+        IReadOnlyList<CurveValue> targetGrid = raw.Count > 0 ? raw : filtered;
+        IReadOnlyList<double?> target = targetGrid.Count > 0
+            ? Array.AsReadOnly(targetGrid
+                .Select(point => targetAt is null ? (double?)0.0 : targetAt(point.X))
+                .ToArray())
             : Array.Empty<double?>();
 
         return new DiagnosisInputs(

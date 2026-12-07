@@ -160,6 +160,10 @@ public static class TrunkBassDiagnosis
     /// <summary>How far below the levelled target the filtered midbass may fall between 130 and 250 Hz, in dB (Req. 19.9).</summary>
     public const double MidbassCutLimitDb = 3.0;
 
+    /// <summary>How many checks Req. 19.1 defines, and therefore how many a complete run could read. The terminal states
+    /// name it, so "0 de 9" and "9 de 9" are factual counts and never a bare reassurance.</summary>
+    public const int CheckCount = 9;
+
     /// <summary>The HD2 or THD above which the distortion is localizable content, in percent (Req. 19.6).</summary>
     public const double DistortionLimitPercent = 10.0;
 
@@ -277,13 +281,13 @@ public static class TrunkBassDiagnosis
                     "Não foi possível verificar o diagnóstico do grave.",
                     "Nenhuma das verificações do diagnóstico pôde ser lida para esta configuração: " +
                     string.Join("; ", log.Verified) + ". " + LocationStatement(inputs),
-                    "Refaça as capturas da rodada com referência de loopback e volte a rodar o diagnóstico: sem leitura " +
-                    "não há como afirmar que o grave está correto."));
+                    $"0 de {PtBr.Number(CheckCount)} verificações concluídas: sem leitura não há como afirmar que o grave " +
+                    "está correto. Refaça as capturas com referência de loopback."));
             }
             else
             {
-                // Req. 19.11: even the clean case carries a number to act on — the residual delay the front still has,
-                // which is the budget every delay action would spend from.
+                // Req. 19.11: even the clean case carries a number to act on — the number of checks that really ran, and
+                // the residual delay the front still has, which is the budget every delay action would spend from.
                 string budget = double.IsFinite(inputs.ResidualGroupDelayMs)
                     ? $"com o atraso residual de {PtBr.Number(inputs.ResidualGroupDelayMs, 2)} ms ainda disponível para a frente"
                     : "sem atraso residual medido para a frente";
@@ -293,7 +297,8 @@ public static class TrunkBassDiagnosis
                     0.0,
                     "Nenhuma causa encontrada para o grave localizar no porta-malas.",
                     "Valores verificados: " + string.Join("; ", log.Verified) + ". " + LocationStatement(inputs),
-                    $"Nada a ajustar por agora: confirme o resultado com uma escuta na configuração avaliada, {budget}."));
+                    $"{PtBr.Number(log.Read)} de {PtBr.Number(CheckCount)} verificações concluídas sem causa, {budget}: " +
+                    "confirme o resultado com uma escuta na configuração avaliada."));
             }
         }
 
@@ -700,17 +705,19 @@ public static class TrunkBassDiagnosis
     {
         // Req. 19.8: the RAW midbass, before its own filters, more than 6 dB below the levelled target in some
         // third-octave band between 60 and 250 Hz. A midbass that never had the energy cannot support the sub's handover.
-        // A response with no reading in the band is not a pass: the check is skipped, never reported as verified.
-        if (!HasDataIn(inputs.MidbassRawDb, MidbassSupportBand))
+        ThirdOctaveReading reading = WorstThirdOctaveDeficit(
+            inputs.MidbassRawDb, inputs.TargetDb, MidbassSupportBand, LevellingBand, MidbassSupportLimitDb);
+
+        // A response that is finite but whose target has no value in the band compares NOTHING, and a check that compared
+        // nothing is not a check that passed: it is not counted as read and it claims no coverage (Req. 19.13).
+        if (reading.BandsCompared == 0)
         {
             return;
         }
 
         log.Read++;
 
-        (double Band, double Deficit)? worst = WorstThirdOctaveDeficit(
-            inputs.MidbassRawDb, inputs.TargetDb, MidbassSupportBand, LevellingBand, MidbassSupportLimitDb);
-        if (worst is null)
+        if (!reading.HasDeficit)
         {
             log.Verified.Add("o midbass bruto cobre a curva-alvo nivelada entre 60 e 250 Hz dentro de " +
                              $"{PtBr.Number(MidbassSupportLimitDb, 1)} dB");
@@ -720,28 +727,30 @@ public static class TrunkBassDiagnosis
         findings.Add(DiagnosisFinding.WithoutHarmonics(
             DiagnosisCause.MidbassSupport,
             Priorities[DiagnosisCause.MidbassSupport],
-            Severity(worst.Value.Deficit - MidbassSupportLimitDb, 1.0),
+            Severity(reading.Deficit - MidbassSupportLimitDb, 1.0),
             "O midbass não sustenta o grave entre 60 e 250 Hz.",
-            $"Na banda de {PtBr.Number(worst.Value.Band)} Hz o midbass bruto fica {PtBr.Number(worst.Value.Deficit, 1)} dB " +
+            $"Na banda de {PtBr.Number(reading.Band)} Hz o midbass bruto fica {PtBr.Number(reading.Deficit, 1)} dB " +
             $"abaixo da curva-alvo nivelada, acima do limite de {PtBr.Number(MidbassSupportLimitDb, 1)} dB.",
-            $"Levante o suporte do midbass na banda de {PtBr.Number(worst.Value.Band)} Hz em " +
-            $"{PtBr.Number(worst.Value.Deficit - MidbassSupportLimitDb, 1)} dB antes de adiantar o corte do sub."));
+            $"Levante o suporte do midbass na banda de {PtBr.Number(reading.Band)} Hz em " +
+            $"{PtBr.Number(reading.Deficit - MidbassSupportLimitDb, 1)} dB antes de adiantar o corte do sub."));
     }
 
     private static void CheckMidbassCut(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         // Req. 19.9: the FILTERED midbass, through the chain the configuration dials, more than 3 dB below the levelled
         // target between 130 and 250 Hz. This is the cut the DSP itself applies, not a driver that cannot reach the band.
-        if (!HasDataIn(inputs.MidbassFilteredDb, MidbassCutBand))
+        ThirdOctaveReading reading = WorstThirdOctaveDeficit(
+            inputs.MidbassFilteredDb, inputs.TargetDb, MidbassCutBand, LevellingBand, MidbassCutLimitDb);
+
+        // Same rule as the raw check: a comparison that never happened is neither a pass nor a read (Req. 19.13).
+        if (reading.BandsCompared == 0)
         {
             return;
         }
 
         log.Read++;
 
-        (double Band, double Deficit)? worst = WorstThirdOctaveDeficit(
-            inputs.MidbassFilteredDb, inputs.TargetDb, MidbassCutBand, LevellingBand, MidbassCutLimitDb);
-        if (worst is null)
+        if (!reading.HasDeficit)
         {
             log.Verified.Add("o midbass filtrado cobre a curva-alvo nivelada entre 130 e 250 Hz dentro de " +
                              $"{PtBr.Number(MidbassCutLimitDb, 1)} dB");
@@ -749,16 +758,16 @@ public static class TrunkBassDiagnosis
         }
 
         // The high-pass that gives the band back: below the band's own lower edge, on the device's frequency step.
-        double suggestedHz = Math.Max(40.0, Math.Round(worst.Value.Band / 2.0));
+        double suggestedHz = Math.Max(40.0, Math.Round(reading.Band / 2.0));
         findings.Add(DiagnosisFinding.WithoutHarmonics(
             DiagnosisCause.MidbassCut,
             Priorities[DiagnosisCause.MidbassCut],
-            Severity(worst.Value.Deficit - MidbassCutLimitDb, 1.0),
+            Severity(reading.Deficit - MidbassCutLimitDb, 1.0),
             "O midbass está cortado demais entre 130 e 250 Hz.",
-            $"Na banda de {PtBr.Number(worst.Value.Band)} Hz o midbass filtrado fica {PtBr.Number(worst.Value.Deficit, 1)} dB " +
+            $"Na banda de {PtBr.Number(reading.Band)} Hz o midbass filtrado fica {PtBr.Number(reading.Deficit, 1)} dB " +
             $"abaixo da curva-alvo nivelada, acima do limite de {PtBr.Number(MidbassCutLimitDb, 1)} dB.",
             $"Adianta o passa-altas do midbass para cerca de {PtBr.Number(suggestedHz)} Hz para devolver a banda de " +
-            $"{PtBr.Number(worst.Value.Band)} Hz."));
+            $"{PtBr.Number(reading.Band)} Hz."));
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -902,20 +911,29 @@ public static class TrunkBassDiagnosis
         return null;
     }
 
-    // The worst third-octave deficit of a response against the levelled target inside the band, or null when no band
-    // falls past the limit. The bands are the design's own ladder: centres a third of an octave apart from the band's
-    // lower edge, plus one closing band centred on its upper edge, each read as the 2^(±1/6) window around its centre.
-    private static (double Band, double Deficit)? WorstThirdOctaveDeficit(
+    // The outcome of a third-octave comparison. It distinguishes the three cases the caller must not conflate: the
+    // comparison never happened (no band had a finite response AND target pair), it happened and every band was inside the
+    // limit, or it happened and some band fell past it. Reporting the first as the second is how a curve nobody could
+    // compare turns into a claim of coverage (Req. 19.13).
+    private readonly record struct ThirdOctaveReading(int BandsCompared, bool HasDeficit, double Band, double Deficit);
+
+    // The worst third-octave deficit of a response against the levelled target inside the band. The bands are the design's
+    // own ladder: centres a third of an octave apart from the band's lower edge, plus one closing band centred on its upper
+    // edge, each read as the 2^(±1/6) window around its centre. A band counts as COMPARED only when it holds at least one
+    // finite deviation; a band with no pair contributes neither a deficit nor a coverage claim.
+    private static ThirdOctaveReading WorstThirdOctaveDeficit(
         IReadOnlyList<CurveValue> response, IReadOnlyList<double?> target, (double Lo, double Hi) band,
         (double Lo, double Hi) levelling, double limitDb)
     {
         if (response.Count == 0)
         {
-            return null;
+            return default;
         }
 
         double offset = LevellingOffsetDb(response, target, levelling);
-        double? worst = null;
+        int compared = 0;
+        bool hasDeficit = false;
+        double worst = 0.0;
         double worstBand = double.NaN;
         foreach ((double low, double high) in ThirdOctaveBands(band.Lo, band.Hi))
         {
@@ -941,32 +959,18 @@ public static class TrunkBassDiagnosis
                 continue;
             }
 
+            compared++;
             double median = Median(deviations);
             double deficit = -median;
-            if (deficit > limitDb && (!worst.HasValue || deficit > worst.Value))
+            if (deficit > limitDb && (!hasDeficit || deficit > worst))
             {
+                hasDeficit = true;
                 worst = deficit;
                 worstBand = centre;
             }
         }
 
-        return worst.HasValue ? (worstBand, worst.Value) : null;
-    }
-
-    // True when the response carries at least one finite reading inside the band. A curve with no data there cannot be
-    // checked, and a check that cannot be read is skipped rather than reported as a pass (Req. 19.13).
-    private static bool HasDataIn(IReadOnlyList<CurveValue> response, (double Lo, double Hi) band)
-    {
-        for (int i = 0; i < response.Count; i++)
-        {
-            double hz = response[i].X;
-            if (hz >= band.Lo && hz <= band.Hi && response[i].HasValue)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return new ThirdOctaveReading(compared, hasDeficit, worstBand, hasDeficit ? worst : 0.0);
     }
 
     private static IEnumerable<(double Low, double High)> ThirdOctaveBands(double lowHz, double highHz)

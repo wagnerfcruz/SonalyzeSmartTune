@@ -235,7 +235,7 @@ public static partial class WizardEndpoints
             Right: rightSide,
             Filters: filters,
             Profile: profile,
-            Front: new FrontBlock(LargestInternalDelayMs(project, roundId, sub.ChannelId)),
+            Front: new FrontBlock(LargestInternalDelayMs(project, project.ConfigVersionOfRound(roundId)?.Id, sub.ChannelId)),
             JunctionClass: JunctionClass.Bass,
             Tape: request.TapeDistanceCm is { } distance
                 ? new TapePrior(distance, request.TapeSigmaMs is { } sigma && sigma > 0 ? sigma : JunctionConstants.TapeSigmaMs)
@@ -774,10 +774,16 @@ public static partial class WizardEndpoints
     // midbasses. The candidate's common shift is added on top of the front's own delays, so the ceiling the sweep must
     // respect belongs to the front as a whole — omitting the midrange's or the tweeter's delay would let the solver
     // propose a front shift that pushes one of those channels past the device's delay ceiling (Req. 14.1, 14.6).
-    private static double LargestInternalDelayMs(ProjectSnapshot project, string roundId, string subwooferChannelId)
+    //
+    // The version is ALWAYS explicit: a route reading the round's raw version and a route evaluating the project's current
+    // one must not share an implicit choice, or a configuration's own delays end up under another version's ceiling. The
+    // callers that follow the round pass `project.ConfigVersionOfRound(roundId)?.Id`; the diagnosis passes the current one.
+    private static double LargestInternalDelayMs(
+        ProjectSnapshot project, string? configVersionId, string subwooferChannelId)
     {
+        ArgumentNullException.ThrowIfNull(project);
         double largest = 0.0;
-        string? versionId = project.ConfigVersionOfRound(roundId)?.Id;
+        string? versionId = configVersionId;
         foreach (ChannelSetup channel in project.Car.Channels)
         {
             if (string.Equals(channel.ChannelId, subwooferChannelId, StringComparison.Ordinal) ||

@@ -97,7 +97,19 @@ public static partial class WizardEndpoints
     /// <summary>Runs the trunk-bass diagnosis for the open project's current configuration version.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="state"/> is null.</exception>
     public static Results<JsonHttpResult<TrunkBassDiagnosisDto>, ProblemHttpResult> DiagnoseTrunkBass(
-        DiagnoseTrunkBassRequest? request, WizardSessionState state)
+        DiagnoseTrunkBassRequest? request, WizardSessionState state) => DiagnoseTrunkBass(request, state, observe: null);
+
+    /// <summary>
+    /// The same handler, with a hook that sees the request the diagnosis really hands the solver — the production route
+    /// always passes null. A test uses it to assert what the route computed (the front block's delay budget, the dialled
+    /// filters) without having to infer it from the answer.
+    /// </summary>
+    /// <param name="request">The request body; null reads the defaults.</param>
+    /// <param name="state">The open project.</param>
+    /// <param name="observe">Called with the solver's request before it runs; null does nothing.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="state"/> is null.</exception>
+    public static Results<JsonHttpResult<TrunkBassDiagnosisDto>, ProblemHttpResult> DiagnoseTrunkBass(
+        DiagnoseTrunkBassRequest? request, WizardSessionState state, Action<SubSolveRequest>? observe)
     {
         ArgumentNullException.ThrowIfNull(state);
         request ??= new DiagnoseTrunkBassRequest();
@@ -215,12 +227,16 @@ public static partial class WizardEndpoints
             Right: rightSide,
             Filters: filters,
             Profile: profile,
-            Front: new FrontBlock(LargestInternalDelayMs(project, roundId, sub.ChannelId)),
+            // The delay budget belongs to the configuration being EVALUATED, exactly like its own delays: reading the
+            // round's raw version here would let v1's channel delays sit under v0's ceiling (Req. 14.1, 14.6).
+            Front: new FrontBlock(LargestInternalDelayMs(project, currentVersionId, sub.ChannelId)),
             JunctionClass: JunctionClass.Bass,
             TargetDb: targetDb,
             TopN: 3,
             SubArrival: ReadSubArrival(documents, roundId, sub.ChannelId),
             SubsonicWarning: SubsonicWarningOf(documents, roundId, sub.ChannelId));
+
+        observe?.Invoke(solveRequest);
 
         SubSolveResult solved = SubIntegrationSolver.Solve(solveRequest);
         if (solved.Top.Count == 0)
@@ -268,17 +284,15 @@ public static partial class WizardEndpoints
             project, documents, roundId, (rightSide, right, rightConfig), profile));
         IReadOnlyList<CurveValue> midbassFiltered = MedianOfTwo(leftFiltered, rightFiltered);
 
-        // The leak depends on the dialled filters and the level, never on the delay: the reading is the sub's magnitude
-        // over the midbass's at 100·k Hz and over [125·k, 200·k] Hz. The solver only exposes it per candidate, so the one
-        // whose polarity and level match the evaluated configuration is the reading of that configuration — and when the
-        // current configuration is not among the delivered candidates, it is read directly instead of borrowing a
-        // candidate's number (Req. 19.5).
-        LeakReading? leak = LeakOf(solved.Top, currentInvert, currentLevelDb)
-                            ?? LeakAtCurrent(
-                                new[] { subRaw, subRaw },
-                                new[] { leftFiltered, rightFiltered },
-                                current?.CrossingHz ?? double.NaN,
-                                JunctionClass.Bass);
+        // The leak is read from the evaluated configuration's OWN curves, never from a candidate of the solver's top-N:
+        // the solver is called with the filters alone, so its candidates carry no PEQ bank, and reusing one would report a
+        // leak for a car without the bands the user actually dialled. The reading is the sub's magnitude over the
+        // midbass's at 100·k Hz and over [125·k, 200·k] Hz, per side, the worst side deciding (Req. 15, 19.5).
+        LeakReading? leak = LeakAtCurrent(
+            new[] { subRaw, subRaw },
+            new[] { leftFiltered, rightFiltered },
+            current?.CrossingHz ?? double.NaN,
+            JunctionClass.Bass);
 
         // Req. 19.14: the prediction is about the configuration being EVALUATED, so it reads that configuration's own
         // width — never the best candidate's. A robust best candidate says nothing about the car as it is dialled now.
@@ -391,35 +405,8 @@ public static partial class WizardEndpoints
         }
     }
 
-    // The solver's reading of the evaluated configuration's leak: the candidate whose polarity matches and whose level is
-    // nearest the dialled one. Every candidate of the call shares the dialled filters, which are what the leak is read
-    // through, so the remaining freedom is the level alone. A candidate that is not an exact match is NOT the evaluated
-    // configuration's reading, so the caller falls back to reading the configuration itself.
-    private static LeakReading? LeakOf(IReadOnlyList<SubCandidate> top, bool invert, double levelDb)
-    {
-        LeakReading? chosen = null;
-        double distance = double.PositiveInfinity;
-        foreach (SubCandidate candidate in top)
-        {
-            if (candidate.Leak is not { } leak)
-            {
-                continue;
-            }
-
-            double candidateDistance = (candidate.SubInvert == invert ? 0.0 : 100.0) +
-                                       Math.Abs(candidate.SubLevelDb - levelDb);
-            if (candidateDistance < distance)
-            {
-                distance = candidateDistance;
-                chosen = leak;
-            }
-        }
-
-        // Only an exact polarity and level match is the evaluated configuration; anything else is a neighbour's reading.
-        return distance <= 1e-9 ? chosen : null;
-    }
-
-    // The leak of the configuration being evaluated, read from its own simulated spectra when it is not among the
+    // The leak of the configuration being evaluated, read from its own simulated spectra — the only path, so no candidate
+    // of the solver's top-N can stand in for a configuration it does not represent (Req. 19.5).
     // delivered candidates. The rule is the solver's own (Req. 15): the sub over the midbass at 100·k Hz and the worst bin
     // of [125·k, 200·k] Hz, k = max(1, fx/65), each SIDE the spatial median over its points and the WORST side deciding —
     // never one side's clean reading hiding the other's leak. The delay does not enter the leak, so the current
@@ -525,11 +512,15 @@ public static partial class WizardEndpoints
         int processorRate = profile.Grid.ProcessorSampleRateHz;
         IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
         double bessel = ChainSimulator.BesselCornerScaleOf(profile);
+        // The declared PEQ bank travels with the chain: a band the user dialled shapes the response the DSP really
+        // produces, and omitting it would make the level, the leak and the subsonic slope describe a car with no PEQ at
+        // all (Req. 11.11, 19.4).
         ChannelChain? chain = config is null
             ? null
             : new ChannelChain(
                 HighPass: config.HighPass,
                 LowPass: config.LowPass,
+                PeqBank: config.PeqBank,
                 Invert: config.Invert,
                 GainDb: config.GainDb + subAdjustDb,
                 DelayMs: config.DelayMs,
@@ -593,11 +584,15 @@ public static partial class WizardEndpoints
         int processorRate = profile.Grid.ProcessorSampleRateHz;
         IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
         double bessel = ChainSimulator.BesselCornerScaleOf(profile);
+        // The filtered path carries the side's declared PEQ bank as well: a band on the right midbass changes that side's
+        // response, and with it the leak read against the sub (Req. 11.11, 19.5). The RAW path never reaches here — it is
+        // simulated without a chain at all — so the support check of Req. 19.8 still reads the bare driver.
         ChannelChain? chain = way.Config is null
             ? null
             : new ChannelChain(
                 HighPass: way.Config.HighPass,
                 LowPass: way.Config.LowPass,
+                PeqBank: way.Config.PeqBank,
                 Invert: way.Config.Invert,
                 GainDb: way.Config.GainDb,
                 DelayMs: way.Config.DelayMs,

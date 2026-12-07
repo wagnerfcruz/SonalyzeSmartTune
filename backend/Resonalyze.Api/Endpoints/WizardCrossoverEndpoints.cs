@@ -285,7 +285,8 @@ public static partial class WizardEndpoints
                 ForChannel, leftMidbass, rightMidbass, leftMidrange, rightMidrange, leftTweeter, rightTweeter),
             Thd: ChannelThdOf(documents, roundId),
             TargetDb: bassTarget,
-            FrontLargestInternalDelayMs: LargestInternalDelayMs(project, roundId, sub.ChannelId),
+            FrontLargestInternalDelayMs: LargestInternalDelayMs(
+                project, project.ConfigVersionOfRound(roundId)?.Id, sub.ChannelId),
             SubChannelIds: Array.AsReadOnly(new[] { sub.ChannelId }),
             MidbassChannelIds: Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }));
 

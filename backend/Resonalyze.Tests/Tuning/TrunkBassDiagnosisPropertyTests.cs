@@ -114,6 +114,8 @@ public sealed class TrunkBassDiagnosisPropertyTests
             Assert.Single(findings);
             Assert.DoesNotContain("Nenhuma causa encontrada", findings[0].Title);
             Assert.DoesNotContain("Nada a ajustar", findings[0].Action);
+            // The state names how many checks really ran — a factual zero, not a bare reassurance (Req. 19.11).
+            Assert.Contains($"0 de {TrunkBassDiagnosis.CheckCount} verificações concluídas", findings[0].Action);
         }
 
         // The priority each finding carries is the design's own for its cause (Req. 19.12), checked against the
@@ -134,6 +136,62 @@ public sealed class TrunkBassDiagnosisPropertyTests
                     $"'{findings[i].Cause}' (prioridade {left}) veio antes de '{findings[j].Cause}' (prioridade {right})");
             }
         }
+    }
+
+    [Fact]
+    public void TheUnverifiedStateCarriesItsFactualCount()
+    {
+        // A deterministic example of the branch the generator can now reach: no reading at all, so no claim of a clean run
+        // (Req. 19.13). The action names 0 of the nine checks instead of a bare "nothing to adjust".
+        DiagnosisInputs inputs = new(
+            Current: null,
+            Best: null,
+            Leak: null,
+            SubLevelOverTargetDb: null,
+            Distortion: null,
+            SubsonicWarning: null,
+            SubsonicSlopeDbPerOctave: null,
+            ResidualGroupDelayMs: double.NaN,
+            ResidualGroupDelayReason: "a fase não sustentou a leitura",
+            MidbassRawDb: Array.Empty<CurveValue>(),
+            TargetDb: Array.Empty<double?>(),
+            MidbassFilteredDb: Array.Empty<CurveValue>());
+
+        DiagnosisFinding only = Assert.Single(TrunkBassDiagnosis.Run(inputs));
+
+        Assert.Equal(DiagnosisCause.NotVerified, only.Cause);
+        Assert.Equal(DesignPriority(only.Cause), only.Priority);
+        Assert.Matches(Numeric, only.Action);
+        Assert.Contains($"0 de {TrunkBassDiagnosis.CheckCount} verificações concluídas", only.Action);
+        Assert.Contains("Refaça as capturas com referência de loopback", only.Action);
+    }
+
+    [Fact]
+    public void TheCleanStateWithoutAResidualStillCarriesItsCount()
+    {
+        // The other terminal branch: one check really ran and passed, and the residual is unavailable. The action still
+        // names a factual number — how many checks ran — so it never loses its only value (Req. 19.11).
+        DiagnosisInputs inputs = new(
+            Current: new DiagnosisCandidate(FrontShiftMs: 3.0, WorstWidthOct: 1.6, CrossingHz: 70.0),
+            Best: null,
+            Leak: null,
+            SubLevelOverTargetDb: null,
+            Distortion: null,
+            SubsonicWarning: null,
+            SubsonicSlopeDbPerOctave: null,
+            ResidualGroupDelayMs: double.NaN,
+            ResidualGroupDelayReason: "a fase não sustentou a leitura",
+            MidbassRawDb: Array.Empty<CurveValue>(),
+            TargetDb: Array.Empty<double?>(),
+            MidbassFilteredDb: Array.Empty<CurveValue>());
+
+        DiagnosisFinding only = Assert.Single(TrunkBassDiagnosis.Run(inputs));
+
+        Assert.Equal(DiagnosisCause.NoCauseFound, only.Cause);
+        Assert.Equal(DesignPriority(only.Cause), only.Priority);
+        Assert.Matches(Numeric, only.Action);
+        Assert.Contains($"1 de {TrunkBassDiagnosis.CheckCount} verificações concluídas", only.Action);
+        Assert.Contains("sem atraso residual medido", only.Action);
     }
 
     // Req. 19.12's fixed order, written out independently of the diagnosis's own table: subsônico não declarado, Salto_de_
@@ -238,6 +296,9 @@ public static class DiagnosisGenerators
         from rawDeficit in Gen.Choose(0, 150)
         from filteredDeficit in Gen.Choose(0, 150)
         from residual in Gen.Choose(0, 100)
+        from residualUnavailable in Arb.Generate<bool>()
+        from targetCoverage in Gen.Elements(
+            TargetCoverage.Full, TargetCoverage.None, TargetCoverage.BelowBand)
         from location in Gen.Elements(
             DiagnosisLocation.RobustJunctionPredicted,
             DiagnosisLocation.FrontalConfirmedByListening,
@@ -246,7 +307,7 @@ public static class DiagnosisGenerators
             hasJunction, currentShift, bestShift, currentWidth, bestWidth, crossing,
             hasLeak, leakPoint, leakBand, anchor, subLevel,
             hasDistortion, hd2, hd4, hd5, thd,
-            subsonic, slope, rawDeficit, filteredDeficit, residual, location)));
+            subsonic, slope, rawDeficit, filteredDeficit, residual, residualUnavailable, targetCoverage, location)));
 
     private static DiagnosisInputs Build(
         bool hasJunction,
@@ -270,6 +331,8 @@ public static class DiagnosisGenerators
         int rawDeficit,
         int filteredDeficit,
         int residual,
+        bool residualUnavailable,
+        TargetCoverage targetCoverage,
         DiagnosisLocation location)
     {
         DiagnosisCandidate? current = hasJunction
@@ -302,6 +365,22 @@ public static class DiagnosisGenerators
         IReadOnlyList<CurveValue> raw = Curve(hz => hz is >= 60.0 and <= 250.0 ? -rawDeficit / 10.0 : 0.0);
         IReadOnlyList<CurveValue> filtered = Curve(hz => hz is >= 130.0 and <= 250.0 ? -filteredDeficit / 10.0 : 0.0);
 
+        // The target's coverage decides whether the two midbass checks can COMPARE at all: with no value in their band
+        // they compare nothing, which must not be reported as coverage (Req. 19.13).
+        IReadOnlyList<double?> target = Array.AsReadOnly(raw
+            .Select(point => targetCoverage switch
+            {
+                TargetCoverage.None => (double?)null,
+                TargetCoverage.BelowBand => point.X < 60.0 ? 0.0 : null,
+                _ => 0.0
+            })
+            .ToArray());
+
+        // A residual the phase could not support: the terminal clean state then has no delay to name, and its action must
+        // still carry a factual number (Req. 19.11).
+        double residualMs = residualUnavailable ? double.NaN : residual / 10.0;
+        string? residualReason = residualUnavailable ? "a fase não sustentou a leitura" : null;
+
         return new DiagnosisInputs(
             Current: current,
             Best: best,
@@ -310,12 +389,25 @@ public static class DiagnosisGenerators
             Distortion: distortion,
             SubsonicWarning: subsonic ? "Subsônico não declarado." : null,
             SubsonicSlopeDbPerOctave: slope / 10.0,
-            ResidualGroupDelayMs: residual / 10.0,
-            ResidualGroupDelayReason: null,
+            ResidualGroupDelayMs: residualMs,
+            ResidualGroupDelayReason: residualReason,
             MidbassRawDb: raw,
-            TargetDb: Array.AsReadOnly(raw.Select(_ => (double?)0.0).ToArray()),
+            TargetDb: target,
             MidbassFilteredDb: filtered,
             Location: location);
+    }
+
+    /// <summary>How much of the midbass bands the target covers.</summary>
+    public enum TargetCoverage
+    {
+        /// <summary>A target value at every frequency: both checks can compare.</summary>
+        Full = 0,
+
+        /// <summary>No target value anywhere: neither check can compare.</summary>
+        None = 1,
+
+        /// <summary>A target below 60 Hz only: neither check's band has a value.</summary>
+        BelowBand = 2
     }
 
     private static IReadOnlyList<CurveValue> Curve(Func<double, double> level)

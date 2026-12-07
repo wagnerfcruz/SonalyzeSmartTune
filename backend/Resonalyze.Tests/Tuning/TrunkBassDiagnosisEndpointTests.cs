@@ -10,7 +10,9 @@ using Microsoft.Extensions.Logging;
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning;
+using Resonalyze.Dsp;
 using Resonalyze.Tuning.Diagnosis;
+using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -273,6 +275,88 @@ public sealed class TrunkBassDiagnosisEndpointTests
     }
 
     [Fact]
+    public void TheDelayBudgetComesFromTheCurrentConfigurationVersion()
+    {
+        // A 15 ms ceiling, the round captured on v0 with every delay at 0, and the CURRENT v1 dialling 12 ms on a front
+        // tweeter. The front may then shift by 15 − 12 = 3 ms, no more — and reading v0 here would report the whole 15 ms
+        // (Req. 14.1, 14.6). The assertion reads the request the route really hands the solver.
+        DeviceProfile profile = DeviceProfile.FromPreset("steg-ss-dsp12")
+            .WithUserValue(DeviceFactKeys.MaxDelayMs, 15.0);
+        WizardSessionState state = Baseline(profile: profile, currentVersionTweeterDelayMs: 12.0);
+
+        SubSolveRequest? seen = null;
+        var result = WizardEndpoints.DiagnoseTrunkBass(
+            new DiagnoseTrunkBassRequest(), state, request => seen = request);
+
+        Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(result.Result);
+        Assert.NotNull(seen);
+        Assert.Equal(15.0, seen!.Profile.Grid.MaxDelayMs, 6);
+        Assert.Equal(12.0, seen.Front.LargestInternalDelayMs, 6);
+        Assert.Equal(3.0, seen.Profile.Grid.MaxDelayMs - seen.Front.LargestInternalDelayMs, 6);
+    }
+
+    [Fact]
+    public void TheDelayBudgetIgnoresTheRoundsRawDelaysWhenTheCurrentVersionHasThem()
+    {
+        // The same car read the other way round: v0 (the round's) carries the 12 ms tweeter delay and the current v1 has
+        // none. The budget must be the full 15 ms, because the front has nothing dialled in the configuration being
+        // evaluated — proving the version really is the current one and not the round's (Req. 14.1, 14.6).
+        DeviceProfile profile = DeviceProfile.FromPreset("steg-ss-dsp12")
+            .WithUserValue(DeviceFactKeys.MaxDelayMs, 15.0);
+        // The current version must EXIST and dial nothing, so the diagnosis reads it and finds no delay. Passing a sub gain
+        // of 0 creates v1 without changing any delay.
+        WizardSessionState state = Baseline(profile: profile, rawTweeterDelayMs: 12.0, currentSubGainDb: 0.0);
+
+        SubSolveRequest? seen = null;
+        WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), state, request => seen = request);
+
+        Assert.NotNull(seen);
+        Assert.Equal(0.0, seen!.Front.LargestInternalDelayMs, 6);
+        Assert.Equal(15.0, seen.Profile.Grid.MaxDelayMs - seen.Front.LargestInternalDelayMs, 6);
+    }
+
+    [Fact]
+    public void TheSimulatedChainsCarryTheDeclaredPeqBank()
+    {
+        // A cut the user dialled on the sub must reach the curves the diagnosis reads. Without the bank the sub-level
+        // reading would describe a car with no PEQ at all (Req. 11.11).
+        DeclaredPeqBank cut = DeclaredPeqBank.Known(new[]
+        {
+            new DeclaredPeqSlot(1, PeqBandType.Peaking, 50.0, -6.0, 1.0, PeqQConvention.Rbj, false, "usuário")
+        });
+
+        TrunkBassDiagnosisDto plain = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), Baseline()).Result).Value!;
+        TrunkBassDiagnosisDto cutted = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), Baseline(subPeq: cut)).Result).Value!;
+
+        Assert.NotEqual(SubLevelDetail(plain), SubLevelDetail(cutted));
+    }
+
+    [Fact]
+    public void APeqBandOnTheRightMidbassChangesThatSidesLeak()
+    {
+        // The leak reads each side's FILTERED midbass, so a band on the right side moves that side's reading — the "worst
+        // side decides" rule only means something if each side really is read on its own (Req. 19.5). The RAW support
+        // path must not move with it (Req. 19.8).
+        DeclaredPeqBank cut = DeclaredPeqBank.Known(new[]
+        {
+            new DeclaredPeqSlot(1, PeqBandType.Peaking, 160.0, -8.0, 1.0, PeqQConvention.Rbj, false, "usuário")
+        });
+
+        TrunkBassDiagnosisDto plain = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), Baseline()).Result).Value!;
+        TrunkBassDiagnosisDto cutted = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), Baseline(rightMidbassPeq: cut)).Result).Value!;
+
+        Assert.NotEqual(LeakDetail(plain), LeakDetail(cutted));
+    }
+
+    // The Detail of the sub-level finding, which states the level over the levelled target (Req. 19.4).
+    private static string SubLevelDetail(TrunkBassDiagnosisDto dto) =>
+        dto.Findings.FirstOrDefault(finding => finding.Cause == DiagnosisCause.SubLevel)?.Detail ?? string.Empty;
+
+    [Fact]
     public async Task TheRouteAnswersOverRealHttp()
     {
         // The handler is static, but the route itself must be wired: a real host, a real HttpClient, the same JSON.
@@ -345,7 +429,12 @@ public sealed class TrunkBassDiagnosisEndpointTests
 
     private static WizardSessionState Baseline(
         Func<IReadOnlyList<CaptureDocument>, IReadOnlyList<CaptureDocument>>? mutate = null,
-        double? currentSubGainDb = null)
+        double? currentSubGainDb = null,
+        DeviceProfile? profile = null,
+        double? currentVersionTweeterDelayMs = null,
+        double? rawTweeterDelayMs = null,
+        DeclaredPeqBank? subPeq = null,
+        DeclaredPeqBank? rightMidbassPeq = null)
     {
         IReadOnlyList<CaptureDocument> documents = WizardSolveProject.Captures(
             StegTrunkCarFactory.DefaultSeed, includePassenger: false);
@@ -355,12 +444,19 @@ public sealed class TrunkBassDiagnosisEndpointTests
         }
 
         var state = new WizardSessionState(new InMemoryCaptureSession());
-        state.LoadDocument(Document(documents, currentSubGainDb));
+        state.LoadDocument(Document(
+            documents, currentSubGainDb, profile, currentVersionTweeterDelayMs, rawTweeterDelayMs, subPeq, rightMidbassPeq));
         return state;
     }
 
     private static ProjectDocument Document(
-        IReadOnlyList<CaptureDocument> captures, double? currentSubGainDb)
+        IReadOnlyList<CaptureDocument> captures,
+        double? currentSubGainDb,
+        DeviceProfile? profile = null,
+        double? currentVersionTweeterDelayMs = null,
+        double? rawTweeterDelayMs = null,
+        DeclaredPeqBank? subPeq = null,
+        DeclaredPeqBank? rightMidbassPeq = null)
     {
         var channels = captures
             .Select(capture => capture.ChannelId)
@@ -369,9 +465,20 @@ public sealed class TrunkBassDiagnosisEndpointTests
             .Select((id, index) => new ChannelSetup(id, id, index + 1, ResolveRole(id), ResolveSide(id), 95.0))
             .ToArray();
 
+        // The round's raw version (v0): the configuration its captures were taken under. A case may put a delay here to
+        // prove the diagnosis does NOT read it when a current version exists.
         var rawConfigs = channels
             .Select(channel => new ChannelConfig(
-                channel.ChannelId, 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty))
+                channel.ChannelId,
+                channel.ChannelId == "tw-l" ? rawTweeterDelayMs ?? 0.0 : 0.0,
+                false,
+                0,
+                null,
+                null,
+                null,
+                null,
+                true,
+                DeclaredPeqBank.ConfirmedEmpty))
             .ToArray();
 
         var car = new CarSetup(ListeningPosition.Driver, SteeringSide.Lhd, Array.AsReadOnly(channels));
@@ -384,12 +491,14 @@ public sealed class TrunkBassDiagnosisEndpointTests
         // current configuration, v1 is appended and becomes the project's CURRENT version, which is what the diagnosis
         // must read.
         var versions = new List<ConfigVersion> { raw };
-        if (currentSubGainDb is not null)
+        bool hasCurrent = currentSubGainDb is not null || currentVersionTweeterDelayMs is not null ||
+                          subPeq is not null || rightMidbassPeq is not null;
+        if (hasCurrent)
         {
             var tunedConfigs = channels
                 .Select(channel => new ChannelConfig(
                     channel.ChannelId,
-                    0.0,
+                    channel.ChannelId == "tw-l" ? currentVersionTweeterDelayMs ?? 0.0 : 0.0,
                     false,
                     channel.ChannelId == "sub" ? currentSubGainDb ?? 0.0 : 0.0,
                     null,
@@ -397,7 +506,11 @@ public sealed class TrunkBassDiagnosisEndpointTests
                     null,
                     null,
                     true,
-                    DeclaredPeqBank.ConfirmedEmpty))
+                    channel.ChannelId == "sub"
+                        ? subPeq ?? DeclaredPeqBank.ConfirmedEmpty
+                        : channel.ChannelId == "mb-r"
+                            ? rightMidbassPeq ?? DeclaredPeqBank.ConfirmedEmpty
+                            : DeclaredPeqBank.ConfirmedEmpty))
                 .ToArray();
             versions.Add(new ConfigVersion(
                 "v1", 1, ConfigKind.Manual, DateTimeOffset.UtcNow, "v1", null, Array.AsReadOnly(tunedConfigs)));
@@ -410,7 +523,7 @@ public sealed class TrunkBassDiagnosisEndpointTests
             DateTimeOffset.UtcNow,
             DateTimeOffset.UtcNow,
             car,
-            ProjectMapper.ToProfileState(DeviceProfile.FromPreset("steg-ss-dsp12")),
+            ProjectMapper.ToProfileState(profile ?? DeviceProfile.FromPreset("steg-ss-dsp12")),
             Target: null,
             ConfigVersions: Array.AsReadOnly(versions.ToArray()),
             Rounds: Array.AsReadOnly(new[] { round }),
