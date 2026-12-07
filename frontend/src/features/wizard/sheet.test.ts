@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { DspSheetDto, DspSheetRowDto, SheetMetricDto } from '../../api/types';
-import { crossoverText, driverLossLines, ptNumber, sheetFileStem, sheetMetrics, toSheetLine, toSheetPreset } from './sheet';
+import { crossoverText, driverLossLines, ptNumber, sheetFileMime, sheetFileStem, sheetMetrics, toSheetLine, toSheetPreset } from './sheet';
 
 const filter = (family: string, slope: number, hz: number) => ({ family, slopeDbPerOctave: slope, frequencyHz: hz });
 
@@ -97,4 +97,9 @@ it('separa as métricas lidas das indisponíveis e nomeia os arquivos', () => {
 it('devolve nulo para um crossover ausente', () => {
   expect(crossoverText(null)).toBeNull();
   expect(toSheetLine(row({ highPass: null })).highPass.text).toBeNull();
+});
+
+it('dá a cada arquivo exportado o tipo que a extensão pede', () => {
+  expect(sheetFileMime('folha-steg-motorista.json')).toBe('application/json');
+  expect(sheetFileMime('folha-steg-motorista.csv')).toBe('text/csv');
 });

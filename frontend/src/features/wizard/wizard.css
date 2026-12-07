@@ -76,7 +76,7 @@
 .wizard-table th, .wizard-table td { padding: var(--space-1) var(--space-2); text-align: left; border-bottom: 1px solid var(--color-border); }
 .wizard-table thead th { color: var(--color-text-dim); font-weight: 600; }
 .wizard-sheet-table td:nth-child(n+2) { white-space: nowrap; }
-.wizard-sheet-tabs, .wizard-sheet-actions, .wizard-dialog-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.wizard-sheet-tabs, .wizard-sheet-actions, .wizard-sheet-files, .wizard-dialog-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .wizard-driver-loss { margin-top: var(--space-3); }
 .wizard-metrics { display: grid; gap: var(--space-1); margin: 0; }
 .wizard-metrics div { display: flex; justify-content: space-between; gap: var(--space-3); }

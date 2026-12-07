@@ -133,3 +133,18 @@ export function metricOf(sheet: DspSheetDto, key: string): SheetMetricDto | null
 export function sheetFileStem(kind: 'Driver' | 'Both'): string {
   return kind === 'Both' ? 'folha-steg-ambos' : 'folha-steg-motorista';
 }
+
+/** The media type of one of the export's files, by its extension (Req. 21.7). */
+export function sheetFileMime(fileName: string): string {
+  return fileName.toLowerCase().endsWith('.json') ? 'application/json' : 'text/csv';
+}
+
+/** Hands one of the export's files to the browser as a download. */
+export function saveSheetFile(fileName: string, content: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type: sheetFileMime(fileName) }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}

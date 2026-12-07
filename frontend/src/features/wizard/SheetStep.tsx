@@ -4,7 +4,7 @@ import type { DspSheetDto, ExportSheetDto } from '../../api/types';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
-import { driverLossLines, sheetMetrics, toSheetPreset } from './sheet';
+import { driverLossLines, saveSheetFile, sheetMetrics, toSheetPreset } from './sheet';
 import type { SheetPreset } from './sheet';
 import { useWizardRequest } from './useWizardRequest';
 
@@ -30,6 +30,7 @@ export function SheetStep({
 }) {
   const { run, busy: exporting, error } = useWizardRequest();
   const [kind, setKind] = useState<'Driver' | 'Both'>('Driver');
+  const [saved, setSaved] = useState<ExportSheetDto | null>(null);
   const preset: SheetPreset = useMemo(
     () => toSheetPreset(kind === 'Both' && both ? both : driver, kind === 'Both' && both ? 'Both' : 'Driver'),
     [kind, driver, both]);
@@ -41,7 +42,9 @@ export function SheetStep({
   function exportSheet() {
     void run(async signal => {
       const result = await wizardApi.exportSheet({ presetKind: preset.kind, roundId: sheet.context.roundId }, signal);
-      if (!signal.aborted) onExported(result);
+      if (signal.aborted) return;
+      setSaved(result);
+      onExported(result);
     });
   }
 
@@ -119,6 +122,15 @@ export function SheetStep({
       </Button>
       <p className="wizard-hint">A exportação grava o JSON e o CSV e acrescenta a folha como nova versão de configuração.</p>
     </div>
+    {saved && <div className="wizard-sheet-files" role="status">
+      <p>Folha exportada como {saved.configVersionId}.</p>
+      <Button onClick={() => saveSheetFile(saved.jsonFileName, saved.json)} title="Baixar o JSON da folha.">
+        {saved.jsonFileName}
+      </Button>
+      <Button onClick={() => saveSheetFile(saved.csvFileName, saved.csv)} title="Baixar o CSV da folha.">
+        {saved.csvFileName}
+      </Button>
+    </div>}
     {error && <p role="alert">{error}</p>}
   </div>;
 }
