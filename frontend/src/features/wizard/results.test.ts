@@ -81,7 +81,7 @@ it('explica o salto de ciclo nomeando a quantidade e a direção', () => {
   expect(cycleSkipExplanation(subCandidateViews(input())[0])).toBe('');
 });
 
-it('lista só os ganhos de corte e as linhas do registro de decisões', () => {
+it('lista os ganhos propostos, marcando os que cortam, e as linhas do registro de decisões', () => {
   const view = resultsView(input());
   expect(view.gains).toEqual([
     { channelId: 'sub', gainText: '0,00', isCut: true },
