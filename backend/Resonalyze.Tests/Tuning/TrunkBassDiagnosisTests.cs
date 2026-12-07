@@ -1,0 +1,414 @@
+using Resonalyze.Tuning;
+using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Diagnosis;
+using Resonalyze.Tuning.Distortion;
+using Resonalyze.Tuning.Junctions;
+using Xunit;
+
+namespace Resonalyze.Tests.Tuning;
+
+/// <summary>
+/// Subtask 14.3 (Req. 19.1–19.14): one synthetic case per cause of the trunk-bass diagnosis, each asserting that the cause
+/// comes out on top and that its action carries the numbers the user dials, plus the clean case and the localization
+/// statement. The inputs are built by hand — the diagnosis reads readings, it does not take them — so each case isolates
+/// exactly one check.
+/// </summary>
+public sealed class TrunkBassDiagnosisTests
+{
+    // ---------------------------------------------------------------------------------------------------------------
+    // One case per cause, in the design's priority order
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void AnUndeclaredSubsonicComesFirstAndNamesTheDetectorsThreshold()
+    {
+        DiagnosisInputs inputs = Inputs(
+            subsonicWarning: "Subsônico não declarado.",
+            subsonicSlope: 24.0,
+            subLevelOverTargetDb: 8.0);
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.SubsonicUndeclared, top.Cause);
+        Assert.Equal(1, top.Priority);
+        // The precondition outranks the level finding that also fired (Req. 19.10, 19.12).
+        Assert.Contains(DiagnosisCause.SubLevel, Causes(inputs));
+        Assert.Contains("24,0 dB/oct", top.Detail);
+        Assert.Contains("18 dB/oct", top.Action);
+        Assert.Contains("12", top.Action);
+        Assert.Contains("20", top.Action);
+    }
+
+    [Fact]
+    public void ACycleSkipNamesTheCyclesAndTheDelayToDialOnTheFront()
+    {
+        // 70 Hz has a 14,29 ms period; the current front sits one whole period before the best candidate.
+        DiagnosisInputs inputs = Inputs(
+            current: new DiagnosisCandidate(FrontShiftMs: 0.0, WorstWidthOct: 1.5, CrossingHz: 70.0),
+            best: new DiagnosisCandidate(FrontShiftMs: 14.29, WorstWidthOct: 1.5, CrossingHz: 70.0));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.CycleSkip, top.Cause);
+        Assert.Equal(2, top.Priority);
+        Assert.Contains("1 ciclo(s)", top.Title);
+        Assert.Contains("14,29 ms", top.Action);
+        Assert.Contains("corrigindo o salto de 1 ciclo(s)", top.Action);
+        Assert.Contains("sub está atrasado", top.Detail);
+    }
+
+    [Fact]
+    public void ANarrowWidthReportsTheCurrentAndTheBestWidths()
+    {
+        DiagnosisInputs inputs = Inputs(
+            current: new DiagnosisCandidate(FrontShiftMs: 3.0, WorstWidthOct: 0.6, CrossingHz: 70.0),
+            best: new DiagnosisCandidate(FrontShiftMs: 3.0, WorstWidthOct: 1.4, CrossingHz: 70.0));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.NarrowWidth, top.Cause);
+        Assert.Equal(3, top.Priority);
+        Assert.Contains("0,600 oitava", top.Detail);
+        Assert.Contains("1,400 oitava", top.Detail);
+        Assert.Contains("0,400 oitava", top.Action);
+    }
+
+    [Fact]
+    public void ASubTooLoudNamesTheExcessAndTheCut()
+    {
+        DiagnosisInputs inputs = Inputs(subLevelOverTargetDb: 6.5);
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.SubLevel, top.Cause);
+        Assert.Equal(4, top.Priority);
+        Assert.Contains("6,5 dB", top.Detail);
+        Assert.Contains("Corte o ganho do sub em 6,5 dB", top.Action);
+    }
+
+    [Fact]
+    public void ALeakNamesTheReadingAndTheLowPassToAdvance()
+    {
+        DiagnosisInputs inputs = Inputs(
+            leak: new LeakReading(PointDb: -18.0, WorstBandDb: -22.0, AnchorHz: 130.0, Leaks: true, Reason: null));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.SubLeak, top.Cause);
+        Assert.Equal(5, top.Priority);
+        Assert.Contains("-18,0 dB", top.Detail);
+        Assert.Contains("130 Hz", top.Detail);
+        // The anchor is the frequency actually evaluated, so the suggested corner is half of it (Req. 19.5).
+        Assert.Contains("65 Hz", top.Action);
+    }
+
+    [Fact]
+    public void DistortionNamesTheHarmonicItsFundamentalAndTheFrequencyItIrradiates()
+    {
+        DiagnosisInputs inputs = Inputs(distortion: Distortion(
+            hd2: 0.15, thd: 0.15, fundamentalHz: 50.0));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.Distortion, top.Cause);
+        Assert.Equal(6, top.Priority);
+        Assert.Contains("15,0 %", top.Detail);
+        Assert.Contains("10 %", top.Action);
+
+        // Req. 19.14: the measured harmonic is tied to its fundamental f and to the frequency it irradiates, n·f.
+        HarmonicTone tone = Assert.Single(top.Harmonics);
+        Assert.Equal(2, tone.Order);
+        Assert.Equal(50.0, tone.FundamentalHz);
+        Assert.Equal(100.0, tone.IrradiatedHz);
+        Assert.Equal(15.0, tone.RatioPercent, 6);
+        Assert.Contains("ordem 2", top.Detail);
+        Assert.Contains("50 Hz", top.Detail);
+        Assert.Contains("100 Hz", top.Detail);
+    }
+
+    [Fact]
+    public void HighOrderHarmonicsAreReportedAsPossibleVibration()
+    {
+        DiagnosisInputs inputs = Inputs(distortion: Distortion(hd4: 0.008, hd5: 0.006, fundamentalHz: 40.0));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.Vibration, top.Cause);
+        Assert.Equal(7, top.Priority);
+        Assert.Contains("1,40 %", top.Detail);
+        Assert.Contains("porta-malas", top.Action);
+        // The action names how far the energy must fall to return to the 1 % limit.
+        Assert.Contains("0,40 %", top.Action);
+
+        // Both orders travel with the finding, each with its own irradiated frequency.
+        Assert.Equal(2, top.Harmonics.Count);
+        Assert.All(top.Harmonics, tone => Assert.Equal(40.0, tone.FundamentalHz));
+        Assert.Contains(top.Harmonics, tone => tone.Order == 4 && tone.IrradiatedHz == 160.0);
+        Assert.Contains(top.Harmonics, tone => tone.Order == 5 && tone.IrradiatedHz == 200.0);
+    }
+
+    [Fact]
+    public void AWeakRawMidbassNamesTheBandAndTheDeficit()
+    {
+        // The raw midbass sits 9 dB under the target across 60–250 Hz; the levelling band is untouched, so the offset is 0.
+        DiagnosisInputs inputs = Inputs(
+            midbassRaw: Curve(hz => hz is >= 60.0 and <= 250.0 ? -9.0 : 0.0),
+            midbassFiltered: Curve(_ => 0.0));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.MidbassSupport, top.Cause);
+        Assert.Equal(8, top.Priority);
+        Assert.Contains("9,0 dB", top.Detail);
+        // The band is named by its centre, the geometric mean of the third-octave window.
+        Assert.Contains("63,5677856616 Hz", top.Detail);
+        Assert.Contains("3,0 dB", top.Action);
+    }
+
+    [Fact]
+    public void AnExcessiveCutNamesTheBandAndTheHighPassToAdvance()
+    {
+        // Only the FILTERED midbass is short between 130 and 250 Hz: the DSP is cutting what the driver can deliver.
+        DiagnosisInputs inputs = Inputs(
+            midbassRaw: Curve(_ => 0.0),
+            midbassFiltered: Curve(hz => hz is >= 130.0 and <= 250.0 ? -5.0 : 0.0));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.MidbassCut, top.Cause);
+        Assert.Equal(9, top.Priority);
+        Assert.Contains("5,0 dB", top.Detail);
+        Assert.Contains("137,7302022667 Hz", top.Detail);
+        Assert.Contains("69 Hz", top.Action);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // The clean case and the localization statement
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ACleanRunSaysNoCauseWasFoundAndListsTheVerifiedValues()
+    {
+        DiagnosisInputs inputs = Inputs(
+            current: new DiagnosisCandidate(FrontShiftMs: 3.0, WorstWidthOct: 1.6, CrossingHz: 70.0),
+            best: new DiagnosisCandidate(FrontShiftMs: 3.0, WorstWidthOct: 1.6, CrossingHz: 70.0),
+            leak: new LeakReading(PointDb: -30.0, WorstBandDb: -36.0, AnchorHz: 130.0, Leaks: false, Reason: null),
+            subLevelOverTargetDb: 0.5,
+            subsonicSlope: 6.0,
+            midbassRaw: Curve(_ => 0.0),
+            midbassFiltered: Curve(_ => 0.0));
+
+        IReadOnlyList<DiagnosisFinding> findings = TrunkBassDiagnosis.Run(inputs);
+
+        DiagnosisFinding only = Assert.Single(findings);
+        Assert.Equal(DiagnosisCause.NoCauseFound, only.Cause);
+        Assert.Contains("Nenhuma causa encontrada", only.Title);
+        Assert.Contains("Valores verificados", only.Detail);
+        // The values it actually verified are listed, not a generic "all good" (Req. 19.13).
+        Assert.Contains("1,600 oitava", only.Detail);
+        Assert.Contains("0,5 dB", only.Detail);
+        Assert.Contains("6,0 dB/oct", only.Detail);
+        Assert.Contains("-30,0 dB", only.Detail);
+        Assert.Contains("atraso residual disponível de 3,50 ms", only.Detail);
+        // Even the clean case carries a number to act on (Req. 19.11).
+        Assert.Contains("3,50 ms", only.Action);
+    }
+
+    [Fact]
+    public void APredictionNeverClaimsTheEarsEvidence()
+    {
+        DiagnosisInputs predicted = Inputs(location: DiagnosisLocation.RobustJunctionPredicted);
+        DiagnosisInputs confirmed = Inputs(location: DiagnosisLocation.FrontalConfirmedByListening);
+
+        Assert.Contains("previsão", TrunkBassDiagnosis.LocationStatement(predicted));
+        Assert.DoesNotContain("confirmada", TrunkBassDiagnosis.LocationStatement(predicted));
+        Assert.Contains("confirmada por escuta", TrunkBassDiagnosis.LocationStatement(confirmed));
+    }
+
+    [Fact]
+    public void TheResidualDelayIsReportedWhateverTheChecksFind()
+    {
+        DiagnosisInputs available = Inputs(residualMs: 4.25);
+        DiagnosisInputs unavailable = Inputs(residualMs: double.NaN, residualReason: "a fase não sustentou a leitura");
+
+        Assert.Contains("atraso residual disponível de 4,25 ms", Top(available).Detail);
+        Assert.Contains("atraso residual indisponível", Top(unavailable).Detail);
+        Assert.Contains("a fase não sustentou a leitura", Top(unavailable).Detail);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Ordering and robustness
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void FindingsComeOutInTheDesignsPriorityOrder()
+    {
+        // Every check that can fire at once, deliberately fed in the reverse of the design's order.
+        DiagnosisInputs inputs = Inputs(
+            current: new DiagnosisCandidate(FrontShiftMs: 0.0, WorstWidthOct: 0.5, CrossingHz: 70.0),
+            best: new DiagnosisCandidate(FrontShiftMs: 14.29, WorstWidthOct: 1.4, CrossingHz: 70.0),
+            leak: new LeakReading(PointDb: -18.0, WorstBandDb: -22.0, AnchorHz: 130.0, Leaks: true, Reason: null),
+            subLevelOverTargetDb: 6.5,
+            distortion: Distortion(hd2: 0.15, hd4: 0.008, hd5: 0.006, thd: 0.15, fundamentalHz: 50.0),
+            subsonicWarning: "Subsônico não declarado.",
+            subsonicSlope: 24.0,
+            midbassRaw: Curve(hz => hz is >= 60.0 and <= 250.0 ? -9.0 : 0.0),
+            midbassFiltered: Curve(hz => hz is >= 130.0 and <= 250.0 ? -5.0 : 0.0));
+
+        IReadOnlyList<DiagnosisFinding> findings = TrunkBassDiagnosis.Run(inputs);
+
+        Assert.Equal(
+            new[]
+            {
+                DiagnosisCause.SubsonicUndeclared,
+                DiagnosisCause.CycleSkip,
+                DiagnosisCause.NarrowWidth,
+                DiagnosisCause.SubLevel,
+                DiagnosisCause.SubLeak,
+                DiagnosisCause.Distortion,
+                DiagnosisCause.Vibration,
+                DiagnosisCause.MidbassSupport,
+                DiagnosisCause.MidbassCut
+            },
+            findings.Select(finding => finding.Cause).ToArray());
+        Assert.Equal(findings.Select(finding => finding.Priority).OrderBy(priority => priority), findings.Select(finding => finding.Priority));
+        Assert.All(findings, finding => Assert.False(string.IsNullOrWhiteSpace(finding.Action)));
+    }
+
+    [Fact]
+    public void MissingReadingsAreSkippedAndNeverReportedAsAPass()
+    {
+        // No junction, no leak, no distortion, no midbass curves: only the residual delay was read.
+        DiagnosisInputs inputs = new(
+            Current: null,
+            Best: null,
+            Leak: null,
+            SubLevelOverTargetDb: null,
+            Distortion: null,
+            SubsonicWarning: null,
+            SubsonicSlopeDbPerOctave: null,
+            ResidualGroupDelayMs: 2.0,
+            ResidualGroupDelayReason: null,
+            MidbassRawDb: Array.Empty<CurveValue>(),
+            TargetDb: Array.Empty<double?>(),
+            MidbassFilteredDb: Array.Empty<CurveValue>());
+
+        DiagnosisFinding only = Assert.Single(TrunkBassDiagnosis.Run(inputs));
+
+        Assert.Equal(DiagnosisCause.NoCauseFound, only.Cause);
+        Assert.Contains("atraso residual disponível de 2,00 ms", only.Detail);
+        // Nothing else was verified, so nothing else is claimed.
+        Assert.DoesNotContain("Largura_30", only.Detail);
+        Assert.DoesNotContain("vazamento", only.Detail);
+    }
+
+    [Fact]
+    public void NonFiniteReadingsDoNotThrowAndDoNotFire()
+    {
+        DiagnosisInputs inputs = Inputs(
+            current: new DiagnosisCandidate(FrontShiftMs: double.NaN, WorstWidthOct: double.NaN, CrossingHz: double.NaN),
+            best: new DiagnosisCandidate(FrontShiftMs: double.NaN, WorstWidthOct: double.NaN, CrossingHz: double.NaN),
+            leak: new LeakReading(double.NaN, double.NaN, double.NaN, Leaks: false, Reason: "sem leitura"),
+            subLevelOverTargetDb: double.NaN,
+            subsonicSlope: double.NaN,
+            residualMs: double.NaN);
+
+        IReadOnlyList<DiagnosisFinding> findings = TrunkBassDiagnosis.Run(inputs);
+
+        Assert.Equal(DiagnosisCause.NoCauseFound, Assert.Single(findings).Cause);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Fixtures
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private static DiagnosisFinding Top(DiagnosisInputs inputs) => TrunkBassDiagnosis.Run(inputs)[0];
+
+    private static string[] Causes(DiagnosisInputs inputs) =>
+        TrunkBassDiagnosis.Run(inputs).Select(finding => finding.Cause).ToArray();
+
+    private static DiagnosisInputs Inputs(
+        DiagnosisCandidate? current = null,
+        DiagnosisCandidate? best = null,
+        LeakReading? leak = null,
+        double? subLevelOverTargetDb = null,
+        DistortionRecord? distortion = null,
+        string? subsonicWarning = null,
+        double? subsonicSlope = null,
+        double residualMs = 3.5,
+        string? residualReason = null,
+        IReadOnlyList<CurveValue>? midbassRaw = null,
+        IReadOnlyList<CurveValue>? midbassFiltered = null,
+        DiagnosisLocation location = DiagnosisLocation.Undetermined)
+    {
+        IReadOnlyList<CurveValue> raw = midbassRaw ?? Array.Empty<CurveValue>();
+        IReadOnlyList<CurveValue> filtered = midbassFiltered ?? Array.Empty<CurveValue>();
+        IReadOnlyList<double?> target = raw.Count > 0
+            ? Array.AsReadOnly(raw.Select(point => (double?)0.0).ToArray())
+            : Array.Empty<double?>();
+
+        return new DiagnosisInputs(
+            Current: current,
+            Best: best,
+            Leak: leak,
+            SubLevelOverTargetDb: subLevelOverTargetDb,
+            Distortion: distortion,
+            SubsonicWarning: subsonicWarning,
+            SubsonicSlopeDbPerOctave: subsonicSlope,
+            ResidualGroupDelayMs: residualMs,
+            ResidualGroupDelayReason: residualReason,
+            MidbassRawDb: raw,
+            TargetDb: target,
+            MidbassFilteredDb: filtered,
+            Location: location);
+    }
+
+    // A response on a 1/12-octave ladder from 20 Hz to 4 kHz, so the levelling band (300 Hz–3 kHz) and every band the
+    // checks read are populated.
+    private static IReadOnlyList<CurveValue> Curve(Func<double, double> level)
+    {
+        var points = new List<CurveValue>();
+        double ratio = Math.Pow(2.0, 1.0 / 12.0);
+        for (double hz = 20.0; hz <= 4_000.0; hz *= ratio)
+        {
+            points.Add(CurveValue.From(hz, level(hz)));
+        }
+
+        return Array.AsReadOnly(points.ToArray());
+    }
+
+    // A distortion record with only the orders the case needs; a null ratio is a bin the analyser could not read.
+    private static DistortionRecord Distortion(
+        double? hd2 = null,
+        double? hd4 = null,
+        double? hd5 = null,
+        double? thd = null,
+        double fundamentalHz = 50.0)
+    {
+        double[] frequencies = [fundamentalHz];
+        var harmonics = new Dictionary<int, double?[]>();
+        if (hd2 is { } second)
+        {
+            harmonics[2] = [second];
+        }
+
+        if (hd4 is { } fourth)
+        {
+            harmonics[4] = [fourth];
+        }
+
+        if (hd5 is { } fifth)
+        {
+            harmonics[5] = [fifth];
+        }
+
+        return new DistortionRecord(
+            FrequenciesHz: frequencies,
+            FundamentalDb: [0.0],
+            HarmonicRatio: harmonics,
+            ThdRatio: [thd],
+            NoiseFloorRatio: [null],
+            UnreliableOrders: Array.Empty<int>(),
+            Warnings: Array.Empty<string>());
+    }
+}
