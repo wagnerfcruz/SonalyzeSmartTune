@@ -52,9 +52,27 @@ public sealed class TrunkBassDiagnosisTests
         Assert.Equal(DiagnosisCause.CycleSkip, top.Cause);
         Assert.Equal(2, top.Priority);
         Assert.Contains("1 ciclo(s)", top.Title);
-        Assert.Contains("14,29 ms", top.Action);
+        // The action states the CORRECTION to apply, not the candidate's absolute shift (Req. 19.2, 19.11).
+        Assert.Contains("Atrase toda a frente em 14,29 ms", top.Action);
         Assert.Contains("corrigindo o salto de 1 ciclo(s)", top.Action);
         Assert.Contains("sub está atrasado", top.Detail);
+    }
+
+    [Fact]
+    public void ACycleSkipThatNeedsLessDelayTellsTheUserToReduceIt()
+    {
+        // The better candidate's front is EARLIER than the current one: the correction is a reduction, and telling the
+        // user to "delay" would send them a whole cycle the wrong way (Req. 19.2, 19.11).
+        DiagnosisInputs inputs = Inputs(
+            current: new DiagnosisCandidate(FrontShiftMs: 14.29, WorstWidthOct: 1.5, CrossingHz: 70.0),
+            best: new DiagnosisCandidate(FrontShiftMs: 0.0, WorstWidthOct: 1.5, CrossingHz: 70.0));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.CycleSkip, top.Cause);
+        Assert.Contains("Reduza o atraso de toda a frente em 14,29 ms", top.Action);
+        Assert.DoesNotContain("Atrase", top.Action);
+        Assert.Contains("sub está adiantado", top.Detail);
     }
 
     [Fact]
@@ -124,6 +142,30 @@ public sealed class TrunkBassDiagnosisTests
         Assert.Contains("ordem 2", top.Detail);
         Assert.Contains("50 Hz", top.Detail);
         Assert.Contains("100 Hz", top.Detail);
+    }
+
+    [Fact]
+    public void AThdOverTheLimitWithoutHd2StillReportsTheMeasuredOrders()
+    {
+        // HD2 stays under 10 % but THD passes it: THD aggregates orders and names no frequency, so the finding must carry
+        // the orders that were actually measured, each with its fundamental f and the frequency it irradiates, n·f
+        // (Req. 19.14).
+        DiagnosisInputs inputs = Inputs(distortion: Distortion(
+            hd2: 0.04, hd3: 0.09, hd4: 0.05, thd: 0.14, fundamentalHz: 50.0));
+
+        DiagnosisFinding top = Top(inputs);
+
+        Assert.Equal(DiagnosisCause.Distortion, top.Cause);
+        Assert.Contains("4,0 %", top.Detail);
+        Assert.Contains("14,0 %", top.Detail);
+
+        // Every measured order travels with the finding, each tied to its own fundamental and irradiated frequency.
+        Assert.Equal(3, top.Harmonics.Count);
+        Assert.All(top.Harmonics, tone => Assert.Equal(50.0, tone.FundamentalHz));
+        Assert.Contains(top.Harmonics, tone => tone.Order == 2 && tone.IrradiatedHz == 100.0);
+        Assert.Contains(top.Harmonics, tone => tone.Order == 3 && tone.IrradiatedHz == 150.0);
+        Assert.Contains(top.Harmonics, tone => tone.Order == 4 && tone.IrradiatedHz == 200.0);
+        Assert.Contains("ordem 3 em 50 Hz irradia 150 Hz", top.Detail);
     }
 
     [Fact]
@@ -278,7 +320,9 @@ public sealed class TrunkBassDiagnosisTests
     [Fact]
     public void MissingReadingsAreSkippedAndNeverReportedAsAPass()
     {
-        // No junction, no leak, no distortion, no midbass curves: only the residual delay was read.
+        // No junction, no leak, no distortion, no midbass curves: only the residual delay was read. That is NOT a clean
+        // pass — the run verified nothing, and saying "nada a ajustar" would tell the user the car is fine on the strength
+        // of no evidence at all (Req. 19.13).
         DiagnosisInputs inputs = new(
             Current: null,
             Best: null,
@@ -295,10 +339,27 @@ public sealed class TrunkBassDiagnosisTests
 
         DiagnosisFinding only = Assert.Single(TrunkBassDiagnosis.Run(inputs));
 
-        Assert.Equal(DiagnosisCause.NoCauseFound, only.Cause);
+        Assert.Equal(DiagnosisCause.NotVerified, only.Cause);
+        Assert.DoesNotContain("Nenhuma causa encontrada", only.Title);
+        Assert.DoesNotContain("Nada a ajustar", only.Action);
         Assert.Contains("atraso residual disponível de 2,00 ms", only.Detail);
         // Nothing else was verified, so nothing else is claimed.
         Assert.DoesNotContain("Largura_30", only.Detail);
+        Assert.DoesNotContain("vazamento", only.Detail);
+    }
+
+    [Fact]
+    public void OneReadCheckIsEnoughToClaimACleanRun()
+    {
+        // The width was read and passed; the rest was not read at all. The run may say no cause was found, and it lists
+        // only what it actually verified (Req. 19.13).
+        DiagnosisInputs inputs = Inputs(
+            current: new DiagnosisCandidate(FrontShiftMs: 3.0, WorstWidthOct: 1.6, CrossingHz: 70.0));
+
+        DiagnosisFinding only = Assert.Single(TrunkBassDiagnosis.Run(inputs));
+
+        Assert.Equal(DiagnosisCause.NoCauseFound, only.Cause);
+        Assert.Contains("1,600 oitava", only.Detail);
         Assert.DoesNotContain("vazamento", only.Detail);
     }
 
@@ -315,7 +376,8 @@ public sealed class TrunkBassDiagnosisTests
 
         IReadOnlyList<DiagnosisFinding> findings = TrunkBassDiagnosis.Run(inputs);
 
-        Assert.Equal(DiagnosisCause.NoCauseFound, Assert.Single(findings).Cause);
+        // Nothing was readable, so nothing was verified: the run says so instead of claiming a clean pass (Req. 19.13).
+        Assert.Equal(DiagnosisCause.NotVerified, Assert.Single(findings).Cause);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -380,6 +442,7 @@ public sealed class TrunkBassDiagnosisTests
     // A distortion record with only the orders the case needs; a null ratio is a bin the analyser could not read.
     private static DistortionRecord Distortion(
         double? hd2 = null,
+        double? hd3 = null,
         double? hd4 = null,
         double? hd5 = null,
         double? thd = null,
@@ -390,6 +453,11 @@ public sealed class TrunkBassDiagnosisTests
         if (hd2 is { } second)
         {
             harmonics[2] = [second];
+        }
+
+        if (hd3 is { } third)
+        {
+            harmonics[3] = [third];
         }
 
         if (hd4 is { } fourth)

@@ -35,6 +35,10 @@ public static class DiagnosisCause
     /// <summary>No check fired: the diagnosis lists the values it verified instead (Req. 19.13).</summary>
     public const string NoCauseFound = "NO_CAUSE_FOUND";
 
+    /// <summary>Not one check could be read: the run verified nothing, so it may not claim that no cause was found
+    /// (Req. 19.13). A missing reading is never a clean pass.</summary>
+    public const string NotVerified = "NOT_VERIFIED";
+
     /// <summary>A subsonic filter is active and was never declared (Req. 19.10).</summary>
     public const string SubsonicUndeclared = "SUBSONIC_UNDECLARED";
 
@@ -174,6 +178,11 @@ public static class TrunkBassDiagnosis
     /// <summary>The band the vibration is read in, in Hz (Req. 19.7).</summary>
     public static (double Lo, double Hi) VibrationBand => (30.0, 100.0);
 
+    /// <summary>How far a bin of the levelling band may sit below the response's own plateau and still count as flat, in
+    /// dB. Below it the band is a ramp, and the plateau — not the ramp's median — is the level reference (Req. 19.4, 19.8,
+    /// 19.9). The same 3 dB the planner's 130–250 Hz warning uses (Req. 15.9).</summary>
+    public const double PlateauToleranceDb = 3.0;
+
     /// <summary>The band the midbass's raw support is read in, in Hz (Req. 19.8).</summary>
     public static (double Lo, double Hi) MidbassSupportBand => (60.0, 250.0);
 
@@ -193,7 +202,8 @@ public static class TrunkBassDiagnosis
         [DiagnosisCause.Vibration] = 7,
         [DiagnosisCause.MidbassSupport] = 8,
         [DiagnosisCause.MidbassCut] = 9,
-        [DiagnosisCause.NoCauseFound] = 10
+        [DiagnosisCause.NotVerified] = 10,
+        [DiagnosisCause.NoCauseFound] = 11
     };
 
     /// <summary>
@@ -235,42 +245,69 @@ public static class TrunkBassDiagnosis
         ArgumentNullException.ThrowIfNull(inputs);
 
         var findings = new List<DiagnosisFinding>(9);
-        var verified = new List<string>(9);
+        var log = new CheckLog();
 
         // Req. 19.14: the residual delay available to the front, reported whatever the checks find, because it is the
         // budget every delay action below spends from.
         string residual = inputs.ResidualGroupDelayReason is { } reason && reason.Length > 0
             ? $"atraso residual indisponível ({reason})"
             : $"atraso residual disponível de {PtBr.Number(inputs.ResidualGroupDelayMs, 2)} ms";
-        verified.Add(residual);
+        log.Verified.Add(residual);
 
-        CheckSubsonic(inputs, findings, verified);
-        CheckCycleSkip(inputs, findings, verified);
-        CheckWidth(inputs, findings, verified);
-        CheckSubLevel(inputs, findings, verified);
-        CheckLeak(inputs, findings, verified);
-        CheckDistortion(inputs, findings, verified);
-        CheckVibration(inputs, findings, verified);
-        CheckMidbassSupport(inputs, findings, verified);
-        CheckMidbassCut(inputs, findings, verified);
+        CheckSubsonic(inputs, findings, log);
+        CheckCycleSkip(inputs, findings, log);
+        CheckWidth(inputs, findings, log);
+        CheckSubLevel(inputs, findings, log);
+        CheckLeak(inputs, findings, log);
+        CheckDistortion(inputs, findings, log);
+        CheckVibration(inputs, findings, log);
+        CheckMidbassSupport(inputs, findings, log);
+        CheckMidbassCut(inputs, findings, log);
 
         if (findings.Count == 0)
         {
-            // Req. 19.11: even the clean case carries a number to act on — the residual delay the front still has, which is
-            // the budget every delay action would spend from.
-            string budget = double.IsFinite(inputs.ResidualGroupDelayMs)
-                ? $"com o atraso residual de {PtBr.Number(inputs.ResidualGroupDelayMs, 2)} ms ainda disponível para a frente"
-                : "sem atraso residual medido para a frente";
-            findings.Add(DiagnosisFinding.WithoutHarmonics(
-                DiagnosisCause.NoCauseFound,
-                Priorities[DiagnosisCause.NoCauseFound],
-                0.0,
-                "Nenhuma causa encontrada para o grave localizar no porta-malas.",
-                "Valores verificados: " + string.Join("; ", verified) + ". " + LocationStatement(inputs),
-                $"Nada a ajustar por agora: confirme o resultado com uma escuta na configuração avaliada, {budget}."));
+            // Req. 19.13: a run that could not read a single check has verified nothing, so it may not claim that no cause
+            // was found — the absence of a reading is reported as such, never as a clean pass.
+            if (log.Read == 0)
+            {
+                findings.Add(DiagnosisFinding.WithoutHarmonics(
+                    DiagnosisCause.NotVerified,
+                    Priorities[DiagnosisCause.NotVerified],
+                    0.0,
+                    "Não foi possível verificar o diagnóstico do grave.",
+                    "Nenhuma das verificações do diagnóstico pôde ser lida para esta configuração: " +
+                    string.Join("; ", log.Verified) + ". " + LocationStatement(inputs),
+                    "Refaça as capturas da rodada com referência de loopback e volte a rodar o diagnóstico: sem leitura " +
+                    "não há como afirmar que o grave está correto."));
+            }
+            else
+            {
+                // Req. 19.11: even the clean case carries a number to act on — the residual delay the front still has,
+                // which is the budget every delay action would spend from.
+                string budget = double.IsFinite(inputs.ResidualGroupDelayMs)
+                    ? $"com o atraso residual de {PtBr.Number(inputs.ResidualGroupDelayMs, 2)} ms ainda disponível para a frente"
+                    : "sem atraso residual medido para a frente";
+                findings.Add(DiagnosisFinding.WithoutHarmonics(
+                    DiagnosisCause.NoCauseFound,
+                    Priorities[DiagnosisCause.NoCauseFound],
+                    0.0,
+                    "Nenhuma causa encontrada para o grave localizar no porta-malas.",
+                    "Valores verificados: " + string.Join("; ", log.Verified) + ". " + LocationStatement(inputs),
+                    $"Nada a ajustar por agora: confirme o resultado com uma escuta na configuração avaliada, {budget}."));
+            }
         }
 
         return Sort(findings);
+    }
+
+    // What the run read: the values it verified, in Portuguese, and how many CHECKS it could actually evaluate. The
+    // residual delay is always listed but is not a check, so a run with no junction, no leak, no distortion and no
+    // midbass curves has Read == 0 and cannot claim a clean pass (Req. 19.13).
+    private sealed class CheckLog
+    {
+        public List<string> Verified { get; } = new(9);
+
+        public int Read { get; set; }
     }
 
     /// <summary>
@@ -291,18 +328,21 @@ public static class TrunkBassDiagnosis
     // The nine checks of Req. 19.1, in the design's own priority order
     // ---------------------------------------------------------------------------------------------------------------
 
-    private static void CheckSubsonic(DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+    private static void CheckSubsonic(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         // Req. 19.10: a subsonic nobody declared is a precondition and outranks every other cause.
         if (string.IsNullOrWhiteSpace(inputs.SubsonicWarning))
         {
             if (inputs.SubsonicSlopeDbPerOctave is { } slope && double.IsFinite(slope))
             {
-                verified.Add($"inclinação do sub entre 12 e 20 Hz de {PtBr.Number(slope, 1)} dB/oct");
+                log.Read++;
+                log.Verified.Add($"inclinação do sub entre 12 e 20 Hz de {PtBr.Number(slope, 1)} dB/oct");
             }
 
             return;
         }
+
+        log.Read++;
 
         string slopeText = inputs.SubsonicSlopeDbPerOctave is { } value && double.IsFinite(value)
             ? $" A inclinação medida entre 12 e 20 Hz é de {PtBr.Number(value, 1)} dB/oct."
@@ -319,12 +359,20 @@ public static class TrunkBassDiagnosis
             $"{PtBr.Number(ForgottenSubsonicDetector.LowHz, 0)} e {PtBr.Number(ForgottenSubsonicDetector.HighHz, 0)} Hz."));
     }
 
-    private static void CheckCycleSkip(DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+    private static void CheckCycleSkip(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         if (inputs.Current is not { } current || inputs.Best is not { } best)
         {
             return;
         }
+
+        if (!double.IsFinite(current.FrontShiftMs) || !double.IsFinite(best.FrontShiftMs) ||
+            !double.IsFinite(current.CrossingHz))
+        {
+            return;
+        }
+
+        log.Read++;
 
         // Δτ = τ_atual − τ_melhor, in the design's own sense: a NEGATIVE difference means the current front is EARLIER than
         // the best one, so its sub is LATE (Req. 14.5).
@@ -332,15 +380,26 @@ public static class TrunkBassDiagnosis
         CycleSkip skip = SubIntegrationSolver.LabelCycleSkipAt(deltaMs, current.CrossingHz);
         if (!skip.IsCycleSkip)
         {
-            verified.Add($"o atraso da frente atual difere do melhor candidato em {PtBr.Number(deltaMs, 2)} ms, " +
-                         "fora de um salto de ciclo inteiro");
+            log.Verified.Add($"o atraso da frente atual difere do melhor candidato em {PtBr.Number(deltaMs, 2)} ms, " +
+                             "fora de um salto de ciclo inteiro");
             return;
         }
 
-        // Req. 19.2: the number of cycles and the delay to dial on the front. The front is moved to the better candidate's
-        // delay, so the correction is the difference itself, applied to the front.
-        double correctionMs = best.FrontShiftMs;
+        // Req. 19.2, 19.11: the number of cycles and the delay to APPLY on the front, which is the correction — the
+        // distance from the current shift to the better candidate's, never the candidate's absolute shift (that one is
+        // stated on top of the front channels' own delays and would be a number the user cannot dial as-is). When the
+        // better candidate's front is EARLIER than the current one the action is a REDUCTION: telling the user to "delay"
+        // would send them the wrong way by a whole cycle.
+        double correctionMs = best.FrontShiftMs - current.FrontShiftMs;
+        double pathCm = Math.Abs(correctionMs) * DeviceGrid.SpeedOfSoundMetersPerSecond / 10.0;
         string direction = skip.SubLate ? "o sub está atrasado" : "o sub está adiantado";
+        string action = correctionMs < 0.0
+            ? $"Reduza o atraso de toda a frente em {PtBr.Number(Math.Abs(correctionMs), 2)} ms " +
+              $"({PtBr.Number(pathCm, 1)} cm de caminho a menos), " +
+              $"corrigindo o salto de {PtBr.Number(skip.Cycles)} ciclo(s)."
+            : $"Atrase toda a frente em {PtBr.Number(correctionMs, 2)} ms " +
+              $"({PtBr.Number(pathCm, 1)} cm de caminho), " +
+              $"corrigindo o salto de {PtBr.Number(skip.Cycles)} ciclo(s).";
         findings.Add(DiagnosisFinding.WithoutHarmonics(
             DiagnosisCause.CycleSkip,
             Priorities[DiagnosisCause.CycleSkip],
@@ -349,12 +408,10 @@ public static class TrunkBassDiagnosis
             $"Na frequência de cruzamento de {PtBr.Number(current.CrossingHz)} Hz, o período de um ciclo é de " +
             $"{PtBr.Number(1000.0 / current.CrossingHz, 2)} ms e a diferença de atraso é de {PtBr.Number(deltaMs, 2)} ms: " +
             $"{direction} em relação ao melhor candidato.",
-            $"Atrase toda a frente para {PtBr.Number(correctionMs, 2)} ms " +
-            $"({PtBr.Number(correctionMs * DeviceGrid.SpeedOfSoundMetersPerSecond / 10.0, 1)} cm de caminho), " +
-            $"corrigindo o salto de {PtBr.Number(skip.Cycles)} ciclo(s)."));
+            action));
     }
 
-    private static void CheckWidth(DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+    private static void CheckWidth(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         if (inputs.Current is not { } current)
         {
@@ -367,10 +424,12 @@ public static class TrunkBassDiagnosis
             return;
         }
 
+        log.Read++;
+
         if (!(width < NarrowWidthOct))
         {
-            verified.Add($"Largura_30 de pior caso de {PtBr.Number(width, 3)} oitava (limite de " +
-                         $"{PtBr.Number(NarrowWidthOct, 1)} oitava)");
+            log.Verified.Add($"Largura_30 de pior caso de {PtBr.Number(width, 3)} oitava (limite de " +
+                             $"{PtBr.Number(NarrowWidthOct, 1)} oitava)");
             return;
         }
 
@@ -390,17 +449,19 @@ public static class TrunkBassDiagnosis
             "avaliar a junção."));
     }
 
-    private static void CheckSubLevel(DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+    private static void CheckSubLevel(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         if (inputs.SubLevelOverTargetDb is not { } excess || !double.IsFinite(excess))
         {
             return;
         }
 
+        log.Read++;
+
         if (!(excess > SubLevelLimitDb))
         {
-            verified.Add($"nível do sub entre 30 e 80 Hz de {PtBr.Number(excess, 1)} dB sobre a curva-alvo nivelada " +
-                         $"(limite de {PtBr.Number(SubLevelLimitDb, 1)} dB)");
+            log.Verified.Add($"nível do sub entre 30 e 80 Hz de {PtBr.Number(excess, 1)} dB sobre a curva-alvo nivelada " +
+                             $"(limite de {PtBr.Number(SubLevelLimitDb, 1)} dB)");
             return;
         }
 
@@ -417,21 +478,25 @@ public static class TrunkBassDiagnosis
             $"Corte o ganho do sub em {PtBr.Number(cut, 1)} dB para devolvê-lo à curva-alvo."));
     }
 
-    private static void CheckLeak(DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+    private static void CheckLeak(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         if (inputs.Leak is not { } leak)
         {
             return;
         }
 
+        // A reading the solver could not take carries no verdict: it is not a pass, and it is not a check that was read.
+        if (!double.IsFinite(leak.PointDb))
+        {
+            return;
+        }
+
+        log.Read++;
+
         if (!leak.Leaks)
         {
-            if (double.IsFinite(leak.PointDb))
-            {
-                verified.Add($"vazamento do sub uma oitava acima do corte de {PtBr.Number(leak.PointDb, 1)} dB " +
+            log.Verified.Add($"vazamento do sub uma oitava acima do corte de {PtBr.Number(leak.PointDb, 1)} dB " +
                              $"(limite de {PtBr.Number(JunctionConstants.LeakDb, 1)} dB)");
-            }
-
             return;
         }
 
@@ -453,7 +518,7 @@ public static class TrunkBassDiagnosis
     }
 
     private static IReadOnlyList<HarmonicTone> CheckDistortion(
-        DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+        DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         if (inputs.Distortion is not { } distortion)
         {
@@ -465,12 +530,19 @@ public static class TrunkBassDiagnosis
         IReadOnlyList<HarmonicTone> hd2 = HarmonicsOf(distortion, 2, DistortionBand);
         double worstHd2 = WorstRatio(hd2);
         double? worstThd = WorstThd(distortion, DistortionBand);
+        if (hd2.Count == 0 && worstThd is null)
+        {
+            return Array.Empty<HarmonicTone>();
+        }
+
+        log.Read++;
+
         if (!(worstHd2 > DistortionLimitPercent) && !(worstThd > DistortionLimitPercent))
         {
             if (worstThd is { } thd && double.IsFinite(thd))
             {
-                verified.Add($"THD do sub entre 40 e 100 Hz de {PtBr.Number(thd, 1)} % " +
-                             $"(limite de {PtBr.Number(DistortionLimitPercent, 0)} %)");
+                log.Verified.Add($"THD do sub entre 40 e 100 Hz de {PtBr.Number(thd, 1)} % " +
+                                 $"(limite de {PtBr.Number(DistortionLimitPercent, 0)} %)");
             }
 
             return hd2;
@@ -478,7 +550,13 @@ public static class TrunkBassDiagnosis
 
         double thdValue = worstThd ?? 0.0;
         double severity = Math.Max(worstHd2, thdValue) - DistortionLimitPercent;
-        IReadOnlyList<HarmonicTone> reported = worstHd2 > DistortionLimitPercent ? hd2 : Array.Empty<HarmonicTone>();
+
+        // Req. 19.14: THD aggregates orders and names no frequency, so a THD that passes the limit WITHOUT HD2 passing it
+        // still has to report the orders that were actually measured — each with its fundamental f and the frequency it
+        // irradiates, n·f. Reporting nothing there would leave the user with a percentage and no way to act on it.
+        IReadOnlyList<HarmonicTone> reported = worstHd2 > DistortionLimitPercent
+            ? hd2
+            : MeasuredHarmonics(distortion, DistortionBand);
         string detail = $"Entre 40 e 100 Hz o sub mede HD2 de {PtBr.Number(worstHd2, 1)} % e THD de " +
                         $"{PtBr.Number(thdValue, 1)} %, acima do limite de " +
                         $"{PtBr.Number(DistortionLimitPercent, 0)} %.";
@@ -487,6 +565,10 @@ public static class TrunkBassDiagnosis
             HarmonicTone tone = Loudest(reported);
             detail += $" O harmônico de ordem {tone.Order} medido em {PtBr.Number(tone.FundamentalHz)} Hz irradia em " +
                       $"{PtBr.Number(tone.IrradiatedHz)} Hz, uma frequência que o ouvido localiza na frente.";
+            if (reported.Count > 1)
+            {
+                detail += " Ordens medidas: " + DescribeHarmonics(reported) + ".";
+            }
         }
 
         findings.Add(new DiagnosisFinding(
@@ -502,8 +584,34 @@ public static class TrunkBassDiagnosis
         return hd2;
     }
 
+    // Every harmonic order the record actually measured inside the band, each with its fundamental and the frequency it
+    // irradiates (Req. 19.14). THD alone names neither, so this is what a THD-only finding reports.
+    private static IReadOnlyList<HarmonicTone> MeasuredHarmonics(DistortionRecord distortion, (double Lo, double Hi) band)
+    {
+        var tones = new List<HarmonicTone>();
+        foreach (int order in distortion.HarmonicRatio.Keys.OrderBy(order => order))
+        {
+            tones.AddRange(HarmonicsOf(distortion, order, band));
+        }
+
+        return Array.AsReadOnly(tones.ToArray());
+    }
+
+    // "ordem 3 em 50 Hz irradia 150 Hz; ordem 4 em 50 Hz irradia 200 Hz", in Portuguese.
+    private static string DescribeHarmonics(IReadOnlyList<HarmonicTone> tones)
+    {
+        var parts = new List<string>(tones.Count);
+        foreach (HarmonicTone tone in tones)
+        {
+            parts.Add($"ordem {tone.Order} em {PtBr.Number(tone.FundamentalHz)} Hz irradia " +
+                      $"{PtBr.Number(tone.IrradiatedHz)} Hz ({PtBr.Number(tone.RatioPercent, 1)} %)");
+        }
+
+        return string.Join("; ", parts);
+    }
+
     private static IReadOnlyList<HarmonicTone> CheckVibration(
-        DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+        DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         if (inputs.Distortion is not { } distortion)
         {
@@ -512,22 +620,30 @@ public static class TrunkBassDiagnosis
 
         // Req. 19.7: the ENERGY of the 4th and 5th harmonics, as a percentage of the fundamental, above 1 % between 30 and
         // 100 Hz. High orders at those fundamentals irradiate at 120–500 Hz, right where a panel or the trunk lid sings.
+        //
+        // The sum is taken PER FUNDAMENTAL, never across the band: HD4 at 40 Hz and HD4 at 80 Hz are two different drive
+        // frequencies, and adding their percentages would invent an energy no single tone ever produced. The worst
+        // fundamental is the one the finding reports, and the one the action's numbers refer to.
         IReadOnlyList<HarmonicTone> orders = HarmonicsOf(distortion, 4, VibrationBand)
             .Concat(HarmonicsOf(distortion, 5, VibrationBand))
             .ToArray();
-        double total = TotalRatio(orders);
+        if (orders.Count == 0)
+        {
+            return Array.Empty<HarmonicTone>();
+        }
+
+        log.Read++;
+
+        (double Total, IReadOnlyList<HarmonicTone> Tones) worst = WorstPerFundamental(orders);
+        double total = worst.Total;
         if (!(total > VibrationLimitPercent))
         {
-            if (total > 0.0)
-            {
-                verified.Add($"HD4 + HD5 do sub entre 30 e 100 Hz de {PtBr.Number(total, 2)} % " +
+            log.Verified.Add($"HD4 + HD5 do sub entre 30 e 100 Hz de {PtBr.Number(total, 2)} % " +
                              $"(limite de {PtBr.Number(VibrationLimitPercent, 0)} %)");
-            }
-
             return orders;
         }
 
-        var harmonics = orders.ToArray();
+        var harmonics = worst.Tones.ToArray();
         Array.Sort(harmonics, (left, right) => right.RatioPercent.CompareTo(left.RatioPercent));
         HarmonicTone loudest = harmonics[0];
         findings.Add(new DiagnosisFinding(
@@ -535,9 +651,10 @@ public static class TrunkBassDiagnosis
             Priorities[DiagnosisCause.Vibration],
             Severity(total - VibrationLimitPercent, 1.0),
             "Harmônicos altos do sub indicam possível vibração.",
-            $"Entre 30 e 100 Hz a energia de HD4 e HD5 do sub soma {PtBr.Number(total, 2)} % da fundamental, acima de " +
-            $"{PtBr.Number(VibrationLimitPercent, 0)} %. O componente mais forte é o de ordem {loudest.Order}, medido em " +
-            $"{PtBr.Number(loudest.FundamentalHz)} Hz e irradiando em {PtBr.Number(loudest.IrradiatedHz)} Hz.",
+            $"Entre 30 e 100 Hz a energia de HD4 e HD5 do sub soma {PtBr.Number(total, 2)} % da fundamental de " +
+            $"{PtBr.Number(loudest.FundamentalHz)} Hz, acima de {PtBr.Number(VibrationLimitPercent, 0)} %. " +
+            $"O componente mais forte é o de ordem {loudest.Order}, medido em {PtBr.Number(loudest.FundamentalHz)} Hz " +
+            $"e irradiando em {PtBr.Number(loudest.IrradiatedHz)} Hz.",
             "Inspecione o porta-malas: painéis, tampa e sobrapiso soltos. Harmônicos de ordem alta nessa banda são " +
             $"vibração de carroceria, não distorção do alto-falante. A energia de HD4 + HD5 precisa cair " +
             $"{PtBr.Number(total - VibrationLimitPercent, 2)} % para voltar ao limite de " +
@@ -547,7 +664,39 @@ public static class TrunkBassDiagnosis
         return orders;
     }
 
-    private static void CheckMidbassSupport(DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+    // The fundamental whose HD4 + HD5 is the largest, with the tones that make it up. Ties keep the lower fundamental, so
+    // the answer never depends on the order the record lists its bins in.
+    private static (double Total, IReadOnlyList<HarmonicTone> Tones) WorstPerFundamental(
+        IReadOnlyList<HarmonicTone> tones)
+    {
+        var byFundamental = new SortedDictionary<double, List<HarmonicTone>>();
+        foreach (HarmonicTone tone in tones)
+        {
+            if (!byFundamental.TryGetValue(tone.FundamentalHz, out List<HarmonicTone>? group))
+            {
+                group = new List<HarmonicTone>(2);
+                byFundamental[tone.FundamentalHz] = group;
+            }
+
+            group.Add(tone);
+        }
+
+        double worstTotal = 0.0;
+        IReadOnlyList<HarmonicTone> worstTones = Array.Empty<HarmonicTone>();
+        foreach (List<HarmonicTone> group in byFundamental.Values)
+        {
+            double total = TotalRatio(group);
+            if (total > worstTotal)
+            {
+                worstTotal = total;
+                worstTones = Array.AsReadOnly(group.ToArray());
+            }
+        }
+
+        return (worstTotal, worstTones);
+    }
+
+    private static void CheckMidbassSupport(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         // Req. 19.8: the RAW midbass, before its own filters, more than 6 dB below the levelled target in some
         // third-octave band between 60 and 250 Hz. A midbass that never had the energy cannot support the sub's handover.
@@ -557,12 +706,14 @@ public static class TrunkBassDiagnosis
             return;
         }
 
+        log.Read++;
+
         (double Band, double Deficit)? worst = WorstThirdOctaveDeficit(
             inputs.MidbassRawDb, inputs.TargetDb, MidbassSupportBand, LevellingBand, MidbassSupportLimitDb);
         if (worst is null)
         {
-            verified.Add("o midbass bruto cobre a curva-alvo nivelada entre 60 e 250 Hz dentro de " +
-                         $"{PtBr.Number(MidbassSupportLimitDb, 1)} dB");
+            log.Verified.Add("o midbass bruto cobre a curva-alvo nivelada entre 60 e 250 Hz dentro de " +
+                             $"{PtBr.Number(MidbassSupportLimitDb, 1)} dB");
             return;
         }
 
@@ -577,7 +728,7 @@ public static class TrunkBassDiagnosis
             $"{PtBr.Number(worst.Value.Deficit - MidbassSupportLimitDb, 1)} dB antes de adiantar o corte do sub."));
     }
 
-    private static void CheckMidbassCut(DiagnosisInputs inputs, List<DiagnosisFinding> findings, List<string> verified)
+    private static void CheckMidbassCut(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
         // Req. 19.9: the FILTERED midbass, through the chain the configuration dials, more than 3 dB below the levelled
         // target between 130 and 250 Hz. This is the cut the DSP itself applies, not a driver that cannot reach the band.
@@ -586,12 +737,14 @@ public static class TrunkBassDiagnosis
             return;
         }
 
+        log.Read++;
+
         (double Band, double Deficit)? worst = WorstThirdOctaveDeficit(
             inputs.MidbassFilteredDb, inputs.TargetDb, MidbassCutBand, LevellingBand, MidbassCutLimitDb);
         if (worst is null)
         {
-            verified.Add("o midbass filtrado cobre a curva-alvo nivelada entre 130 e 250 Hz dentro de " +
-                         $"{PtBr.Number(MidbassCutLimitDb, 1)} dB");
+            log.Verified.Add("o midbass filtrado cobre a curva-alvo nivelada entre 130 e 250 Hz dentro de " +
+                             $"{PtBr.Number(MidbassCutLimitDb, 1)} dB");
             return;
         }
 
@@ -631,27 +784,59 @@ public static class TrunkBassDiagnosis
         return targetDb.Value + LevellingOffsetDb(response, target, LevellingBand);
     }
 
-    /// <summary>The median offset between the response and the target over the levelling band, in dB; 0 without data.</summary>
+    /// <summary>
+    /// The offset between the response and the target over the levelling band, in dB; 0 without data. The band's own median
+    /// is the reference UNLESS the band sits entirely on a ramp — a midbass low-passed at 250 Hz has nothing flat between
+    /// 300 Hz and 3 kHz, and levelling on that ramp's median reads the ramp itself as a cut. When no bin of the band comes
+    /// within <see cref="PlateauToleranceDb"/> of the response's own plateau, the plateau is the passband the driver really
+    /// has. This is the same guard <see cref="CrossoverPlanner.MidbassTooCut"/> applies (Req. 15.9), so the diagnosis and
+    /// the planner cannot disagree about what "levelled" means.
+    /// </summary>
     public static double LevellingOffsetDb(
         IReadOnlyList<CurveValue> response, IReadOnlyList<double?> target, (double Lo, double Hi) band)
     {
         var offsets = new List<double>();
+        var whole = new List<double>();
         for (int i = 0; i < response.Count && i < target.Count; i++)
         {
-            double hz = response[i].X;
-            if (hz < band.Lo || hz > band.Hi || !response[i].HasValue || target[i] is not { } value)
+            if (!response[i].HasValue || target[i] is not { } value)
             {
                 continue;
             }
 
             double offset = response[i].Y!.Value - value;
-            if (double.IsFinite(offset))
+            if (!double.IsFinite(offset))
+            {
+                continue;
+            }
+
+            whole.Add(offset);
+            double hz = response[i].X;
+            if (hz >= band.Lo && hz <= band.Hi)
             {
                 offsets.Add(offset);
             }
         }
 
-        return offsets.Count == 0 ? 0.0 : Median(offsets);
+        if (offsets.Count == 0 || whole.Count == 0)
+        {
+            return 0.0;
+        }
+
+        // The plateau: the response's own passband level, read as a high percentile so a single peak does not set it.
+        var sorted = whole.ToArray();
+        Array.Sort(sorted);
+        double plateau = sorted[(int)Math.Min(sorted.Length - 1, Math.Floor(sorted.Length * 0.9))];
+        double bandMax = double.NegativeInfinity;
+        foreach (double offset in offsets)
+        {
+            if (offset > bandMax)
+            {
+                bandMax = offset;
+            }
+        }
+
+        return bandMax >= plateau - PlateauToleranceDb ? Median(offsets) : plateau;
     }
 
     /// <summary>The response's value at <paramref name="hz"/>, interpolated linearly in log frequency; null in a gap.</summary>
@@ -784,7 +969,8 @@ public static class TrunkBassDiagnosis
         return false;
     }
 
-    private static IEnumerable<(double Low, double High)> ThirdOctaveBands(double lowHz, double highHz)    {
+    private static IEnumerable<(double Low, double High)> ThirdOctaveBands(double lowHz, double highHz)
+    {
         if (!(highHz > lowHz) || !(lowHz > 0.0))
         {
             yield break;

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Services;
+using Resonalyze.Tuning;
 using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Diagnosis;
 using Resonalyze.Tuning.Distortion;
@@ -70,6 +71,19 @@ public static partial class WizardEndpoints
     /// <summary>Problem code of a diagnosis run with a non-finite subwoofer adjustment.</summary>
     public const string DiagnoseInvalidSubAdjustCode = "DIAGNOSE_INVALID_SUB_ADJUST";
 
+    /// <summary>Problem code of a subwoofer adjustment outside the ±6 dB the level planner accepts (Req. 18.6).</summary>
+    public const string DiagnoseSubAdjustOutOfRangeCode = "DIAGNOSE_SUB_ADJUST_OUT_OF_RANGE";
+
+    /// <summary>The largest subwoofer adjustment the level planner accepts, in dB (Req. 18.6).</summary>
+    public const double SubAdjustLimitDb = 6.0;
+
+    /// <summary>
+    /// The grid the diagnosis reads its curves on: the bass junction's own 96 points per octave, extended to 4 kHz so the
+    /// levelling band of Req. 19.4 (300 Hz–3 kHz) is actually covered. The junction's decision grid stops at 630 Hz, which
+    /// is right for the sum but would leave the levelled reference with no data at all.
+    /// </summary>
+    public static JunctionClass DiagnosisGrid { get; } = JunctionClass.Bass with { Grid = (20.0, 4_000.0) };
+
     /// <summary>Registers the diagnosis route beside the other wizard routes.</summary>
     public static IEndpointRouteBuilder MapDiagnosisEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -93,6 +107,16 @@ public static partial class WizardEndpoints
             return ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Ajuste do sub inválido", DiagnoseInvalidSubAdjustCode,
                 "O ajuste do sub precisa ser um número finito; o valor recebido não é.");
+        }
+
+        // Req. 18.6: the level planner refuses an adjustment outside ±6 dB, and the diagnosis reads the same level. The
+        // route says so in Portuguese instead of letting the engine's ArgumentOutOfRangeException escape.
+        if (Math.Abs(request.SubAdjustDb) > SubAdjustLimitDb)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Ajuste do sub fora da faixa", DiagnoseSubAdjustOutOfRangeCode,
+                $"O ajuste do sub precisa ficar entre -{PtBr.Number(SubAdjustLimitDb, 0)} dB e " +
+                $"+{PtBr.Number(SubAdjustLimitDb, 0)} dB; o valor recebido é {PtBr.Number(request.SubAdjustDb, 1)} dB.");
         }
 
         WizardSessionSnapshot snapshot = state.GetSnapshot();
@@ -153,10 +177,15 @@ public static partial class WizardEndpoints
             return ApiProblems.Create(StatusCodes.Status400BadRequest, "Junção indisponível", RefusedSumCode, detail);
         }
 
-        string? versionId = project.ConfigVersionOfRound(roundId)?.Id;
-        ChannelConfig? subConfig = project.ChannelConfigFor(versionId, sub.ChannelId);
-        ChannelConfig? leftConfig = project.ChannelConfigFor(versionId, left.ChannelId);
-        ChannelConfig? rightConfig = project.ChannelConfigFor(versionId, right.ChannelId);
+        // The configuration being EVALUATED is the project's current one, not the round's raw v0: the diagnosis answers
+        // "why does the bass localize at the trunk in the configuration I have now", and reading v0 would describe a car
+        // the user already changed. The round's own version stays the one the CAPTURES were taken under, which is what the
+        // plants and the de-embedding need.
+        string? captureVersionId = project.ConfigVersionOfRound(roundId)?.Id;
+        string? currentVersionId = snapshot.CurrentConfigVersion?.Id ?? captureVersionId;
+        ChannelConfig? subConfig = project.ChannelConfigFor(currentVersionId, sub.ChannelId);
+        ChannelConfig? leftConfig = project.ChannelConfigFor(currentVersionId, left.ChannelId);
+        ChannelConfig? rightConfig = project.ChannelConfigFor(currentVersionId, right.ChannelId);
 
         JunctionSide leftSide = leftBuilt.Side with
         {
@@ -176,8 +205,10 @@ public static partial class WizardEndpoints
             MidbassLowPass: leftConfig?.LowPass,
             SubLevelHighDb: profile.Grid.Gain.MaxDb);
 
-        IReadOnlyList<double> grid = JunctionReader.GridOf(JunctionClass.Bass);
-        IReadOnlyList<double?> targetDb = TargetOnGrid(snapshot.Target, grid);
+        // The curves the diagnosis reads are taken on the extended grid, so the 300 Hz–3 kHz levelling band has data; the
+        // solver keeps the junction's own decision grid, which is what its metrics are defined on.
+        IReadOnlyList<double> grid = JunctionReader.GridOf(DiagnosisGrid);
+        (IReadOnlyList<double?> targetDb, _) = BassTarget(snapshot.Target, grid);
 
         var solveRequest = new SubSolveRequest(
             Left: leftSide,
@@ -201,32 +232,60 @@ public static partial class WizardEndpoints
                 StatusCodes.Status400BadRequest, "Junção não resolvida", DiagnoseNoJunctionCode, reason);
         }
 
-        // The configuration being evaluated is the one the round's version dials: the front's own delay against the sub,
+        // The configuration being evaluated is the one the CURRENT version dials: the front's own delay against the sub,
         // with the polarity and the level the version declares. It is scored by the solver's own exact evaluation, so the
         // diagnosis reads the same metrics the fine-tune view would.
+        //
+        // The shift handed to the solver is ONLY the sub's own delay, negated: the solver simulates each midbass with
+        // DelayMs = shift + side.SideDelayMs, and the sides above already carry the midbass channels' own delays. The
+        // configuration's relative front-to-sub delay is therefore (front delay − sub delay) = (side.SideDelayMs − sub
+        // delay), which is exactly what shift = −subDelay produces. Adding the front's delay here as well would count it
+        // twice and score a car the user does not have.
         double frontGainDb = leftConfig?.GainDb ?? 0.0;
-        double currentLevelDb = (subConfig?.GainDb ?? 0.0) - frontGainDb;
+        double currentLevelDb = (subConfig?.GainDb ?? 0.0) - frontGainDb + request.SubAdjustDb;
         bool currentInvert = subConfig?.Invert ?? false;
-        double currentShiftMs = (leftConfig?.DelayMs ?? 0.0) - (subConfig?.DelayMs ?? 0.0);
+        double currentShiftMs = -(subConfig?.DelayMs ?? 0.0);
 
         DiagnosisCandidate best = DiagnosisCandidate.From(solved.Top[0]);
-        DiagnosisCandidate current = CurrentCandidate(
-            solveRequest, currentShiftMs, currentInvert, currentLevelDb, profile, best);
+        DiagnosisCandidate? current = CurrentCandidate(
+            solveRequest, currentShiftMs, currentInvert, currentLevelDb, profile);
+
+        // The sub's response through the chain the current version dials — its own filters, polarity, gain and delay, plus
+        // the user's SubAdjustDb — so the level and the subsonic slope describe the configuration being evaluated and not
+        // the bare plant (Req. 19.4).
+        List<PointSpectrum> subSpectra = SubSpectra(
+            project, documents, roundId, subPoints, profile, subConfig, request.SubAdjustDb);
+        IReadOnlyList<CurveValue> subRaw = MedianCurve(subSpectra);
+        IReadOnlyList<CurveValue> midbassRaw = MedianCurve(MidbassSpectra(
+            project, documents, roundId, (leftSide, left, Config: (ChannelConfig?)null),
+            (rightSide, right, Config: (ChannelConfig?)null), profile));
+
+        // Each side's filtered midbass, kept apart as well as together: the leak reads the two SIDES and the worst one
+        // decides, so one side's clean reading never hides the other's (Req. 19.5).
+        IReadOnlyList<CurveValue> leftFiltered = MedianCurve(SideSpectra(
+            project, documents, roundId, (leftSide, left, leftConfig), profile));
+        IReadOnlyList<CurveValue> rightFiltered = MedianCurve(SideSpectra(
+            project, documents, roundId, (rightSide, right, rightConfig), profile));
+        IReadOnlyList<CurveValue> midbassFiltered = MedianOfTwo(leftFiltered, rightFiltered);
 
         // The leak depends on the dialled filters and the level, never on the delay: the reading is the sub's magnitude
         // over the midbass's at 100·k Hz and over [125·k, 200·k] Hz. The solver only exposes it per candidate, so the one
-        // whose polarity and level match the evaluated configuration is the reading of that configuration.
-        LeakReading? leak = LeakOf(solved.Top, currentInvert, currentLevelDb);
+        // whose polarity and level match the evaluated configuration is the reading of that configuration — and when the
+        // current configuration is not among the delivered candidates, it is read directly instead of borrowing a
+        // candidate's number (Req. 19.5).
+        LeakReading? leak = LeakOf(solved.Top, currentInvert, currentLevelDb)
+                            ?? LeakAtCurrent(
+                                new[] { subRaw, subRaw },
+                                new[] { leftFiltered, rightFiltered },
+                                current?.CrossingHz ?? double.NaN,
+                                JunctionClass.Bass);
 
-        IReadOnlyList<CurveValue> subRaw = SubResponse(project, documents, roundId, subPoints, profile);
-        IReadOnlyList<CurveValue> midbassRaw = MidbassResponse(
-            leftSide, rightSide, configs: null, profile, grid);
-        IReadOnlyList<CurveValue> midbassFiltered = MidbassResponse(
-            leftSide, rightSide, (leftConfig, rightConfig), profile, grid);
-
+        // Req. 19.14: the prediction is about the configuration being EVALUATED, so it reads that configuration's own
+        // width — never the best candidate's. A robust best candidate says nothing about the car as it is dialled now.
         DiagnosisLocation location = request.FrontalConfirmedByListening
             ? DiagnosisLocation.FrontalConfirmedByListening
-            : double.IsFinite(best.WorstWidthOct) && best.WorstWidthOct >= TrunkBassDiagnosis.NarrowWidthOct
+            : current is { } evaluated && double.IsFinite(evaluated.WorstWidthOct) &&
+              evaluated.WorstWidthOct >= TrunkBassDiagnosis.NarrowWidthOct
                 ? DiagnosisLocation.RobustJunctionPredicted
                 : DiagnosisLocation.Undetermined;
 
@@ -279,21 +338,45 @@ public static partial class WizardEndpoints
             statusCode: StatusCodes.Status200OK);
     }
 
-    // The configuration the version dials, scored by the solver's own exact evaluation. A front delay the device's grid
-    // cannot hold is not scored: the best candidate's own reading stands, which is the honest "what the junction can be"
-    // rather than a number the device would never produce.
-    private static DiagnosisCandidate CurrentCandidate(
+    // The configuration the version dials, scored by the solver's own exact evaluation. A shift the device's grid cannot
+    // hold is NOT scored and NOT replaced by the best candidate: substituting the best candidate's reading would describe
+    // a car the user does not have, and the diagnosis would then report a width the current configuration never produced.
+    // The caller gets null, and every check that needs the current candidate is skipped rather than passed (Req. 19.13).
+    private static DiagnosisCandidate? CurrentCandidate(
         SubSolveRequest request,
         double frontShiftMs,
         bool subInvert,
         double subLevelDb,
-        DeviceProfile profile,
-        DiagnosisCandidate best)
+        DeviceProfile profile)
     {
-        int ticks = profile.Grid.ToDelayTicks(Math.Max(0.0, frontShiftMs));
+        if (!double.IsFinite(frontShiftMs) || !double.IsFinite(subLevelDb))
+        {
+            return null;
+        }
+
         int maxTicks = profile.Grid.MaxDelayTicks -
                        Math.Max(0, profile.Grid.ToDelayTicks(request.Front.LargestInternalDelayMs));
-        ticks = Math.Clamp(ticks, 0, Math.Max(0, maxTicks));
+        if (maxTicks < 0)
+        {
+            return null;
+        }
+
+        int ticks;
+        try
+        {
+            ticks = profile.Grid.ToDelayTicks(frontShiftMs);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+
+        // A negative shift means the sub is delayed past the front, which the front's own grid cannot express: the
+        // configuration is real but not scorable by this model, and saying so is better than scoring a clamped 0 ms.
+        if (ticks < 0 || ticks > maxTicks)
+        {
+            return null;
+        }
 
         try
         {
@@ -302,13 +385,16 @@ public static partial class WizardEndpoints
         }
         catch (ArgumentOutOfRangeException)
         {
-            return best;
+            // The solver's own validation refused the level or the shift: the configuration cannot be scored, and the
+            // diagnosis must not pretend it was.
+            return null;
         }
     }
 
     // The solver's reading of the evaluated configuration's leak: the candidate whose polarity matches and whose level is
     // nearest the dialled one. Every candidate of the call shares the dialled filters, which are what the leak is read
-    // through, so the remaining freedom is the level alone.
+    // through, so the remaining freedom is the level alone. A candidate that is not an exact match is NOT the evaluated
+    // configuration's reading, so the caller falls back to reading the configuration itself.
     private static LeakReading? LeakOf(IReadOnlyList<SubCandidate> top, bool invert, double levelDb)
     {
         LeakReading? chosen = null;
@@ -329,72 +415,233 @@ public static partial class WizardEndpoints
             }
         }
 
-        return chosen;
+        // Only an exact polarity and level match is the evaluated configuration; anything else is a neighbour's reading.
+        return distance <= 1e-9 ? chosen : null;
     }
 
-    // The subwoofer's response on the bass grid: the spatial median over its points of the plant, which already has the
-    // declared chain divided out, through the chain the version dials.
+    // The leak of the configuration being evaluated, read from its own simulated spectra when it is not among the
+    // delivered candidates. The rule is the solver's own (Req. 15): the sub over the midbass at 100·k Hz and the worst bin
+    // of [125·k, 200·k] Hz, k = max(1, fx/65), each SIDE the spatial median over its points and the WORST side deciding —
+    // never one side's clean reading hiding the other's leak. The delay does not enter the leak, so the current
+    // configuration's own chain is all that is needed.
+    private static LeakReading? LeakAtCurrent(
+        IReadOnlyList<IReadOnlyList<CurveValue>> subPerSide,
+        IReadOnlyList<IReadOnlyList<CurveValue>> midbassPerSide,
+        double crossingHz,
+        JunctionClass junction)
+    {
+        double fx = double.IsFinite(crossingHz)
+            ? crossingHz
+            : (junction.CrossingWindow.Lo + junction.CrossingWindow.Hi) / 2.0;
+        double k = Math.Max(1.0, fx / JunctionConstants.LeakAnchorHz);
+        double pointHz = JunctionConstants.LeakPointMultiple * k;
+        double bandLow = JunctionConstants.LeakBandLowMultiple * k;
+        double bandHigh = JunctionConstants.LeakBandHighMultiple * k;
+
+        double worstPoint = double.NegativeInfinity;
+        double worstBand = double.NegativeInfinity;
+        double bandWorstHz = double.NaN;
+        bool any = false;
+        for (int side = 0; side < subPerSide.Count && side < midbassPerSide.Count; side++)
+        {
+            IReadOnlyList<CurveValue> sub = subPerSide[side];
+            IReadOnlyList<CurveValue> midbass = midbassPerSide[side];
+            if (sub.Count == 0 || midbass.Count == 0)
+            {
+                continue;
+            }
+
+            double pointDb = SubMinusMidAt(sub, midbass, pointHz);
+            if (double.IsFinite(pointDb))
+            {
+                worstPoint = any ? Math.Max(worstPoint, pointDb) : pointDb;
+                any = true;
+            }
+
+            for (int i = 0; i < sub.Count && i < midbass.Count; i++)
+            {
+                double hz = sub[i].X;
+                if (hz < bandLow || hz > bandHigh)
+                {
+                    continue;
+                }
+
+                double value = SubMinusMidAt(sub, midbass, hz);
+                if (double.IsFinite(value) && value > worstBand)
+                {
+                    worstBand = value;
+                    bandWorstHz = hz;
+                }
+            }
+        }
+
+        if (!any || !double.IsFinite(worstPoint))
+        {
+            return LeakReading.Unavailable("Não há resposta suficiente para medir o vazamento do sub.");
+        }
+
+        bool leaks = worstPoint > JunctionConstants.LeakDb || worstBand > JunctionConstants.UpperLeakDb;
+        double anchorHz = double.IsFinite(bandWorstHz) ? bandWorstHz : pointHz;
+        return new LeakReading(worstPoint, worstBand, anchorHz, leaks, null);
+    }
+
+    // The sub's magnitude over the midbass's at <paramref name="hz"/>, in dB; NaN where either has no reading.
+    private static double SubMinusMidAt(
+        IReadOnlyList<CurveValue> sub, IReadOnlyList<CurveValue> midbass, double hz)
+    {
+        double? subDb = TrunkBassDiagnosis.ValueAt(sub, hz);
+        double? midDb = TrunkBassDiagnosis.ValueAt(midbass, hz);
+        return subDb is { } s && midDb is { } m && double.IsFinite(s) && double.IsFinite(m) ? s - m : double.NaN;
+    }
+
+    // The subwoofer's response on the diagnosis grid: the spatial median over its points of the plant, which already has
+    // the declared chain divided out, through the chain the current version dials — its filters, polarity, gain and delay,
+    // plus the user's SubAdjustDb. Without the chain the reading would describe the bare driver and the level check of
+    // Req. 19.4 would compare a response the DSP never produces.
     private static IReadOnlyList<CurveValue> SubResponse(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
         Dictionary<string, CaptureDocument> points,
-        DeviceProfile profile)
+        DeviceProfile profile,
+        ChannelConfig? config,
+        double subAdjustDb)
     {
-        var spectra = new List<PointSpectrum>(points.Count);
-        foreach (CaptureDocument capture in points.Values)
-        {
-            PointSpectrum? plant = PlantOf(
-                project, documents, roundId, capture, profile, JunctionClass.Bass, out _);
-            if (plant is not null)
-            {
-                spectra.Add(plant);
-            }
-        }
-
+        var spectra = SubSpectra(project, documents, roundId, points, profile, config, subAdjustDb);
         return MedianCurve(spectra);
     }
 
-    // The midbass's response on the bass grid: the spatial median over the points of both sides. Without chains it is the
-    // RAW plant; with them it is the plant through the chain each side's own channel dials (Req. 19.8, 19.9).
-    private static IReadOnlyList<CurveValue> MidbassResponse(
-        JunctionSide left,
-        JunctionSide right,
-        (ChannelConfig? Left, ChannelConfig? Right)? configs,
+    // The subwoofer's simulated spectra, one per usable point, on the diagnosis grid. The sub is mono, so its points are
+    // shared by both sides; the leak still reads the two SIDES separately, through each side's own midbass points.
+    private static List<PointSpectrum> SubSpectra(
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        Dictionary<string, CaptureDocument> points,
         DeviceProfile profile,
-        IReadOnlyList<double> grid)
+        ChannelConfig? config,
+        double subAdjustDb)
     {
         int processorRate = profile.Grid.ProcessorSampleRateHz;
         IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
         double bessel = ChainSimulator.BesselCornerScaleOf(profile);
+        ChannelChain? chain = config is null
+            ? null
+            : new ChannelChain(
+                HighPass: config.HighPass,
+                LowPass: config.LowPass,
+                Invert: config.Invert,
+                GainDb: config.GainDb + subAdjustDb,
+                DelayMs: config.DelayMs,
+                RotationDegrees: config.RotationDegrees,
+                RotationReferenceHz: (config.HighPass ?? config.LowPass)?.FrequencyHz ?? 0.0,
+                AllPass: config.AllPass);
 
-        var spectra = new List<PointSpectrum>(left.Points.Count + right.Points.Count);
-        foreach ((JunctionSide side, ChannelConfig? config) in new[]
-                 {
-                     (left, configs?.Left), (right, configs?.Right)
-                 })
+        var spectra = new List<PointSpectrum>(points.Count);
+        foreach (CaptureDocument capture in points.Values)
         {
-            ChannelChain? chain = config is null
-                ? null
-                : new ChannelChain(
-                    HighPass: config.HighPass,
-                    LowPass: config.LowPass,
-                    Invert: config.Invert,
-                    GainDb: config.GainDb,
-                    DelayMs: config.DelayMs,
-                    RotationDegrees: config.RotationDegrees,
-                    RotationReferenceHz: (config.HighPass ?? config.LowPass)?.FrequencyHz ?? 0.0,
-                    AllPass: config.AllPass);
-
-            foreach (JunctionPoint point in side.Points)
+            PointSpectrum? plant = PlantOf(
+                project, documents, roundId, capture, profile, DiagnosisGrid, out _);
+            if (plant is not null)
             {
                 spectra.Add(chain is null
-                    ? point.Midbass.Spectrum
-                    : ChainSimulator.Simulate(point.Midbass.Spectrum, chain, processorRate, law, bessel));
+                    ? plant
+                    : ChainSimulator.Simulate(plant, chain, processorRate, law, bessel));
             }
         }
 
-        return MedianCurve(spectra);
+        return spectra;
+    }
+
+    // The midbass's response on the diagnosis grid: the spatial median over the points of both sides. Without chains it is
+    // the RAW plant; with them it is the plant through the chain each side's own channel dials (Req. 19.8, 19.9).
+    //
+    // The plants were read on the junction's own 20–630 Hz decision grid, which stops short of the 300 Hz–3 kHz band the
+    // target is levelled on. The response is therefore re-read on the extended grid from the same captures, so the
+    // levelling reference has data instead of being silently empty above 630 Hz.
+    private static IReadOnlyList<CurveValue> MidbassResponse(
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) left,
+        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) right,
+        DeviceProfile profile,
+        IReadOnlyList<double> grid) =>
+        MedianCurve(MidbassSpectra(project, documents, roundId, left, right, profile));
+
+    // The midbass's simulated spectra, one per usable point of BOTH sides, on the diagnosis grid. The side is kept by the
+    // caller through the per-side medians below, so the leak can read each side on its own.
+    private static List<PointSpectrum> MidbassSpectra(
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) left,
+        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) right,
+        DeviceProfile profile) =>
+        SideSpectra(project, documents, roundId, left, profile)
+            .Concat(SideSpectra(project, documents, roundId, right, profile))
+            .ToList();
+
+    // One side's simulated midbass spectra on the diagnosis grid, through the chain that side's channel dials.
+    private static IReadOnlyList<PointSpectrum> SideSpectra(
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) way,
+        DeviceProfile profile)
+    {
+        int processorRate = profile.Grid.ProcessorSampleRateHz;
+        IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
+        double bessel = ChainSimulator.BesselCornerScaleOf(profile);
+        ChannelChain? chain = way.Config is null
+            ? null
+            : new ChannelChain(
+                HighPass: way.Config.HighPass,
+                LowPass: way.Config.LowPass,
+                Invert: way.Config.Invert,
+                GainDb: way.Config.GainDb,
+                DelayMs: way.Config.DelayMs,
+                RotationDegrees: way.Config.RotationDegrees,
+                RotationReferenceHz: (way.Config.HighPass ?? way.Config.LowPass)?.FrequencyHz ?? 0.0,
+                AllPass: way.Config.AllPass);
+
+        var spectra = new List<PointSpectrum>(way.Side.Points.Count);
+        foreach (JunctionPoint point in way.Side.Points)
+        {
+            PointSpectrum plant = ReReadOnDiagnosisGrid(
+                project, documents, roundId, way.Channel.ChannelId, point, profile);
+            spectra.Add(chain is null
+                ? plant
+                : ChainSimulator.Simulate(plant, chain, processorRate, law, bessel));
+        }
+
+        return spectra;
+    }
+
+    // The midbass plant of one point re-read on the diagnosis grid. The junction point only carries the spectrum already
+    // read on the bass decision grid, so the capture is read again through the same de-embedding the junction used; a
+    // capture that cannot be re-read keeps the decision-grid spectrum, which still covers 20–630 Hz.
+    private static PointSpectrum ReReadOnDiagnosisGrid(
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        string channelId,
+        JunctionPoint point,
+        DeviceProfile profile)
+    {
+        CaptureDocument? capture = documents.FirstOrDefault(candidate =>
+            string.Equals(candidate.RoundId, roundId, StringComparison.Ordinal) &&
+            string.Equals(candidate.ChannelId, channelId, StringComparison.Ordinal) &&
+            candidate.Kind == CaptureKind.Acoustic &&
+            TryCanonicalPoint(candidate.PointId, channelId, out string canonical) &&
+            string.Equals(canonical, point.PointId, StringComparison.Ordinal));
+        if (capture is null)
+        {
+            return point.Midbass.Spectrum;
+        }
+
+        PointSpectrum? plant = PlantOf(project, documents, roundId, capture, profile, DiagnosisGrid, out _);
+        return plant ?? point.Midbass.Spectrum;
     }
 
     // The bin-by-bin median of the spectra's magnitudes, in dB; a bin without a finite reading in any spectrum stays null,
@@ -428,12 +675,15 @@ public static partial class WizardEndpoints
         return Array.AsReadOnly(values);
     }
 
-    // The subwoofer's level over the target in 30–80 Hz, in dB: the spatial median of its response less the target. The
-    // target is anchored at 1 kHz by construction, so its 300 Hz–3 kHz portion IS the level reference the requirement
-    // names (Req. 19.4).
+    // The subwoofer's level over the LEVELLED target in 30–80 Hz, in dB (Req. 19.4): the spatial median of its response
+    // less the target, where the target is first levelled on 300 Hz–3 kHz. The levelling is what makes the number mean
+    // "how much louder than the rest of the system the sub is", instead of "how loud the car happens to be": a target
+    // anchored at 1 kHz is not the same thing as a target levelled against THIS car's own passband, and only the second
+    // one is the reference the requirement names.
     private static double? SubLevelOverTarget(IReadOnlyList<CurveValue> sub, IReadOnlyList<double?> targetDb)
     {
         (double Lo, double Hi) band = TrunkBassDiagnosis.SubLevelBand;
+        double offset = LevellingOffsetOf(sub, targetDb);
         var excesses = new List<double>(sub.Count);
         for (int i = 0; i < sub.Count && i < targetDb.Count; i++)
         {
@@ -443,7 +693,7 @@ public static partial class WizardEndpoints
                 continue;
             }
 
-            double excess = sub[i].Y!.Value - target;
+            double excess = sub[i].Y!.Value - (target + offset);
             if (double.IsFinite(excess))
             {
                 excesses.Add(excess);
@@ -452,6 +702,12 @@ public static partial class WizardEndpoints
 
         return excesses.Count == 0 ? null : Median(excesses);
     }
+
+    // The offset that levels the target against the sub's own response over 300 Hz–3 kHz, in dB. The sub's response is
+    // the only curve the route has that reaches that band, and the levelling is a property of the car, not of the way it
+    // is read from — so the same offset the midbass checks use is the one the level check uses.
+    private static double LevellingOffsetOf(IReadOnlyList<CurveValue> response, IReadOnlyList<double?> targetDb) =>
+        TrunkBassDiagnosis.LevellingOffsetDb(response, targetDb, TrunkBassDiagnosis.LevellingBand);
 
     // The slope the forgotten-subsonic detector measured between 12 and 20 Hz for the subwoofer's own capture, in dB/oct;
     // null when the capture does not reach that band or could not be read.
@@ -516,25 +772,23 @@ public static partial class WizardEndpoints
         return null;
     }
 
-    // The target on the bass decision grid, so the level and the midbass checks read the same curve the planner does; a
-    // flat 0 dB target when the project has none.
-    private static IReadOnlyList<double?> TargetOnGrid(TargetSpec? spec, IReadOnlyList<double> grid)
+    // The spatial median of two already-read side curves, bin by bin; a bin without a finite reading in either side stays
+    // null, so a gap is never read as silence.
+    private static IReadOnlyList<CurveValue> MedianOfTwo(IReadOnlyList<CurveValue> left, IReadOnlyList<CurveValue> right)
     {
-        if (spec is null)
+        int count = Math.Min(left.Count, right.Count);
+        var values = new CurveValue[count];
+        for (int i = 0; i < count; i++)
         {
-            var flat = new double?[grid.Count];
-            for (int i = 0; i < flat.Length; i++)
-            {
-                flat[i] = 0.0;
-            }
-
-            return Array.AsReadOnly(flat);
+            bool hasLeft = left[i].HasValue;
+            bool hasRight = right[i].HasValue;
+            double? value = hasLeft && hasRight
+                ? 0.5 * (left[i].Y!.Value + right[i].Y!.Value)
+                : hasLeft ? left[i].Y : hasRight ? right[i].Y : null;
+            values[i] = new CurveValue(left[i].X, value);
         }
 
-        TargetCurveResult read = TargetCurve.FromSpec(spec);
-        return read.Curve is { } curve
-            ? curve.Sample(grid)
-            : Array.AsReadOnly(new double?[grid.Count]);
+        return Array.AsReadOnly(values);
     }
 
     private static double Median(List<double> values)

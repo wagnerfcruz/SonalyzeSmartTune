@@ -99,7 +99,7 @@ public sealed class TrunkBassDiagnosisPropertyTests
         }
 
         // A clean run says so, and it is the ONLY finding when it appears: a real cause never travels beside it
-        // (Req. 19.13).
+        // (Req. 19.13). The same holds for the run that could not verify anything — it is never a clean pass.
         bool clean = findings.Any(finding => finding.Cause == DiagnosisCause.NoCauseFound);
         if (clean)
         {
@@ -108,10 +108,52 @@ public sealed class TrunkBassDiagnosisPropertyTests
             Assert.Contains("Valores verificados", findings[0].Detail);
         }
 
-        // The priority each finding carries is the design's own for its cause (Req. 19.12).
+        bool unverified = findings.Any(finding => finding.Cause == DiagnosisCause.NotVerified);
+        if (unverified)
+        {
+            Assert.Single(findings);
+            Assert.DoesNotContain("Nenhuma causa encontrada", findings[0].Title);
+            Assert.DoesNotContain("Nada a ajustar", findings[0].Action);
+        }
+
+        // The priority each finding carries is the design's own for its cause (Req. 19.12), checked against the
+        // requirement's ladder written out here — not against the diagnosis's own table, which is what is under test.
         Assert.All(findings, finding =>
-            Assert.Equal(TrunkBassDiagnosis.Priorities[finding.Cause], finding.Priority));
+            Assert.Equal(DesignPriority(finding.Cause), finding.Priority));
+
+        // And the sequence itself follows the requirement's ladder, read from the CAUSES alone: the oracle never consults
+        // the priority the finding carries, so a wrong table cannot make the order look right.
+        for (int i = 0; i < findings.Count; i++)
+        {
+            for (int j = i + 1; j < findings.Count; j++)
+            {
+                int left = DesignPriority(findings[i].Cause);
+                int right = DesignPriority(findings[j].Cause);
+                Assert.True(
+                    left < right || (left == right && findings[i].Severity >= findings[j].Severity),
+                    $"'{findings[i].Cause}' (prioridade {left}) veio antes de '{findings[j].Cause}' (prioridade {right})");
+            }
+        }
     }
+
+    // Req. 19.12's fixed order, written out independently of the diagnosis's own table: subsônico não declarado, Salto_de_
+    // Ciclo, Largura_30 estreita, nível do sub, Vazamento_do_Sub, distorção, vibração, suporte do midbass, corte excessivo.
+    // The two terminal states sort after every real cause, and the unverified run after the clean one.
+    private static int DesignPriority(string cause) => cause switch
+    {
+        DiagnosisCause.SubsonicUndeclared => 1,
+        DiagnosisCause.CycleSkip => 2,
+        DiagnosisCause.NarrowWidth => 3,
+        DiagnosisCause.SubLevel => 4,
+        DiagnosisCause.SubLeak => 5,
+        DiagnosisCause.Distortion => 6,
+        DiagnosisCause.Vibration => 7,
+        DiagnosisCause.MidbassSupport => 8,
+        DiagnosisCause.MidbassCut => 9,
+        DiagnosisCause.NotVerified => 10,
+        DiagnosisCause.NoCauseFound => 11,
+        _ => throw new ArgumentOutOfRangeException(nameof(cause), cause, "Causa fora da ordem do Requisito 19.12.")
+    };
 
     // The requirement's rule, written independently of the diagnosis's comparison: priority ascending, then the worse
     // severity, then the code's ordinal order so the answer is total and deterministic.

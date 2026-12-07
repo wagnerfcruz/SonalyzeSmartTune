@@ -1,10 +1,19 @@
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning;
 using Resonalyze.Tuning.Diagnosis;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
 using Resonalyze.Tuning.Synthetic;
 using Xunit;
 
@@ -12,8 +21,9 @@ namespace Resonalyze.Tests.Tuning;
 
 /// <summary>
 /// Subtask 14.3 (Req. 19): the <c>POST /api/wizard/diagnose-trunk-bass</c> route — its boundaries, the ProblemDetails it
-/// returns in Portuguese, and the shape of the answer over the synthetic car. The handler is static, so the tests call it
-/// without a server.
+/// returns in Portuguese, and the shape of the answer over the synthetic car. The handler is static, so most tests call it
+/// without a server; the two <c>…OverRealHttp</c> cases stand a real Kestrel host on an ephemeral loopback port and go
+/// through the route, its JSON binding and its ProblemDetails.
 /// </summary>
 public sealed class TrunkBassDiagnosisEndpointTests
 {
@@ -163,6 +173,144 @@ public sealed class TrunkBassDiagnosisEndpointTests
     }
 
     [Fact]
+    public void TheDiagnosisReadsTheCurrentConfigurationVersionNotTheRoundsRawOne()
+    {
+        // v0 is the round's raw version; v1 is the project's CURRENT one and delays both midbasses by 3 ms. The diagnosis
+        // must describe the car as it is dialled now, so the current candidate it scores — and the width it reports for
+        // it — has to come from v1, not from the round's raw v0 (Req. 19.2, 19.3).
+        WizardSessionState raw = Baseline();
+        WizardSessionState current = Baseline(currentMidbassDelayMs: 3.0);
+
+        TrunkBassDiagnosisDto fromRaw = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), raw).Result).Value!;
+        TrunkBassDiagnosisDto fromCurrent = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), current).Result).Value!;
+
+        // The width finding names the width of the configuration being evaluated, so a different current configuration
+        // must produce a different number there — the two answers cannot be the same.
+        string rawDetail = WidthDetail(fromRaw);
+        string currentDetail = WidthDetail(fromCurrent);
+        Assert.False(string.IsNullOrWhiteSpace(rawDetail));
+        Assert.NotEqual(rawDetail, currentDetail);
+    }
+
+    // The Detail of the width finding, which states the CURRENT configuration's worst-case Largura_30.
+    private static string WidthDetail(TrunkBassDiagnosisDto dto) =>
+        dto.Findings.FirstOrDefault(finding => finding.Cause == DiagnosisCause.NarrowWidth)?.Detail ?? string.Empty;
+
+    [Fact]
+    public void TheSubAdjustmentMovesTheSubLevelFinding()
+    {
+        WizardSessionState state = Baseline();
+
+        TrunkBassDiagnosisDto plain = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), state).Result).Value!;
+        TrunkBassDiagnosisDto boosted = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(SubAdjustDb: 6.0), state).Result).Value!;
+
+        // Req. 18.6, 19.4: the user's adjustment is part of the evaluated level, so a +6 dB sub is read as louder. The
+        // comparison is on the finding's own numbers — its severity saturates at 100 and cannot tell the two apart.
+        // A configuration that does not fire the finding is below the 3 dB limit, so it counts as the lower value.
+        double plainExcess = SubLevelExcessDb(plain) ?? double.NegativeInfinity;
+        double boostedExcess = SubLevelExcessDb(boosted) ?? double.NegativeInfinity;
+        Assert.True(
+            boostedExcess > plainExcess + 1.0,
+            $"o ajuste de +6 dB não elevou o excesso de nível (antes {plainExcess}, depois {boostedExcess})");
+    }
+
+    [Fact]
+    public void ASubAdjustmentOutsideTheAcceptedRangeIsRefusedWithAProblem()
+    {
+        WizardSessionState state = Baseline();
+
+        var result = WizardEndpoints.DiagnoseTrunkBass(
+            new DiagnoseTrunkBassRequest(SubAdjustDb: 9.0), state);
+
+        ProblemHttpResult problem = Assert.IsType<ProblemHttpResult>(result.Result);
+        Assert.Equal(400, problem.StatusCode);
+        Assert.Equal(WizardEndpoints.DiagnoseSubAdjustOutOfRangeCode, problem.ProblemDetails.Extensions["codigo"]);
+        Assert.Contains("6", problem.ProblemDetails.Detail);
+    }
+
+    [Fact]
+    public void AnInjectedCauseComesOutOnTop()
+    {
+        // A subwoofer whose declared high-pass is gone trips the forgotten-subsonic detector, which outranks every other
+        // cause (Req. 19.10, 19.12). The cause is injected through the project's own captures, not through the engine.
+        WizardSessionState state = Baseline(mutate: documents => documents
+            .Select(document => document.ChannelId == "sub"
+                ? document with
+                {
+                    Quality = new QualityVerdict(
+                        CheckStatus.Warning,
+                        Array.AsReadOnly(new[]
+                        {
+                            new QualityCheck(
+                                ForgottenSubsonicDetector.Code, CheckStatus.Warning,
+                                "Subsônico não declarado: o sub cai 24 dB/oct entre 12 e 20 Hz.", 24.0, 18.0)
+                        }))
+                }
+                : document)
+            .ToArray());
+
+        TrunkBassDiagnosisDto dto = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), state).Result).Value!;
+
+        Assert.Equal(DiagnosisCause.SubsonicUndeclared, dto.Findings[0].Cause);
+        Assert.Equal(1, dto.Findings[0].Priority);
+    }
+
+    [Fact]
+    public async Task TheRouteAnswersOverRealHttp()
+    {
+        // The handler is static, but the route itself must be wired: a real host, a real HttpClient, the same JSON.
+        await using DiagnosisHost factory = await DiagnosisHost.StartAsync();
+        using HttpClient client = factory.CreateClient();
+
+        using HttpResponseMessage response = await client.PostAsJsonAsync(
+            "/api/wizard/diagnose-trunk-bass",
+            new DiagnoseTrunkBassRequest(FrontalConfirmedByListening: true));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        TrunkBassDiagnosisDto? dto = await response.Content.ReadFromJsonAsync<TrunkBassDiagnosisDto>();
+        Assert.NotNull(dto);
+        Assert.NotEmpty(dto!.Findings);
+        Assert.Equal(nameof(DiagnosisLocation.FrontalConfirmedByListening), dto.Location);
+    }
+
+    [Fact]
+    public async Task TheRouteRefusesAnOutOfRangeAdjustmentOverRealHttp()
+    {
+        await using DiagnosisHost factory = await DiagnosisHost.StartAsync();
+        using HttpClient client = factory.CreateClient();
+
+        using HttpResponseMessage response = await client.PostAsJsonAsync(
+            "/api/wizard/diagnose-trunk-bass",
+            new DiagnoseTrunkBassRequest(SubAdjustDb: 9.0));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        string body = await response.Content.ReadAsStringAsync();
+        Assert.Contains(WizardEndpoints.DiagnoseSubAdjustOutOfRangeCode, body, StringComparison.Ordinal);
+    }
+
+    // The excess in dB the SUB_LEVEL finding states in its Detail ("O nível do sub fica X dB acima da curva-alvo...").
+    private static double? SubLevelExcessDb(TrunkBassDiagnosisDto dto)
+    {
+        string? detail = dto.Findings
+            .FirstOrDefault(finding => finding.Cause == DiagnosisCause.SubLevel)?.Detail;
+        if (detail is null)
+        {
+            return null;
+        }
+
+        System.Text.RegularExpressions.Match match = System.Text.RegularExpressions.Regex.Match(
+            detail, @"fica (-?\d+,\d+) dB", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        return match.Success
+            ? double.Parse(match.Groups[1].Value.Replace(',', '.'), System.Globalization.CultureInfo.InvariantCulture)
+            : null;
+    }
+
+    [Fact]
     public void TheSameProjectAnswersTheSameDiagnosisTwice()
     {
         WizardSessionState state = Baseline();
@@ -184,7 +332,9 @@ public sealed class TrunkBassDiagnosisEndpointTests
     // ---------------------------------------------------------------------------------------------------------------
 
     private static WizardSessionState Baseline(
-        Func<IReadOnlyList<CaptureDocument>, IReadOnlyList<CaptureDocument>>? mutate = null)
+        Func<IReadOnlyList<CaptureDocument>, IReadOnlyList<CaptureDocument>>? mutate = null,
+        double? currentSubGainDb = null,
+        double? currentMidbassDelayMs = null)
     {
         IReadOnlyList<CaptureDocument> documents = WizardSolveProject.Captures(
             StegTrunkCarFactory.DefaultSeed, includePassenger: false);
@@ -194,11 +344,12 @@ public sealed class TrunkBassDiagnosisEndpointTests
         }
 
         var state = new WizardSessionState(new InMemoryCaptureSession());
-        state.LoadDocument(Document(documents));
+        state.LoadDocument(Document(documents, currentSubGainDb, currentMidbassDelayMs));
         return state;
     }
 
-    private static ProjectDocument Document(IReadOnlyList<CaptureDocument> captures)
+    private static ProjectDocument Document(
+        IReadOnlyList<CaptureDocument> captures, double? currentSubGainDb, double? currentMidbassDelayMs)
     {
         var channels = captures
             .Select(capture => capture.ChannelId)
@@ -207,16 +358,39 @@ public sealed class TrunkBassDiagnosisEndpointTests
             .Select((id, index) => new ChannelSetup(id, id, index + 1, ResolveRole(id), ResolveSide(id), 95.0))
             .ToArray();
 
-        var configs = channels
+        var rawConfigs = channels
             .Select(channel => new ChannelConfig(
                 channel.ChannelId, 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty))
             .ToArray();
 
         var car = new CarSetup(ListeningPosition.Driver, SteeringSide.Lhd, Array.AsReadOnly(channels));
-        var version = new ConfigVersion(
-            "v0", 0, ConfigKind.Raw, DateTimeOffset.UtcNow, "v0", null, Array.AsReadOnly(configs));
+        var raw = new ConfigVersion(
+            "v0", 0, ConfigKind.Raw, DateTimeOffset.UtcNow, "v0", null, Array.AsReadOnly(rawConfigs));
         var round = new RoundDocument(
             WizardSolveFixture.RoundId, "v0", 48_000, CaptureSource.Synthetic, DateTimeOffset.UtcNow);
+
+        // The round stays on v0 — that is the configuration its captures were taken under. When the case asks for a
+        // current configuration, v1 is appended and becomes the project's CURRENT version, which is what the diagnosis
+        // must read.
+        var versions = new List<ConfigVersion> { raw };
+        if (currentSubGainDb is not null || currentMidbassDelayMs is not null)
+        {
+            var tunedConfigs = channels
+                .Select(channel => new ChannelConfig(
+                    channel.ChannelId,
+                    channel.Role == ChannelRole.Midbass ? currentMidbassDelayMs ?? 0.0 : 0.0,
+                    false,
+                    channel.ChannelId == "sub" ? currentSubGainDb ?? 0.0 : 0.0,
+                    null,
+                    null,
+                    null,
+                    null,
+                    true,
+                    DeclaredPeqBank.ConfirmedEmpty))
+                .ToArray();
+            versions.Add(new ConfigVersion(
+                "v1", 1, ConfigKind.Manual, DateTimeOffset.UtcNow, "v1", null, Array.AsReadOnly(tunedConfigs)));
+        }
 
         return new ProjectDocument(
             ProjectDocument.CurrentFormatVersion,
@@ -227,10 +401,52 @@ public sealed class TrunkBassDiagnosisEndpointTests
             car,
             ProjectMapper.ToProfileState(DeviceProfile.FromPreset("steg-ss-dsp12")),
             Target: null,
-            ConfigVersions: Array.AsReadOnly(new[] { version }),
+            ConfigVersions: Array.AsReadOnly(versions.ToArray()),
             Rounds: Array.AsReadOnly(new[] { round }),
             Captures: Array.AsReadOnly(captures.ToArray()),
             Variants: Array.Empty<VariantDocument>());
+    }
+
+    /// <summary>
+    /// A real Kestrel host over the API's own pipeline, bound to an ephemeral loopback port, with the diagnosis route
+    /// mapped and the synthetic project loaded — so the tests exercise the HTTP contract (routing, JSON, ProblemDetails)
+    /// and not only the static handler. It starts and stops inside the test; nothing is left listening.
+    /// </summary>
+    private sealed class DiagnosisHost : IAsyncDisposable
+    {
+        private readonly WebApplication app;
+        private readonly Uri baseAddress;
+
+        private DiagnosisHost(WebApplication app, Uri baseAddress)
+        {
+            this.app = app;
+            this.baseAddress = baseAddress;
+        }
+
+        public static async Task<DiagnosisHost> StartAsync()
+        {
+            WebApplicationBuilder builder = WebApplication.CreateBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Services.AddSingleton(Baseline());
+            WebApplication app = builder.Build();
+            app.MapDiagnosisEndpoints();
+            await app.StartAsync();
+
+            var addresses = app.Services.GetRequiredService<IServer>().Features
+                .Get<IServerAddressesFeature>();
+            string address = addresses?.Addresses.FirstOrDefault()
+                             ?? throw new InvalidOperationException("O servidor de teste não publicou nenhum endereço.");
+            return new DiagnosisHost(app, new Uri(address.Replace("[::]", "127.0.0.1", StringComparison.Ordinal)));
+        }
+
+        public HttpClient CreateClient() => new() { BaseAddress = baseAddress, Timeout = TimeSpan.FromMinutes(5) };
+
+        public async ValueTask DisposeAsync()
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
     }
 
     private static ChannelRole ResolveRole(string channelId) => channelId switch
