@@ -54,11 +54,8 @@ app.MapFingerprintEndpoints();
 app.MapWizardEndpoints();
 app.MapCrossoverEndpoints();
 app.MapSolveEndpoints();
-<<<<<<< HEAD
 app.MapVerifyEndpoints();
-=======
 app.MapTargetEndpoints();
->>>>>>> feat/t13-target-curve
 
 static double ComputePeakDbfs(float[]? samples)
 {
