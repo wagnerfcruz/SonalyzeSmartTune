@@ -175,47 +175,59 @@ public sealed class TrunkBassDiagnosisEndpointTests
     [Fact]
     public void TheDiagnosisReadsTheCurrentConfigurationVersionNotTheRoundsRawOne()
     {
-        // v0 is the round's raw version; v1 is the project's CURRENT one and delays both midbasses by 3 ms. The diagnosis
-        // must describe the car as it is dialled now, so the current candidate it scores — and the width it reports for
-        // it — has to come from v1, not from the round's raw v0 (Req. 19.2, 19.3).
+        // v0 is the round's raw version; v1 is the project's CURRENT one and dials the subwoofer 6 dB louder. The diagnosis
+        // must describe the car as it is dialled now, so the level it reads comes from v1, not from the round's raw v0
+        // (Req. 19.4).
         WizardSessionState raw = Baseline();
-        WizardSessionState current = Baseline(currentMidbassDelayMs: 3.0);
+        WizardSessionState current = Baseline(currentSubGainDb: 6.0);
 
         TrunkBassDiagnosisDto fromRaw = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
             WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), raw).Result).Value!;
         TrunkBassDiagnosisDto fromCurrent = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
             WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), current).Result).Value!;
 
-        // The width finding names the width of the configuration being evaluated, so a different current configuration
-        // must produce a different number there — the two answers cannot be the same.
-        string rawDetail = WidthDetail(fromRaw);
-        string currentDetail = WidthDetail(fromCurrent);
-        Assert.False(string.IsNullOrWhiteSpace(rawDetail));
-        Assert.NotEqual(rawDetail, currentDetail);
+        // The leak and the level are read through the chain the version DIALS, so a 6 dB louder current version must move
+        // them. The two answers cannot be the same — and reading v0, which shares the round's own gains, would make them
+        // identical.
+        string rawLeak = LeakDetail(fromRaw);
+        string currentLeak = LeakDetail(fromCurrent);
+        Assert.False(string.IsNullOrWhiteSpace(rawLeak));
+        Assert.False(string.IsNullOrWhiteSpace(currentLeak));
+        Assert.NotEqual(rawLeak, currentLeak);
     }
 
-    // The Detail of the width finding, which states the CURRENT configuration's worst-case Largura_30.
-    private static string WidthDetail(TrunkBassDiagnosisDto dto) =>
-        dto.Findings.FirstOrDefault(finding => finding.Cause == DiagnosisCause.NarrowWidth)?.Detail ?? string.Empty;
+    // The Detail of the leak finding, which states the reading of the configuration being evaluated (Req. 19.5).
+    private static string LeakDetail(TrunkBassDiagnosisDto dto) =>
+        dto.Findings.FirstOrDefault(finding => finding.Cause == DiagnosisCause.SubLeak)?.Detail ?? string.Empty;
 
     [Fact]
-    public void TheSubAdjustmentMovesTheSubLevelFinding()
+    public void TheSubAdjustmentEntersTheSubLevelReading()
     {
-        WizardSessionState state = Baseline();
+        // The synthetic car's sub sits below the 3 dB limit, so the adjustment has to be the difference between the two
+        // answers: the SAME current configuration is diagnosed with and without +6 dB. If SubAdjustDb were ignored, the
+        // two readings would be identical — which is exactly the defect this case guards (Req. 18.6, 19.4).
+        WizardSessionState state = Baseline(currentSubGainDb: 6.0);
 
         TrunkBassDiagnosisDto plain = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
             WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), state).Result).Value!;
         TrunkBassDiagnosisDto boosted = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
             WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(SubAdjustDb: 6.0), state).Result).Value!;
 
-        // Req. 18.6, 19.4: the user's adjustment is part of the evaluated level, so a +6 dB sub is read as louder. The
-        // comparison is on the finding's own numbers — its severity saturates at 100 and cannot tell the two apart.
-        // A configuration that does not fire the finding is below the 3 dB limit, so it counts as the lower value.
-        double plainExcess = SubLevelExcessDb(plain) ?? double.NegativeInfinity;
-        double boostedExcess = SubLevelExcessDb(boosted) ?? double.NegativeInfinity;
+        double? plainExcess = SubLevelExcessDb(plain);
+        double? boostedExcess = SubLevelExcessDb(boosted);
+
+        // The boosted run must fire the finding (6 dB of current gain plus 6 dB of adjustment is past the 3 dB limit) and
+        // state the excess that includes the adjustment.
+        Assert.NotNull(boostedExcess);
         Assert.True(
-            boostedExcess > plainExcess + 1.0,
-            $"o ajuste de +6 dB não elevou o excesso de nível (antes {plainExcess}, depois {boostedExcess})");
+            boostedExcess > TrunkBassDiagnosis.SubLevelLimitDb,
+            $"o ajuste de +6 dB não levou o sub acima do limite: {boostedExcess} dB");
+
+        // The plain run of the same configuration reads 6 dB lower, whether it fires the finding or not.
+        double plainValue = plainExcess ?? double.NegativeInfinity;
+        Assert.True(
+            boostedExcess > plainValue + 4.0,
+            $"o ajuste de +6 dB não entrou no nível (antes {plainValue}, depois {boostedExcess})");
     }
 
     [Fact]
@@ -333,8 +345,7 @@ public sealed class TrunkBassDiagnosisEndpointTests
 
     private static WizardSessionState Baseline(
         Func<IReadOnlyList<CaptureDocument>, IReadOnlyList<CaptureDocument>>? mutate = null,
-        double? currentSubGainDb = null,
-        double? currentMidbassDelayMs = null)
+        double? currentSubGainDb = null)
     {
         IReadOnlyList<CaptureDocument> documents = WizardSolveProject.Captures(
             StegTrunkCarFactory.DefaultSeed, includePassenger: false);
@@ -344,12 +355,12 @@ public sealed class TrunkBassDiagnosisEndpointTests
         }
 
         var state = new WizardSessionState(new InMemoryCaptureSession());
-        state.LoadDocument(Document(documents, currentSubGainDb, currentMidbassDelayMs));
+        state.LoadDocument(Document(documents, currentSubGainDb));
         return state;
     }
 
     private static ProjectDocument Document(
-        IReadOnlyList<CaptureDocument> captures, double? currentSubGainDb, double? currentMidbassDelayMs)
+        IReadOnlyList<CaptureDocument> captures, double? currentSubGainDb)
     {
         var channels = captures
             .Select(capture => capture.ChannelId)
@@ -373,12 +384,12 @@ public sealed class TrunkBassDiagnosisEndpointTests
         // current configuration, v1 is appended and becomes the project's CURRENT version, which is what the diagnosis
         // must read.
         var versions = new List<ConfigVersion> { raw };
-        if (currentSubGainDb is not null || currentMidbassDelayMs is not null)
+        if (currentSubGainDb is not null)
         {
             var tunedConfigs = channels
                 .Select(channel => new ChannelConfig(
                     channel.ChannelId,
-                    channel.Role == ChannelRole.Midbass ? currentMidbassDelayMs ?? 0.0 : 0.0,
+                    0.0,
                     false,
                     channel.ChannelId == "sub" ? currentSubGainDb ?? 0.0 : 0.0,
                     null,

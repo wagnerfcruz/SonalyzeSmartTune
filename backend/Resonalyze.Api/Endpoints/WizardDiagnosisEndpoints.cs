@@ -293,7 +293,7 @@ public static partial class WizardEndpoints
             Current: current,
             Best: best,
             Leak: leak,
-            SubLevelOverTargetDb: SubLevelOverTarget(subRaw, targetDb),
+            SubLevelOverTargetDb: SubLevelOverTarget(subRaw, midbassRaw, targetDb),
             Distortion: DistortionOf(documents, roundId, sub.ChannelId),
             SubsonicWarning: SubsonicWarningOf(documents, roundId, sub.ChannelId),
             SubsonicSlopeDbPerOctave: SubsonicSlopeOf(project, documents, roundId, subPoints, profile),
@@ -676,14 +676,19 @@ public static partial class WizardEndpoints
     }
 
     // The subwoofer's level over the LEVELLED target in 30–80 Hz, in dB (Req. 19.4): the spatial median of its response
-    // less the target, where the target is first levelled on 300 Hz–3 kHz. The levelling is what makes the number mean
-    // "how much louder than the rest of the system the sub is", instead of "how loud the car happens to be": a target
-    // anchored at 1 kHz is not the same thing as a target levelled against THIS car's own passband, and only the second
-    // one is the reference the requirement names.
-    private static double? SubLevelOverTarget(IReadOnlyList<CurveValue> sub, IReadOnlyList<double?> targetDb)
+    // less the target, where the target is first levelled on 300 Hz–3 kHz.
+    //
+    // The offset is read from the MIDBASS's response, never the sub's own: the sub is low-passed well below 300 Hz, so its
+    // own reading there is the skirt of its low-pass, and levelling against that would make the excess cancel itself —
+    // adding 6 dB to the sub would raise the numerator and the offset by the same 6 dB, and the finding would never move.
+    // The system's passband above the bass is what "levelled" means.
+    private static double? SubLevelOverTarget(
+        IReadOnlyList<CurveValue> sub,
+        IReadOnlyList<CurveValue> levellingReference,
+        IReadOnlyList<double?> targetDb)
     {
         (double Lo, double Hi) band = TrunkBassDiagnosis.SubLevelBand;
-        double offset = LevellingOffsetOf(sub, targetDb);
+        double offset = LevellingOffsetOf(levellingReference, targetDb);
         var excesses = new List<double>(sub.Count);
         for (int i = 0; i < sub.Count && i < targetDb.Count; i++)
         {
