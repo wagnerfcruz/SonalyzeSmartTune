@@ -34,8 +34,9 @@ export function SheetStep({
     () => toSheetPreset(kind === 'Both' && both ? both : driver, kind === 'Both' && both ? 'Both' : 'Driver'),
     [kind, driver, both]);
   const loss = useMemo(() => driverLossLines(driverLoss), [driverLoss]);
-  const metrics = useMemo(() => sheetMetrics(driver), [driver]);
+  // The metrics follow the preset on screen: the "Ambos" sheet has its own context and its own readings.
   const sheet = kind === 'Both' && both ? both : driver;
+  const metrics = useMemo(() => sheetMetrics(sheet), [sheet]);
 
   function exportSheet() {
     void run(async signal => {
