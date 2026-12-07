@@ -69,3 +69,28 @@
   from { outline: 2px solid var(--color-accent); outline-offset: 0; }
   to { outline: 2px solid transparent; outline-offset: 5px; }
 }
+
+/* Results and sheet (Req. 21). */
+.wizard-results, .wizard-sheet { display: grid; gap: var(--space-4); width: 100%; }
+.wizard-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.wizard-table th, .wizard-table td { padding: var(--space-1) var(--space-2); text-align: left; border-bottom: 1px solid var(--color-border); }
+.wizard-table thead th { color: var(--color-text-dim); font-weight: 600; }
+.wizard-sheet-table td:nth-child(n+2) { white-space: nowrap; }
+.wizard-sheet-tabs, .wizard-sheet-actions, .wizard-dialog-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.wizard-driver-loss { margin-top: var(--space-3); }
+.wizard-metrics { display: grid; gap: var(--space-1); margin: 0; }
+.wizard-metrics div { display: flex; justify-content: space-between; gap: var(--space-3); }
+.wizard-metrics dt { color: var(--color-text-dim); }
+.wizard-metrics dd { margin: 0; font-variant-numeric: tabular-nums; }
+.wizard-metric-unavailable dd { color: var(--color-text-dim); font-style: italic; }
+.wizard-hint { color: var(--color-text-dim); margin: 0; }
+.wizard-warnings { color: var(--color-warn, #ffb74d); margin: 0; padding-left: 1.2em; }
+.wizard-dialog-backdrop {
+  position: fixed; inset: 0; display: grid; place-items: center;
+  background: rgba(0, 0, 0, 0.6); z-index: 10;
+}
+.wizard-dialog {
+  max-width: 32rem; padding: var(--space-4); border-radius: var(--radius-md, 8px);
+  background: var(--color-surface); border: 1px solid var(--color-border);
+}
+.wizard-dialog-notes { color: var(--color-text-dim); padding-left: 1.2em; }

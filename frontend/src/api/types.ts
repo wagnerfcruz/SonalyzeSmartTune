@@ -161,3 +161,167 @@ export interface VerifyRequest {
   appliedConfigVersionId: string;
   measurementIds?: string[];
 }
+
+/** One metric of the structured result: unit, value, or the reason it is unavailable (Req. 21.10). */
+export interface SheetMetricDto {
+  key: string;
+  label: string;
+  unit: string | null;
+  value: number | null;
+  reason: string | null;
+  /** The value already formatted in Brazilian Portuguese, or "indisponível". */
+  display: string;
+}
+
+/** The structured result behind the sheet (Req. 21.10). */
+export interface SheetContextDto {
+  intent: string;
+  presetConfigVersionId: string | null;
+  baseConfigVersionId: string | null;
+  candidateId: string | null;
+  profileRevision: string;
+  solutionId: string | null;
+  roundId: string;
+  pointId: string;
+  channelOrGroupId: string | null;
+  quantity: string;
+  metrics: SheetMetricDto[];
+}
+
+/** One sheet line as the API shows it (Req. 21.5). */
+export interface DspSheetRowDto {
+  channelId: string;
+  channelName: string;
+  delayMs: number;
+  delayCm: number;
+  polarityDegrees: number;
+  rotationDegrees: number | null;
+  allPass: { order: number; frequencyHz: number; q: number } | null;
+  highPass: Filter | null;
+  lowPass: Filter | null;
+  gainDb: number;
+  /** The delay in ms with two decimals, Brazilian decimal comma. */
+  delayMsText: string;
+  /** The delay in cm with two decimals. */
+  delayCmText: string;
+  /** The gain in dB with two decimals. */
+  gainText: string;
+}
+
+/** The Folha_STEG as the API shows it. */
+export interface DspSheetDto {
+  context: SheetContextDto;
+  rows: DspSheetRowDto[];
+}
+
+/** What `POST /api/wizard/export` answers (Req. 21.7). */
+export interface ExportSheetDto {
+  solutionId: string;
+  presetKind: string;
+  configVersionId: string;
+  configVersionSequence: number;
+  json: string;
+  csv: string;
+  jsonFileName: string;
+  csvFileName: string;
+  sheet: DspSheetDto;
+}
+
+/** What `POST /api/wizard/export` sends. */
+export interface ExportSheetRequest {
+  roundId?: string;
+  presetKind?: 'Driver' | 'Both';
+  intent?: string;
+  presetConfigVersionId?: string | null;
+  includeRearFill?: boolean;
+  subAdjustDb?: number;
+}
+
+/** What `POST /api/wizard/apply-candidate` sends (Req. 21.3). */
+export interface ApplyCandidateRequest {
+  candidateId: string | null;
+  confirmCycleSkip: boolean;
+  presetKind?: 'Driver' | 'Both';
+  roundId?: string;
+}
+
+/** What `POST /api/wizard/apply-candidate` answers. */
+export interface ApplyCandidateDto {
+  status: 'Applied' | 'AppliedWithConfirmation' | 'ConfirmationRequired' | 'PresetUnavailable';
+  message: string;
+  cycles: number;
+  subLate: boolean;
+  sheet: DspSheetDto | null;
+}
+
+/** One subwoofer candidate as the solve answer carries it (Req. 21.2). */
+export interface SubCandidateDto {
+  frontShiftTicks: number;
+  frontShiftMs: number;
+  frontShiftCm: number;
+  subInvert: boolean;
+  subLevelDb: number;
+  subGainDb: number;
+  frontGainDb: number;
+  marginOct: number;
+  worstWidthOct: number;
+  medianWidthOct: number;
+  worstLossDb: number;
+  medianLossDb: number;
+  medianDipDb: number;
+  meetsDipLimit: boolean;
+  requiresConfirmation: boolean;
+  crossingHz: number | null;
+  cycleSkips: { isCycleSkip: boolean; cycles: number; subLate: boolean; message: string }[];
+  predictedSum: [number, number | null][];
+}
+
+/** One crossover candidate as the solve answer carries it (Req. 21.1). */
+export interface CrossoverCandidateDto {
+  rank: number;
+  junction: string;
+  lowerLowPass: Filter;
+  upperHighPass: Filter;
+  crossingHz: number;
+  worstMarginOct: number;
+  medianWidthOct: number;
+  worstLossDb: number;
+  medianLossDb: number;
+  predictedSum: [number, number | null][];
+}
+
+/** One junction's candidates as the solve answer carries them. */
+export interface JunctionCandidatesDto {
+  junction: string;
+  name: string;
+  top: CrossoverCandidateDto[];
+}
+
+/** The wizard's answer as the API shows it, reduced to what the results and sheet screens read. */
+export interface SolveDto {
+  solutionId: string;
+  status: string;
+  presets: {
+    kind: string;
+    sheet: { channelId: string; channelName: string; delayMs: number; delayCm: number; gainDb: number }[];
+    junctions: { junction: string; name: string; crossingHz: number }[];
+    driverLoss: { junction: string; marginLossOct: number; sumLossDeltaDb: number }[] | null;
+  }[];
+  subCandidates: SubCandidateDto[];
+  crossovers: JunctionCandidatesDto[];
+  warnings: { code: string; severity: string; message: string; junction: string | null }[];
+  blocking: { channelId: string; pointId: string; reason: string; code: string }[];
+  decisionLog: string;
+  intent: string;
+  baseConfigVersionId: string | null;
+  roundConfigVersionId: string | null;
+}
+
+/** What `POST /api/wizard/solve` sends. */
+export interface SolveRequest {
+  roundId?: string;
+  intent?: 'NewTuning' | 'ExistingPreset';
+  presetConfigVersionId?: string | null;
+  includeRearFill?: boolean;
+  subAdjustDb?: number;
+}

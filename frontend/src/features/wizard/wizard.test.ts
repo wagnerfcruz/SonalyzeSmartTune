@@ -19,8 +19,10 @@ const setup: Setup = { projectId: null, car: { channels: [channel], listeningPos
 const audio = { inDevice: 1, outDevice: 2, micChan: 0, loopChan: 1, outChan: -1, sampleRate: 96000 };
 afterEach(() => vi.unstubAllGlobals());
 
-it('percorre as seis etapas de configuração e captura na ordem', () => {
-  expect(steps.map(s => s.id)).toEqual(['topology','profile','listening','target','baseline','capture']);
+it('percorre as etapas de configuração, captura, resultados e folha na ordem', () => {
+  expect(steps.map(s => s.id)).toEqual([
+    'topology','profile','listening','target','baseline','capture','results','sheet'
+  ]);
 });
 it('orienta o mapa pelo para-brisa e mantém o ponto do passageiro indicado durante a captura', () => {
   const driver = renderToStaticMarkup(createElement(MicrophoneGuide, { point: 'p6', busy: false }));

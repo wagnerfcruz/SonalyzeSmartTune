@@ -4,7 +4,8 @@ import type { AudioSelection, SweepSettings } from '../measurement/sweepSettings
 import { CAR_SPEAKER_SEQUENCE } from '../measurement/speakerSequence';
 import { buildCaptureRequest } from '../measurement/sweepSettings';
 import type {
-  AbDto, BaselineRequest, Channel, Profile, ProfileSelection, Round, Setup, Target, Verdict, VerifyDto, VerifyRequest
+  AbDto, ApplyCandidateDto, ApplyCandidateRequest, BaselineRequest, Channel, ExportSheetDto, ExportSheetRequest,
+  Profile, ProfileSelection, Round, Setup, SolveDto, SolveRequest, Target, Verdict, VerifyDto, VerifyRequest
 } from './types';
 
 const base = 'http://127.0.0.1:5050/api';
@@ -67,6 +68,12 @@ export const wizardApi = {
       Canal: ch.channelId, Ponto: pointId, Rodada: round.id,
     }));
   },
+  solve: (input: SolveRequest, signal: AbortSignal) =>
+    request<SolveDto>('/wizard/solve', signal, JSON.stringify(input)),
+  exportSheet: (input: ExportSheetRequest, signal: AbortSignal) =>
+    request<ExportSheetDto>('/wizard/export', signal, JSON.stringify(input)),
+  applyCandidate: (input: ApplyCandidateRequest, signal: AbortSignal) =>
+    request<ApplyCandidateDto>('/wizard/apply-candidate', signal, JSON.stringify(input)),
   verify: (input: VerifyRequest, signal: AbortSignal) =>
     request<VerifyDto>('/verify', signal, JSON.stringify(input)),
   variantsAb: (roundId: string, appliedConfigVersionId: string, signal: AbortSignal) => {

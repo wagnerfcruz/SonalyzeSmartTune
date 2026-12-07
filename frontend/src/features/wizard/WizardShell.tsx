@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MeasurementDto } from '../../measurement/mapping';
 import { wizardApi } from '../../api/client';
-import type { ChannelConfig, Profile, ProfileSelection, Setup } from '../../api/types';
+import type { ChannelConfig, DspSheetDto, Profile, ProfileSelection, Setup, SolveDto } from '../../api/types';
 import { Stepper } from '../../components/ui/Stepper';
 import { Button } from '../../components/ui/Button';
 import type { AudioSelection, SweepSettings } from '../../measurement/sweepSettings';
@@ -9,6 +9,9 @@ import { BaselineStep } from './BaselineStep';
 import { CaptureStep } from './CaptureStep';
 import { ListeningStep } from './ListeningStep';
 import { ProfileStep } from './ProfileStep';
+import { ResultsStep } from './ResultsStep';
+import { SheetStep } from './SheetStep';
+import { toResultsInput } from './results';
 import { TargetStep } from './TargetStep';
 import { TopologyStep } from './TopologyStep';
 import { protocolProgress } from './protocolProgress';
@@ -42,12 +45,22 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
   const [target, setTarget] = useState(initial.target ?? flat);
   const [values, setValues] = useState<Record<string, ChannelConfig>>({});
   const [confirmed, confirm] = useState(initial.baseline?.note === 'Ausência de subsônico confirmada.');
+  const [solution, setSolution] = useState<SolveDto | null>(null);
+  const [driverSheet, setDriverSheet] = useState<DspSheetDto | null>(null);
+  const [exported, setExported] = useState<string | null>(null);
   const { run, busy, error } = useWizardRequest();
   const configs = useMemo(() => car.channels.map(ch => values[ch.channelId] ?? emptyConfig(ch.channelId)), [values, car.channels]);
   const progress = useMemo(() => protocolProgress(setup.baseline ? setup.car : car, setup.captures), [setup, car]);
   const next = () => setStep(n => n + 1);
   const current = steps[step];
   const duplicateOutput = new Set(car.channels.map(ch => ch.dspOutput)).size !== car.channels.length;
+
+  // The results screen solves the project once; the sheet screen shows the candidate the user applied.
+  function solveResults(signal: AbortSignal) {
+    return wizardApi.solve({ roundId: setup.round?.id, includeRearFill: true }, signal).then(dto => {
+      if (!signal.aborted) { setSolution(dto); setStep(6); }
+    });
+  }
 
   async function save(signal: AbortSignal) {
     if (!declared(car, configs, confirmed)) return;
@@ -65,11 +78,21 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
       }
       setProfile(p); setSelection(s); next();
     }} /> : step === 3 ? <TargetStep value={target} change={setTarget} next={next} /> :
+    step === 6 ? (solution
+      ? <ResultsStep solution={toResultsInput(solution)} busy={busy}
+          onApplied={sheet => { setDriverSheet(sheet); setExported(null); }} next={() => setStep(7)} />
+      : <p role="status">Resolvendo a solução…</p>) :
+    step === 7 ? (driverSheet
+      ? <SheetStep driver={driverSheet} both={null} driverLoss={solution?.presets[0]?.driverLoss ?? null}
+          busy={busy} onExported={result => setExported(result.configVersionId)} />
+      : <p role="alert">Aplique um candidato na etapa de resultados para gerar a folha.</p>) :
     step === 5 ? <>
       {setup.baseline && !canCapture(setup, true) ? <p role="alert">A captura inicial exige uma rodada da v0 com filtros declarados e a v0 ativa.</p> :
         !canCapture(setup, confirmed) ? <label><input type="checkbox" checked={confirmed} onChange={e => confirm(e.target.checked)} />
           Confirmo que nenhum subsônico está ativo no DSP</label> :
         <CaptureStep setup={setup} progress={progress} confirmed={confirmed} refresh={setSetup} onMeasured={onMeasured} audio={audio} settings={settings} />}
+      {progress.done === progress.required && progress.required > 0 &&
+        <Button variant="primary" disabled={busy} onClick={() => void run(solveResults)}>Ver os resultados</Button>}
     </> : <form onSubmit={e => { e.preventDefault(); if (step === 4) void run(save); else next(); }}>
       <fieldset disabled={busy} className="wizard-step">
         {step === 0 && <><TopologyStep car={car} change={updated => { setCar(updated); confirm(false); }} />
@@ -83,6 +106,8 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
       </fieldset>
     </form>}
     {error && <p role="alert">{error}</p>}
+    {exported && <p role="status">Folha exportada como {exported}.</p>}
     {step > 0 && !setup.baseline && <Button variant="ghost" disabled={busy} onClick={() => setStep(n => n - 1)}>Voltar</Button>}
+    {step > 5 && <Button variant="ghost" disabled={busy} onClick={() => setStep(n => n - 1)}>Voltar</Button>}
   </section>;
 }
