@@ -22,7 +22,11 @@ Capturar ruído periódico em streaming, controlar janela e sobreposição e acu
 
 Reusar `EqAutoTuner` e `EqBandFitter` com solos referenciados, MMM, dispersão espacial, alvo, banco existente e envelope da T20. Expor revisão e edição de PEQ por canal/par. Corrigir ressonâncias persistentes e diferenças L/R antes do ajuste tonal amplo. Restringir tipos, slots, convenções de Q, reserva e grade ao perfil. Quantizar os candidatos e recalcular a resposta complexa da cascata, a reserva e as junções afetadas.
 
+**Alinhamento final após o EQ.** Para cada proposta ou edição manual de PEQ que altere a resposta na banda de uma junção, repetir a busca de delay e polaridade com os filtros e ganhos efetivos do candidato, nos passos do DSP. Usar as capturas com referência temporal comum e os mesmos pontos e critérios das T10–12. Comparar com o alinhamento anterior já avaliado sob o novo EQ. Preservá-lo em caso de empate dentro da repetibilidade. Se uma via compartilhada mudar, conferir também suas outras junções antes de aceitar o conjunto. A folha e o arquivo da T25 devem usar a mesma revisão de EQ e alinhamento aceita pelo operador. A T18 confronta a previsão dessa revisão com a soma física após a aplicação.
+
 **Aceite.** Slots bloqueados sobrevivem à edição. Exercitar banco cheio, nulo não mínimo, filtros sobrepostos, Q RBJ/simétrico/clássico e taxas distintas de DSP e captura. Tanto o centro quanto as saias dos filtros devem respeitar a máscara de boost. Quando o orçamento impossibilitar melhora, devolver o banco atual e o motivo.
+
+Testar um PEQ na transição sub–midbass que desloque o melhor delay e verificar que a folha exporta o valor recalculado. Testar também uma edição que mantenha o alinhamento dentro da repetibilidade e preserve os valores anteriores. Nos dois casos, a previsão da T18 deve reproduzir a cadeia exportada.
 
 ### T23 — Refinamento v3.x sobre preset existente
 
@@ -51,6 +55,8 @@ Associar presets nivelados, posição, temporada, critério e identificadores da
 ### T27 — Copiloto e auditoria opcional
 
 Usar os resultados determinísticos e a escuta como entrada de um contrato JSON com revisão, IDs de candidato/base, banda, ponto, valores, unidades, evidências e incertezas. O parecer referencia IDs existentes, apresenta hipótese e sugere um teste discriminante. Um segundo modelo pode revisar divergências após a medição de controle.
+
+**Configuração proposta.** Oferecer os modos offline, copiloto e copiloto com revisor. No modo com revisão, permitir selecionar e testar o provedor e o modelo de cada papel de forma independente, inclusive de fornecedores diferentes. Para conexões por API, guardar as credenciais no cofre do sistema operacional. Vincular cada parecer ao provedor, modelo e revisão da sessão. A comparação numérica com o Python da skill tem escopo próprio na [proposta da Fase 3](FASE-3-ROADMAP.md).
 
 **Aceite.** Rejeitar parecer com revisão vencida ou evidência inexistente. O motor calcula todos os valores aplicáveis e completa o acerto também com o copiloto desligado. Comparar motor só, motor com um modelo e motor com revisão adicional em casos retidos. Medir hipóteses confirmadas por ensaio, remedições, tempo e custo por caso resolvido antes de adotar a segunda revisão.
 
