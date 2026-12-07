@@ -367,26 +367,26 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Fica nesta tarefa porque depende do `FrontJunctionRefiner`; rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 16.4, 25.1**
 
-- [ ] 13. Marco C — Curva-alvo e ganhos por canal
-  - [ ] 13.1 Implementar a `TargetCurve`
+- [x] 13. Marco C — Curva-alvo e ganhos por canal
+  - [x] 13.1 Implementar a `TargetCurve`
     - `backend/Resonalyze.Tuning/Level/TargetCurve.cs`: importação do `.txt` do REW por `FrequencyResponseTextFile` com recusa em português; curva paramétrica (plana + reforço de graves em 100 Hz + inclinação por década, 0 dB em 1 kHz); exportação no formato do REW; reamostragem na Grade_Log
     - _Requirements: 18.1, 18.2, 18.3, 18.10_
-  - [ ] 13.2 Implementar o `LevelPlanner`
+  - [x] 13.2 Implementar o `LevelPlanner`
     - Nível por Canal pela mediana dos pontos com `GainBalanceEngine.WeightedBandLevelDb`; ganhos só de corte com o maior em 0 dB, na faixa e no passo; equilíbrio L/R; sub sobre o alvo com ajuste em [−6, +6] dB; reavaliação das junções com avisos; tabela residual de 31 bandas por Canal e do sistema
     - _Requirements: 18.4, 18.5, 18.6, 18.7, 18.8, 18.9_
-  - [ ] 13.3 Integrar a curva-alvo e os níveis ao assistente e à API
+  - [x] 13.3 Integrar a curva-alvo e os níveis ao assistente e à API
     - Etapa de níveis no `TuningWizardService`; `POST /api/target/import`, `POST /api/target/parametric` e `GET /api/target/export` em `backend/Resonalyze.Api/Endpoints/TargetEndpoints.cs`
     - _Requirements: 18.1, 18.7, 18.10_
-  - [ ] 13.4 Escrever os testes de exemplo da curva-alvo e dos ganhos
+  - [x] 13.4 Escrever os testes de exemplo da curva-alvo e dos ganhos
     - Alvo sintético conhecido; arquivo ilegível e arquivo vazio recusados; reavaliação com aviso quando um ganho cria vale; nenhum ganho fora da faixa no carro sintético
     - _Requirements: 18.2, 18.7, 18.8, 18.11_
-  - [ ] 13.5 Escrever o teste de propriedade dos ganhos
+  - [x] 13.5 Escrever o teste de propriedade dos ganhos
     - **Property 34: Ganhos só de corte, na faixa e equilibrados**
     - **Validates: Requirements 18.4, 18.5, 18.6, 18.11**
-  - [ ] 13.6 Escrever o teste de propriedade da curva-alvo
+  - [x] 13.6 Escrever o teste de propriedade da curva-alvo
     - **Property 35: Curva-alvo paramétrica e texto do REW**
     - **Validates: Requirements 18.1, 18.3, 18.10, 18.12**
-  - [ ] 13.7 Escrever o teste de propriedade da tabela residual
+  - [x] 13.7 Escrever o teste de propriedade da tabela residual
     - **Property 36: Tabela de desvio residual**
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 18.9**
@@ -473,24 +473,24 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 22.3**
 
-- [ ] 18. Marco D — Verificação e A/B
-  - [ ] 18.1 Implementar o `VerificationService`
+- [x] 18. Marco D — Verificação e A/B
+  - [x] 18.1 Implementar o `VerificationService`
     - `backend/Resonalyze.Tuning/Verification/VerificationService.cs`: previsão das somas sub+MB L, sub+MB R, frente L+R e sistema com a versão aplicada; erro RMS e Vales por banda de junção; aprovação com até 1 dB; hipóteses de causa (valor digitado, polaridade, Rodada diferente e posição do microfone) ordenadas pela fração explicada
     - Comparar por ID de canal ou grupo e membros (inclusive L, R e ALL), além dos quatro SumKind. Conservar intenção, preset atual e versão bruta distintos, BaseConfigVersionId da variante e contexto do resultado na verificação/A/B.
     - _Requirements: 23.1, 23.2, 23.3, 25.2, 16.9, 21.10, 23.5_
-  - [ ] 18.2 Implementar o `VariantLeveler`
+  - [x] 18.2 Implementar o `VariantLeveler`
     - Nível 1/f de 100 Hz a 10 kHz pela mediana dos pontos; ajuste de corte no passo do perfil; resíduo informado; sempre as 3 melhores variantes
     - _Requirements: 23.4, 25.6_
-  - [ ] 18.3 Criar os endpoints e os painéis de verificação e A/B
+  - [x] 18.3 Criar os endpoints e os painéis de verificação e A/B
     - `POST /api/verify` e `GET /api/variants/ab` em `backend/Resonalyze.Api/Endpoints/VerifyEndpoints.cs`; `frontend/src/features/verify/VerifyPanel.tsx` (capturas guiadas das quatro somas, erro por junção e causas) e `AbPanel.tsx` (3 variantes com ajuste de nível)
     - _Requirements: 23.1, 23.3, 23.4_
-  - [ ] 18.4 Escrever os testes de exemplo da verificação com erros injetados
+  - [x] 18.4 Escrever os testes de exemplo da verificação com erros injetados
     - Um caso por tipo de erro (delay digitado 13,8 ms em vez de 1,38 ms, polaridade, Rodada com latência diferente e microfone em p3) e um caso correto, todos com capturas sintéticas pelo `FakeAudioBackend`
     - _Requirements: 23.1, 23.2, 23.3, 26.1_
-  - [ ] 18.5 Escrever o teste de propriedade da verificação
+  - [x] 18.5 Escrever o teste de propriedade da verificação
     - **Property 43: Verificação aprova dados consistentes e aponta a causa injetada**
     - **Validates: Requirements 23.2, 23.3, 25.2**
-  - [ ] 18.6 Escrever o teste de propriedade do nivelamento A/B
+  - [x] 18.6 Escrever o teste de propriedade do nivelamento A/B
     - **Property 44: Nivelamento A/B**
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 23.4, 25.6**
