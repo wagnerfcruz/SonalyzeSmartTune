@@ -27,15 +27,16 @@ public sealed record CandidateApplicationCase(
 /// </summary>
 public static class CandidateApplicationGenerators
 {
-    /// <summary>A generated application case.</summary>
-    public static Arbitrary<CandidateApplicationCase> Cases() => CaseGen().ToArbitrary();
+    /// <summary>A generated application case, its selector reaching past the last candidate so an unknown id is
+    /// exercised.</summary>
+    public static Arbitrary<CandidateApplicationCase> Cases() => CaseGen(allowUnknown: true).ToArbitrary();
 
-    private static Gen<CandidateApplicationCase> CaseGen() =>
+    internal static Gen<CandidateApplicationCase> CaseGen(bool allowUnknown) =>
         from count in Gen.Choose(1, 4)
         from labels in Gen.ListOf(count, LabelGen()).Select(list => list.ToArray())
         from confirm in Arb.Generate<bool>()
         from kind in Gen.Elements<PresetKind?>(null, PresetKind.Driver)
-        from selector in Gen.Choose(0, count + 1)
+        from selector in Gen.Choose(0, allowUnknown ? count + 1 : count - 1)
         let profile = DeviceProfile.FromPreset("steg-ss-dsp12")
         let solution = SolutionWith(labels)
         let expected = selector < count ? selector : -1
@@ -123,4 +124,16 @@ public static class CandidateApplicationGenerators
             null,
             "v0");
     }
+}
+
+/// <summary>
+/// The same cases, but the request always names a real candidate: for the property that compares the confirmed and the
+/// unconfirmed request on the very same candidate. FsCheck discovers one arbitrary per type per class, so the unknown id
+/// stays in its own generator above.
+/// </summary>
+public static class KnownCandidateApplicationGenerators
+{
+    /// <summary>A generated application case naming a real candidate.</summary>
+    public static Arbitrary<CandidateApplicationCase> Cases() =>
+        CandidateApplicationGenerators.CaseGen(allowUnknown: false).ToArbitrary();
 }

@@ -25,19 +25,23 @@ public sealed class CandidateApplicationPropertyTests
     [Property(MaxTest = 100, Arbitrary = new[] { typeof(CandidateApplicationGenerators) })]
     public void ACandidateIsAppliedExactlyWhenItHasNoSkipOrTheRequestConfirmsIt(CandidateApplicationCase sample)
     {
+        CandidateApplication application = CandidateApplicationResolver.Resolve(
+            sample.Solution, sample.Request, sample.Profile, "r1");
+
+        // A candidate the solution does not have is never applied, with or without the confirmation. The generated case
+        // says which it is, so the oracle is asserted rather than skipped: a case that stopped generating an unknown id
+        // would fail here instead of passing silently.
         if (sample.ExpectedIndex < 0)
         {
-            // A candidate the solution does not have is never applied, with or without the confirmation.
-            CandidateApplication missing = CandidateApplicationResolver.Resolve(
-                sample.Solution, sample.Request, sample.Profile, "r1");
-            Assert.False(missing.IsApplied);
-            Assert.Null(missing.Sheet);
-            Assert.False(string.IsNullOrWhiteSpace(missing.Message));
+            Assert.Null(CandidateApplicationResolver.Find(sample.Solution, sample.Request.CandidateId));
+            Assert.False(application.IsApplied);
+            Assert.Null(application.Sheet);
+            Assert.Equal(CandidateApplicationStatus.CandidateUnavailable, application.Status);
+            Assert.False(string.IsNullOrWhiteSpace(application.Message));
             return;
         }
 
-        CandidateApplication application = CandidateApplicationResolver.Resolve(
-            sample.Solution, sample.Request, sample.Profile, "r1");
+        Assert.NotNull(CandidateApplicationResolver.Find(sample.Solution, sample.Request.CandidateId));
 
         var candidate = sample.Solution.SubCandidates[sample.ExpectedIndex];
         bool labelled = candidate.CycleSkips.Any(skip => skip.IsCycleSkip);
@@ -70,14 +74,12 @@ public sealed class CandidateApplicationPropertyTests
     }
 
     /// <summary>A candidate with the label is never applied by a request that does not confirm it, and one without the
-    /// label never needs the confirmation — the two halves of the "if and only if".</summary>
-    [Property(MaxTest = 100, Arbitrary = new[] { typeof(CandidateApplicationGenerators) })]
+    /// label never needs the confirmation — the two halves of the "if and only if". Its generator always names a real
+    /// candidate; the unknown id is the first property's business.</summary>
+    [Property(MaxTest = 100, Arbitrary = new[] { typeof(KnownCandidateApplicationGenerators) })]
     public void TheConfirmationIsNeededExactlyForTheLabelledCandidates(CandidateApplicationCase sample)
     {
-        if (sample.ExpectedIndex < 0)
-        {
-            return;
-        }
+        Assert.InRange(sample.ExpectedIndex, 0, sample.Solution.SubCandidates.Count - 1);
 
         CandidateApplication unconfirmed = CandidateApplicationResolver.Resolve(
             sample.Solution, sample.Request with { ConfirmCycleSkip = false }, sample.Profile, "r1");
