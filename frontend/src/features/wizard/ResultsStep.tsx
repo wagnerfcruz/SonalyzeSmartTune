@@ -22,8 +22,8 @@ export function ResultsStep({
 }: {
   solution: ResultsInput;
   busy: boolean;
-  /** The sheet the applied candidate produced. */
-  onApplied: (sheet: DspSheetDto) => void;
+  /** The sheet the applied candidate produced, and the candidate and confirmation that produced it. */
+  onApplied: (sheet: DspSheetDto, rank: number, confirmed: boolean) => void;
   next: () => void;
 }) {
   const view = useMemo(() => resultsView(solution), [solution]);
@@ -36,7 +36,7 @@ export function ResultsStep({
         { candidateId: String(rank), confirmCycleSkip: confirmed, presetKind: 'Driver' }, signal);
       if (signal.aborted) return;
       setApplied(result);
-      if (result.sheet) onApplied(result.sheet);
+      if (result.sheet) onApplied(result.sheet, rank, confirmed);
     });
   }
 

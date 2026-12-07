@@ -47,6 +47,7 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
   const [confirmed, confirm] = useState(initial.baseline?.note === 'Ausência de subsônico confirmada.');
   const [solution, setSolution] = useState<SolveDto | null>(null);
   const [driverSheet, setDriverSheet] = useState<DspSheetDto | null>(null);
+  const [bothSheet, setBothSheet] = useState<DspSheetDto | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const { run, busy, error } = useWizardRequest();
   const configs = useMemo(() => car.channels.map(ch => values[ch.channelId] ?? emptyConfig(ch.channelId)), [values, car.channels]);
@@ -54,6 +55,14 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
   const next = () => setStep(n => n + 1);
   const current = steps[step];
   const duplicateOutput = new Set(car.channels.map(ch => ch.dspOutput)).size !== car.channels.length;
+
+  // The "Ambos" preset's sheet comes from the same candidate, applied to the two-seat preset; it records no version.
+  async function applyBoth(rank: number, confirmed: boolean, signal: AbortSignal) {
+    if (!solution?.presets.some(preset => preset.kind === 'Both')) return;
+    const both = await wizardApi.applyCandidate(
+      { candidateId: String(rank), confirmCycleSkip: confirmed, presetKind: 'Both' }, signal);
+    if (!signal.aborted) setBothSheet(both.sheet);
+  }
 
   // The results screen solves the project once; the sheet screen shows the candidate the user applied.
   function solveResults(signal: AbortSignal) {
@@ -80,10 +89,13 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
     }} /> : step === 3 ? <TargetStep value={target} change={setTarget} next={next} /> :
     step === 6 ? (solution
       ? <ResultsStep solution={toResultsInput(solution)} busy={busy}
-          onApplied={sheet => { setDriverSheet(sheet); setExported(null); }} next={() => setStep(7)} />
+          onApplied={(sheet, rank, confirmed) => {
+            setDriverSheet(sheet); setBothSheet(null); setExported(null);
+            void run(signal => applyBoth(rank, confirmed, signal));
+          }} next={() => setStep(7)} />
       : <p role="status">Resolvendo a solução…</p>) :
     step === 7 ? (driverSheet
-      ? <SheetStep driver={driverSheet} both={null} driverLoss={solution?.presets[0]?.driverLoss ?? null}
+      ? <SheetStep driver={driverSheet} both={bothSheet} driverLoss={solution?.presets[0]?.driverLoss ?? null}
           busy={busy} onExported={result => setExported(result.configVersionId)} />
       : <p role="alert">Aplique um candidato na etapa de resultados para gerar a folha.</p>) :
     step === 5 ? <>
