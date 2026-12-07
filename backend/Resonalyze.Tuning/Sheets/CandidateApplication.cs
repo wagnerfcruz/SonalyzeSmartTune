@@ -19,7 +19,10 @@ public enum CandidateApplicationStatus
     ConfirmationRequired = 2,
 
     /// <summary>The solution has no preset of the requested kind, so there is no sheet to apply the candidate to.</summary>
-    PresetUnavailable = 3
+    PresetUnavailable = 3,
+
+    /// <summary>The solution has no candidate with the requested id.</summary>
+    CandidateUnavailable = 4
 }
 
 /// <summary>
@@ -93,7 +96,7 @@ public static class CandidateApplicationResolver
         if (candidate is null)
         {
             return new CandidateApplication(
-                CandidateApplicationStatus.ConfirmationRequired,
+                CandidateApplicationStatus.CandidateUnavailable,
                 "O candidato solicitado não está na solução; escolha um dos candidatos apresentados.",
                 Sheet: null, Cycles: 0, SubLate: false);
         }

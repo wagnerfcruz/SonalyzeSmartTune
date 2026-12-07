@@ -79,12 +79,6 @@ public sealed record DspSheetRow(
 /// <param name="Rows">One line per channel, ordered by channel id.</param>
 public sealed record DspSheet(SheetContext Context, IReadOnlyList<DspSheetRow> Rows)
 {
-    /// <summary>The line for <paramref name="channelId"/>; null when the sheet has none.</summary>
-    public DspSheetRow? Row(string? channelId) =>
-        string.IsNullOrWhiteSpace(channelId)
-            ? null
-            : Rows.FirstOrDefault(row => string.Equals(row.ChannelId, channelId, StringComparison.Ordinal));
-
     /// <summary>A copy ordered by channel id, which is the order both formats write and read.</summary>
     public DspSheet Ordered() => this with
     {

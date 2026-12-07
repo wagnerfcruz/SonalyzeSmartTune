@@ -247,7 +247,7 @@ export interface ApplyCandidateRequest {
 
 /** What `POST /api/wizard/apply-candidate` answers. */
 export interface ApplyCandidateDto {
-  status: 'Applied' | 'AppliedWithConfirmation' | 'ConfirmationRequired' | 'PresetUnavailable';
+  status: 'Applied' | 'AppliedWithConfirmation' | 'ConfirmationRequired' | 'PresetUnavailable' | 'CandidateUnavailable';
   message: string;
   cycles: number;
   subLate: boolean;

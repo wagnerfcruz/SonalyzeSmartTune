@@ -133,8 +133,4 @@ public static class DspSheetBuilder
 
         return Array.AsReadOnly(metrics.ToArray());
     }
-
-    /// <summary>The sheet of the driver's preset, the one the user exports by default.</summary>
-    public static DspSheet? Driver(WizardSolution solution, DeviceProfile profile, string roundId) =>
-        Build(solution, PresetKind.Driver, profile, roundId);
 }
