@@ -84,7 +84,7 @@ export function ResultsStep({
         </tbody>
       </table>
     </Card>
-    <Card title="Diagnóstico e decisões">
+    <Card title="Registro de decisões">
       {view.logLines.length === 0
         ? <p role="status">A solução não registrou decisões.</p>
         : <ol className="wizard-log">
