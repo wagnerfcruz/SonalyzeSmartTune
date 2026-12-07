@@ -352,6 +352,65 @@ public sealed class TrunkBassDiagnosisEndpointTests
         Assert.NotEqual(LeakDetail(plain), LeakDetail(cutted));
     }
 
+    [Fact]
+    public void TheLeakCrossingIsMeasuredOnThePeqAppliedPairs()
+    {
+        // The leak's k factor, its point and its search band all follow the acoustic crossing. That crossing has to come
+        // from the SAME simulated pairs the magnitudes do — the ones carrying the declared PEQ. The regression this guards
+        // is subtle: the endpoint used to take the crossing from the solver's candidate, which is evaluated with the cut
+        // filters alone, so a PEQ that moves the magnitudes left the frequency (and with it k) describing the car without
+        // it. Reading the crossing from the candidate would make the two answers report the SAME frequency here.
+        DeclaredPeqBank cut = DeclaredPeqBank.Known(new[]
+        {
+            new DeclaredPeqSlot(1, PeqBandType.Peaking, 90.0, -9.0, 0.8, PeqQConvention.Rbj, false, "usuário")
+        });
+
+        TrunkBassDiagnosisDto plain = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), Baseline()).Result).Value!;
+        TrunkBassDiagnosisDto cutted = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(
+            WizardEndpoints.DiagnoseTrunkBass(new DiagnoseTrunkBassRequest(), Baseline(subPeq: cut)).Result).Value!;
+
+        // Both configurations cross somewhere inside the bass window; the frequency is reported so the assertion is on
+        // the value, not on a text that could change for another reason.
+        Assert.NotNull(plain.LeakCrossingHz);
+        Assert.NotNull(cutted.LeakCrossingHz);
+
+        // A −9 dB band at 90 Hz pushes the sub below the midbass earlier, so the crossing MOVES. If the endpoint were still
+        // anchoring on the solver's PEQ-free candidate, both answers would report the same frequency.
+        Assert.NotEqual(plain.LeakCrossingHz!.Value, cutted.LeakCrossingHz!.Value, 6);
+        Assert.True(
+            Math.Abs(cutted.LeakCrossingHz.Value - plain.LeakCrossingHz.Value) > 0.5,
+            $"o cruzamento não se moveu com o PEQ (sem PEQ {plain.LeakCrossingHz}, com PEQ {cutted.LeakCrossingHz})");
+
+        // And the leak's own anchor follows it: k = max(1, fx/65), the point at 100·k and the band at [125·k, 200·k].
+        AssertLeakAnchorFollowsCrossing(plain);
+        AssertLeakAnchorFollowsCrossing(cutted);
+    }
+
+    // The leak finding states the band's worst bin in Hz. That bin must sit inside [125·k, 200·k] with k from the
+    // reported crossing — the arithmetic the requirement fixes (Req. 15).
+    private static void AssertLeakAnchorFollowsCrossing(TrunkBassDiagnosisDto dto)
+    {
+        DiagnosisFindingDto? leak = dto.Findings.FirstOrDefault(finding => finding.Cause == DiagnosisCause.SubLeak);
+        if (leak is null || dto.LeakCrossingHz is not { } crossing)
+        {
+            return;
+        }
+
+        System.Text.RegularExpressions.Match match = System.Text.RegularExpressions.Regex.Match(
+            leak.Detail,
+            @"pior bin em ([\d,]+) Hz",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        Assert.True(match.Success, $"o achado de vazamento não informa o pior bin: {leak.Detail}");
+
+        // pt-BR: "." groups thousands and "," is the decimal separator.
+        double worstHz = double.Parse(
+            match.Groups[1].Value.Replace(".", string.Empty, StringComparison.Ordinal).Replace(',', '.'),
+            System.Globalization.CultureInfo.InvariantCulture);
+        double k = Math.Max(1.0, crossing / 65.0);
+        Assert.InRange(worstHz, 125.0 * k - 1.0, 200.0 * k + 1.0);
+    }
+
     // The Detail of the sub-level finding, which states the level over the levelled target (Req. 19.4).
     private static string SubLevelDetail(TrunkBassDiagnosisDto dto) =>
         dto.Findings.FirstOrDefault(finding => finding.Cause == DiagnosisCause.SubLevel)?.Detail ?? string.Empty;

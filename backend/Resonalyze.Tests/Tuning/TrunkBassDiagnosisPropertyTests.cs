@@ -98,24 +98,42 @@ public sealed class TrunkBassDiagnosisPropertyTests
             }
         }
 
-        // A clean run says so, and it is the ONLY finding when it appears: a real cause never travels beside it
-        // (Req. 19.13). The same holds for the run that could not verify anything — it is never a clean pass.
-        bool clean = findings.Any(finding => finding.Cause == DiagnosisCause.NoCauseFound);
-        if (clean)
+        // The EXPECTED terminal state travels with the input, so the property never has to infer it from the output. A
+        // case the generator built as "no reading at all" must come back NOT_VERIFIED — if production returned
+        // NO_CAUSE_FOUND instead, an assertion that looked at the output would skip exactly the branch that detects the
+        // swap. A case built as "one valid check, no cause" must come back NO_CAUSE_FOUND (Req. 19.13).
+        switch (sample.ExpectedTerminal)
         {
-            Assert.Single(findings);
-            Assert.Contains("Nenhuma causa encontrada", findings[0].Title);
-            Assert.Contains("Valores verificados", findings[0].Detail);
-        }
+            case TerminalExpectation.NotVerified:
+                Assert.Single(findings);
+                Assert.Equal(DiagnosisCause.NotVerified, findings[0].Cause);
+                Assert.DoesNotContain("Nenhuma causa encontrada", findings[0].Title);
+                Assert.DoesNotContain("Nada a ajustar", findings[0].Action);
+                // The count comes from the requirement, not from the engine's own constant.
+                Assert.Contains("0 de 9 verificações concluídas", findings[0].Action);
+                Assert.Contains("Refaça as capturas com referência de loopback", findings[0].Action);
+                break;
 
-        bool unverified = findings.Any(finding => finding.Cause == DiagnosisCause.NotVerified);
-        if (unverified)
-        {
-            Assert.Single(findings);
-            Assert.DoesNotContain("Nenhuma causa encontrada", findings[0].Title);
-            Assert.DoesNotContain("Nada a ajustar", findings[0].Action);
-            // The state names how many checks really ran — a factual zero, not a bare reassurance (Req. 19.11).
-            Assert.Contains($"0 de {TrunkBassDiagnosis.CheckCount} verificações concluídas", findings[0].Action);
+            case TerminalExpectation.CleanRun:
+                Assert.Single(findings);
+                Assert.Equal(DiagnosisCause.NoCauseFound, findings[0].Cause);
+                Assert.Contains("Nenhuma causa encontrada", findings[0].Title);
+                Assert.Contains("Valores verificados", findings[0].Detail);
+                Assert.Contains("1 de 9 verificações concluídas", findings[0].Action);
+                break;
+
+            case TerminalExpectation.Any:
+            default:
+                // The general draws: a terminal state, when it appears, is the ONLY finding — a real cause never travels
+                // beside it.
+                bool terminal = findings.Any(finding =>
+                    finding.Cause is DiagnosisCause.NoCauseFound or DiagnosisCause.NotVerified);
+                if (terminal)
+                {
+                    Assert.Single(findings);
+                }
+
+                break;
         }
 
         // The priority each finding carries is the design's own for its cause (Req. 19.12), checked against the
@@ -162,7 +180,7 @@ public sealed class TrunkBassDiagnosisPropertyTests
         Assert.Equal(DiagnosisCause.NotVerified, only.Cause);
         Assert.Equal(DesignPriority(only.Cause), only.Priority);
         Assert.Matches(Numeric, only.Action);
-        Assert.Contains($"0 de {TrunkBassDiagnosis.CheckCount} verificações concluídas", only.Action);
+        Assert.Contains("0 de 9 verificações concluídas", only.Action);
         Assert.Contains("Refaça as capturas com referência de loopback", only.Action);
     }
 
@@ -190,7 +208,7 @@ public sealed class TrunkBassDiagnosisPropertyTests
         Assert.Equal(DiagnosisCause.NoCauseFound, only.Cause);
         Assert.Equal(DesignPriority(only.Cause), only.Priority);
         Assert.Matches(Numeric, only.Action);
-        Assert.Contains($"1 de {TrunkBassDiagnosis.CheckCount} verificações concluídas", only.Action);
+        Assert.Contains("1 de 9 verificações concluídas", only.Action);
         Assert.Contains("sem atraso residual medido", only.Action);
     }
 
@@ -237,8 +255,23 @@ public sealed class TrunkBassDiagnosisPropertyTests
 /// <summary>A set of findings to order, drawn so ties in priority and in severity are common.</summary>
 public sealed record DiagnosisFindingCase(IReadOnlyList<DiagnosisFinding> Findings);
 
-/// <summary>The readings a diagnosis run takes, drawn around every threshold so both sides of each are exercised.</summary>
-public sealed record DiagnosisInputsCase(DiagnosisInputs Inputs);
+/// <summary>What a generated case MUST come back as, decided when the case is built and never inferred from the run's
+/// output. The general draws leave it <see cref="TerminalExpectation.Any"/>.</summary>
+public enum TerminalExpectation
+{
+    /// <summary>Any outcome is acceptable: the general draws.</summary>
+    Any = 0,
+
+    /// <summary>No check could be read: the run must answer NOT_VERIFIED, never a clean pass (Req. 19.13).</summary>
+    NotVerified = 1,
+
+    /// <summary>Exactly one check could be read and it passed: the run must answer NO_CAUSE_FOUND.</summary>
+    CleanRun = 2
+}
+
+/// <summary>The readings a diagnosis run takes, drawn around every threshold so both sides of each are exercised, plus the
+/// terminal state the case was built to produce.</summary>
+public sealed record DiagnosisInputsCase(DiagnosisInputs Inputs, TerminalExpectation ExpectedTerminal);
 
 /// <summary>The generators of Property 37.</summary>
 public static class DiagnosisGenerators
@@ -275,6 +308,15 @@ public static class DiagnosisGenerators
                 $"Ação com o valor {priorities[index]} a ajustar.")).ToArray())));
 
     public static Arbitrary<DiagnosisInputsCase> Inputs() => Arb.From(
+        // Two draws in six (one in three) are deliberate terminal scenarios; the rest are the general draws. The scenario
+        // is decided BEFORE the readings are drawn, and it fixes both what is fed and what must come back — so the
+        // property never has to guess the expectation from the run's own output.
+        from scenario in Gen.Frequency(new[]
+        {
+            Tuple.Create(1, Gen.Constant(TerminalExpectation.NotVerified)),
+            Tuple.Create(1, Gen.Constant(TerminalExpectation.CleanRun)),
+            Tuple.Create(4, Gen.Constant(TerminalExpectation.Any))
+        })
         from hasJunction in Arb.Generate<bool>()
         from currentShift in Gen.Choose(-40, 40)
         from bestShift in Gen.Choose(-40, 40)
@@ -285,14 +327,18 @@ public static class DiagnosisGenerators
         from leakPoint in Gen.Choose(-40, 0)
         from leakBand in Gen.Choose(-40, 0)
         from anchor in Gen.Elements(80.0, 100.0, 130.0, 160.0)
-        from subLevel in Gen.Choose(-60, 120)
+        // NULLABLE, and null is load-bearing: 0 dB is a VALID level reading, so a finite 0 would still count as a read
+        // check and the "zero verifications" case could never be drawn.
+        from subLevel in Gen.Choose(-60, 120).Select(value => (int?)value)
+        from subLevelPresent in Arb.Generate<bool>()
         from hasDistortion in Arb.Generate<bool>()
         from hd2 in Gen.Choose(0, 400)
         from hd4 in Gen.Choose(0, 40)
         from hd5 in Gen.Choose(0, 40)
         from thd in Gen.Choose(0, 400)
         from subsonic in Arb.Generate<bool>()
-        from slope in Gen.Choose(0, 400)
+        from slope in Gen.Choose(0, 400).Select(value => (int?)value)
+        from slopePresent in Arb.Generate<bool>()
         from rawDeficit in Gen.Choose(0, 150)
         from filteredDeficit in Gen.Choose(0, 150)
         from residual in Gen.Choose(0, 100)
@@ -303,13 +349,16 @@ public static class DiagnosisGenerators
             DiagnosisLocation.RobustJunctionPredicted,
             DiagnosisLocation.FrontalConfirmedByListening,
             DiagnosisLocation.Undetermined)
-        select new DiagnosisInputsCase(Build(
-            hasJunction, currentShift, bestShift, currentWidth, bestWidth, crossing,
-            hasLeak, leakPoint, leakBand, anchor, subLevel,
+        select Build(
+            scenario, hasJunction, currentShift, bestShift, currentWidth, bestWidth, crossing,
+            hasLeak, leakPoint, leakBand, anchor,
+            subLevelPresent ? subLevel : null,
             hasDistortion, hd2, hd4, hd5, thd,
-            subsonic, slope, rawDeficit, filteredDeficit, residual, residualUnavailable, targetCoverage, location)));
+            subsonic, slopePresent ? slope : null,
+            rawDeficit, filteredDeficit, residual, residualUnavailable, targetCoverage, location));
 
-    private static DiagnosisInputs Build(
+    private static DiagnosisInputsCase Build(
+        TerminalExpectation scenario,
         bool hasJunction,
         int currentShift,
         int bestShift,
@@ -320,14 +369,14 @@ public static class DiagnosisGenerators
         int leakPoint,
         int leakBand,
         double anchor,
-        int subLevel,
+        int? subLevel,
         bool hasDistortion,
         int hd2,
         int hd4,
         int hd5,
         int thd,
         bool subsonic,
-        int slope,
+        int? slope,
         int rawDeficit,
         int filteredDeficit,
         int residual,
@@ -381,20 +430,64 @@ public static class DiagnosisGenerators
         double residualMs = residualUnavailable ? double.NaN : residual / 10.0;
         string? residualReason = residualUnavailable ? "a fase não sustentou a leitura" : null;
 
-        return new DiagnosisInputs(
+        DiagnosisInputs inputs = new(
             Current: current,
             Best: best,
             Leak: leak,
-            SubLevelOverTargetDb: subLevel / 10.0,
+            SubLevelOverTargetDb: subLevel is { } level ? level / 10.0 : null,
             Distortion: distortion,
             SubsonicWarning: subsonic ? "Subsônico não declarado." : null,
-            SubsonicSlopeDbPerOctave: slope / 10.0,
+            SubsonicSlopeDbPerOctave: slope is { } slopeValue ? slopeValue / 10.0 : null,
             ResidualGroupDelayMs: residualMs,
             ResidualGroupDelayReason: residualReason,
             MidbassRawDb: raw,
             TargetDb: target,
             MidbassFilteredDb: filtered,
             Location: location);
+
+        return scenario switch
+        {
+            // "Zero verifications": every check is denied a reading. No junction, no leak, no level, no distortion, no
+            // subsonic warning or slope, and midbass curves whose band cannot be compared to the target. The level and the
+            // slope are set to null EXPLICITLY — 0 dB is a valid reading and would count as one.
+            TerminalExpectation.NotVerified => new DiagnosisInputsCase(
+                inputs with
+                {
+                    Current = null,
+                    Best = null,
+                    Leak = null,
+                    SubLevelOverTargetDb = null,
+                    Distortion = null,
+                    SubsonicWarning = null,
+                    SubsonicSlopeDbPerOctave = null,
+                    MidbassRawDb = Array.Empty<CurveValue>(),
+                    TargetDb = Array.Empty<double?>(),
+                    MidbassFilteredDb = Array.Empty<CurveValue>()
+                },
+                TerminalExpectation.NotVerified),
+
+            // "One valid check, no cause": only the width is read, and it passes. No best candidate (so no cycle skip), no
+            // leak, no level, no distortion, no subsonic, no midbass curves, and the residual unavailable.
+            TerminalExpectation.CleanRun => new DiagnosisInputsCase(
+                inputs with
+                {
+                    Current = new DiagnosisCandidate(3.0, 1.6, 70.0),
+                    Best = null,
+                    Leak = null,
+                    SubLevelOverTargetDb = null,
+                    Distortion = null,
+                    SubsonicWarning = null,
+                    SubsonicSlopeDbPerOctave = null,
+                    ResidualGroupDelayMs = double.NaN,
+                    ResidualGroupDelayReason = "a fase não sustentou a leitura",
+                    MidbassRawDb = Array.Empty<CurveValue>(),
+                    TargetDb = Array.Empty<double?>(),
+                    MidbassFilteredDb = Array.Empty<CurveValue>()
+                },
+                TerminalExpectation.CleanRun),
+
+            _ => new DiagnosisInputsCase(inputs, TerminalExpectation.Any)
+        };
     }
 
     /// <summary>How much of the midbass bands the target covers.</summary>

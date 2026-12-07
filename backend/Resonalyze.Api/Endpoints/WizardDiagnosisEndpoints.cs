@@ -33,12 +33,16 @@ public sealed record DiagnosisFindingDto(
 /// <param name="LocationStatement">The same, as the user reads it, in Portuguese.</param>
 /// <param name="ResidualGroupDelayMs">The residual delay available to the front, in ms; null when unavailable.</param>
 /// <param name="ResidualGroupDelayReason">Why it is unavailable, in Portuguese; null when it is available.</param>
+/// <param name="LeakCrossingHz">The acoustic crossing the leak reading is anchored at, in Hz, measured on the evaluated
+/// configuration's own simulated pairs — PEQ included. Null when the ways do not cross, in which case the reading falls
+/// back to the window's centre.</param>
 public sealed record TrunkBassDiagnosisDto(
     IReadOnlyList<DiagnosisFindingDto> Findings,
     string Location,
     string LocationStatement,
     double? ResidualGroupDelayMs,
-    string? ResidualGroupDelayReason);
+    string? ResidualGroupDelayReason,
+    double? LeakCrossingHz = null);
 
 /// <summary>Request body for <c>POST /api/wizard/diagnose-trunk-bass</c>.</summary>
 /// <param name="RoundId">The round whose captures are diagnosed; the project's latest when null.</param>
@@ -269,20 +273,31 @@ public static partial class WizardEndpoints
         // The sub's response through the chain the current version dials — its own filters, polarity, gain and delay, plus
         // the user's SubAdjustDb — so the level and the subsonic slope describe the configuration being evaluated and not
         // the bare plant (Req. 19.4).
-        List<PointSpectrum> subSpectra = SubSpectra(
+        //
+        // The spectra stay keyed by physical POINT, not only reduced to a median: the crossing the leak is anchored at has
+        // to be measured on pairs of the SAME microphone, and only then may each way collapse to its spatial median.
+        Dictionary<string, PointSpectrum> subByPoint = SubSpectra(
             project, documents, roundId, subPoints, profile, subConfig, request.SubAdjustDb);
-        IReadOnlyList<CurveValue> subRaw = MedianCurve(subSpectra);
+        IReadOnlyList<CurveValue> subRaw = MedianCurve(subByPoint.Values.ToList());
         IReadOnlyList<CurveValue> midbassRaw = MedianCurve(MidbassSpectra(
             project, documents, roundId, (leftSide, left, Config: (ChannelConfig?)null),
             (rightSide, right, Config: (ChannelConfig?)null), profile));
 
         // Each side's filtered midbass, kept apart as well as together: the leak reads the two SIDES and the worst one
         // decides, so one side's clean reading never hides the other's (Req. 19.5).
-        IReadOnlyList<CurveValue> leftFiltered = MedianCurve(SideSpectra(
-            project, documents, roundId, (leftSide, left, leftConfig), profile));
-        IReadOnlyList<CurveValue> rightFiltered = MedianCurve(SideSpectra(
-            project, documents, roundId, (rightSide, right, rightConfig), profile));
+        Dictionary<string, PointSpectrum> leftByPoint = SideSpectra(
+            project, documents, roundId, (leftSide, left, leftConfig), profile);
+        Dictionary<string, PointSpectrum> rightByPoint = SideSpectra(
+            project, documents, roundId, (rightSide, right, rightConfig), profile);
+        IReadOnlyList<CurveValue> leftFiltered = MedianCurve(leftByPoint.Values.ToList());
+        IReadOnlyList<CurveValue> rightFiltered = MedianCurve(rightByPoint.Values.ToList());
         IReadOnlyList<CurveValue> midbassFiltered = MedianOfTwo(leftFiltered, rightFiltered);
+
+        // The crossing is measured on the evaluated configuration's OWN simulated pairs, PEQ included. Taking it from the
+        // solver's candidate would mix two cars: the candidate is evaluated with the cut filters alone, so its crossing
+        // describes the car WITHOUT the bands the user dialled, while the magnitudes below describe the car WITH them —
+        // and k, the point and the search band all follow that frequency (Req. 13.1, 19.5).
+        double leakCrossingHz = CommonCrossingHz(subByPoint, leftByPoint, rightByPoint, JunctionClass.Bass);
 
         // The leak is read from the evaluated configuration's OWN curves, never from a candidate of the solver's top-N:
         // the solver is called with the filters alone, so its candidates carry no PEQ bank, and reusing one would report a
@@ -291,7 +306,7 @@ public static partial class WizardEndpoints
         LeakReading? leak = LeakAtCurrent(
             new[] { subRaw, subRaw },
             new[] { leftFiltered, rightFiltered },
-            current?.CrossingHz ?? double.NaN,
+            leakCrossingHz,
             JunctionClass.Bass);
 
         // Req. 19.14: the prediction is about the configuration being EVALUATED, so it reads that configuration's own
@@ -347,7 +362,8 @@ public static partial class WizardEndpoints
                 location.ToString(),
                 TrunkBassDiagnosis.LocationStatement(inputs),
                 Fn(solved.Top[0].ResidualGroupDelayMs),
-                solved.Top[0].ResidualGroupDelayReason),
+                solved.Top[0].ResidualGroupDelayReason,
+                Fn(leakCrossingHz)),
             JsonOptions,
             statusCode: StatusCodes.Status200OK);
     }
@@ -472,6 +488,94 @@ public static partial class WizardEndpoints
         return new LeakReading(worstPoint, worstBand, anchorHz, leaks, null);
     }
 
+    // The common acoustic crossing of the evaluated configuration, in Hz, measured the way the junction metrics measure it
+    // (Req. 13.1): at each frequency, over the pairs of the SAME physical point, the mean POWER of each way is taken,
+    // converted to dB, and the first descent through zero inside the bass crossing window is the crossing. The pairs are
+    // read BEFORE either way collapses to its spatial median — a median of magnitudes is not the magnitude of a pair, and
+    // reducing first would lose exactly the per-point pairs the crossing needs. NaN when the ways never cross; the caller
+    // then falls back to the window's centre.
+    private static double CommonCrossingHz(
+        IReadOnlyDictionary<string, PointSpectrum> subByPoint,
+        IReadOnlyDictionary<string, PointSpectrum> leftByPoint,
+        IReadOnlyDictionary<string, PointSpectrum> rightByPoint,
+        JunctionClass junction)
+    {
+        PointSpectrum? template = subByPoint.Values.FirstOrDefault();
+        if (template is null || template.Count == 0)
+        {
+            return double.NaN;
+        }
+
+        int count = template.Count;
+        var lowerPower = new double[count];
+        var upperPower = new double[count];
+        var pairCounts = new int[count];
+        foreach (IReadOnlyDictionary<string, PointSpectrum> side in new[] { leftByPoint, rightByPoint })
+        {
+            foreach ((string pointId, PointSpectrum mid) in side)
+            {
+                if (!subByPoint.TryGetValue(pointId, out PointSpectrum? sub))
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < count && i < sub.Count && i < mid.Count; i++)
+                {
+                    if (sub.Values[i] is not { } subValue || mid.Values[i] is not { } midValue)
+                    {
+                        continue;
+                    }
+
+                    double subSquare = subValue.Magnitude * subValue.Magnitude;
+                    double midSquare = midValue.Magnitude * midValue.Magnitude;
+                    if (!double.IsFinite(subSquare) || !double.IsFinite(midSquare))
+                    {
+                        continue;
+                    }
+
+                    lowerPower[i] += subSquare;
+                    upperPower[i] += midSquare;
+                    pairCounts[i]++;
+                }
+            }
+        }
+
+        var lower = new double[count];
+        var upper = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            bool usable = pairCounts[i] > 0 && lowerPower[i] > 0.0 && upperPower[i] > 0.0;
+            lower[i] = usable ? 10.0 * Math.Log10(lowerPower[i] / pairCounts[i]) : double.NaN;
+            upper[i] = usable ? 10.0 * Math.Log10(upperPower[i] / pairCounts[i]) : double.NaN;
+        }
+
+        int first = -1;
+        int last = -1;
+        for (int i = 0; i < count; i++)
+        {
+            double hz = template.FrequenciesHz[i];
+            if (hz < junction.CrossingWindow.Lo || hz > junction.CrossingWindow.Hi)
+            {
+                continue;
+            }
+
+            if (first < 0)
+            {
+                first = i;
+            }
+
+            last = i;
+        }
+
+        if (first < 0)
+        {
+            return double.NaN;
+        }
+
+        int? crossing = JunctionMetrics.CrossingIndex(lower, upper, first, last);
+        return crossing is { } index && index < count ? template.FrequenciesHz[index] : double.NaN;
+    }
+
     // The sub's magnitude over the midbass's at <paramref name="hz"/>, in dB; NaN where either has no reading.
     private static double SubMinusMidAt(
         IReadOnlyList<CurveValue> sub, IReadOnlyList<CurveValue> midbass, double hz)
@@ -495,12 +599,12 @@ public static partial class WizardEndpoints
         double subAdjustDb)
     {
         var spectra = SubSpectra(project, documents, roundId, points, profile, config, subAdjustDb);
-        return MedianCurve(spectra);
+        return MedianCurve(spectra.Values.ToList());
     }
 
     // The subwoofer's simulated spectra, one per usable point, on the diagnosis grid. The sub is mono, so its points are
     // shared by both sides; the leak still reads the two SIDES separately, through each side's own midbass points.
-    private static List<PointSpectrum> SubSpectra(
+    private static Dictionary<string, PointSpectrum> SubSpectra(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
@@ -528,16 +632,17 @@ public static partial class WizardEndpoints
                 RotationReferenceHz: (config.HighPass ?? config.LowPass)?.FrequencyHz ?? 0.0,
                 AllPass: config.AllPass);
 
-        var spectra = new List<PointSpectrum>(points.Count);
-        foreach (CaptureDocument capture in points.Values)
+        // Keyed by the canonical physical point, because the crossing pairs each way's reading at the SAME microphone.
+        var spectra = new Dictionary<string, PointSpectrum>(points.Count, StringComparer.Ordinal);
+        foreach ((string pointId, CaptureDocument capture) in points)
         {
             PointSpectrum? plant = PlantOf(
                 project, documents, roundId, capture, profile, DiagnosisGrid, out _);
             if (plant is not null)
             {
-                spectra.Add(chain is null
+                spectra[pointId] = chain is null
                     ? plant
-                    : ChainSimulator.Simulate(plant, chain, processorRate, law, bessel));
+                    : ChainSimulator.Simulate(plant, chain, processorRate, law, bessel);
             }
         }
 
@@ -569,12 +674,12 @@ public static partial class WizardEndpoints
         (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) left,
         (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) right,
         DeviceProfile profile) =>
-        SideSpectra(project, documents, roundId, left, profile)
-            .Concat(SideSpectra(project, documents, roundId, right, profile))
+        SideSpectra(project, documents, roundId, left, profile).Values
+            .Concat(SideSpectra(project, documents, roundId, right, profile).Values)
             .ToList();
 
     // One side's simulated midbass spectra on the diagnosis grid, through the chain that side's channel dials.
-    private static IReadOnlyList<PointSpectrum> SideSpectra(
+    private static Dictionary<string, PointSpectrum> SideSpectra(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
@@ -600,14 +705,14 @@ public static partial class WizardEndpoints
                 RotationReferenceHz: (way.Config.HighPass ?? way.Config.LowPass)?.FrequencyHz ?? 0.0,
                 AllPass: way.Config.AllPass);
 
-        var spectra = new List<PointSpectrum>(way.Side.Points.Count);
+        var spectra = new Dictionary<string, PointSpectrum>(way.Side.Points.Count, StringComparer.Ordinal);
         foreach (JunctionPoint point in way.Side.Points)
         {
             PointSpectrum plant = ReReadOnDiagnosisGrid(
                 project, documents, roundId, way.Channel.ChannelId, point, profile);
-            spectra.Add(chain is null
+            spectra[point.PointId] = chain is null
                 ? plant
-                : ChainSimulator.Simulate(plant, chain, processorRate, law, bessel));
+                : ChainSimulator.Simulate(plant, chain, processorRate, law, bessel);
         }
 
         return spectra;
