@@ -72,19 +72,27 @@ public static class CandidateApplicationResolver
     /// <summary>
     /// Resolves <paramref name="request"/> against <paramref name="solution"/>. The candidate is looked up by its id in
     /// the solution's subwoofer candidates; a candidate without the label is applied, and one with the label needs
-    /// <see cref="CandidateApplicationRequest.ConfirmCycleSkip"/>.
+    /// <see cref="CandidateApplicationRequest.ConfirmCycleSkip"/>. The applied sheet is the chosen candidate's own
+    /// (Req. 21.3), not the best one's.
     /// </summary>
+    /// <param name="solution">The solution the candidate came from.</param>
+    /// <param name="request">What the user asked for.</param>
+    /// <param name="profile">The device profile.</param>
+    /// <param name="roundId">The round the readings came from.</param>
+    /// <param name="subwooferChannelId">The project's subwoofer channel, so the candidate's polarity and phase controls land
+    /// on the right row; null when the caller does not know it.</param>
     /// <exception cref="ArgumentNullException"><paramref name="solution"/> or <paramref name="profile"/> is null.</exception>
     public static CandidateApplication Resolve(
-        WizardSolution solution, CandidateApplicationRequest request, DeviceProfile profile, string roundId)
+        WizardSolution solution, CandidateApplicationRequest request, DeviceProfile profile, string roundId,
+        string? subwooferChannelId = null)
     {
         ArgumentNullException.ThrowIfNull(solution);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(profile);
 
         PresetKind kind = request.PresetKind ?? PresetKind.Driver;
-        DspSheet? sheet = DspSheetBuilder.Build(solution, kind, profile, roundId);
-        if (sheet is null)
+        DspSheet? presetSheet = DspSheetBuilder.Build(solution, kind, profile, roundId);
+        if (presetSheet is null)
         {
             return new CandidateApplication(
                 CandidateApplicationStatus.PresetUnavailable,
@@ -92,7 +100,8 @@ public static class CandidateApplicationResolver
                 Sheet: null, Cycles: 0, SubLate: false);
         }
 
-        SubCandidate? candidate = Find(solution, request.CandidateId);
+        int rank = RankOf(solution, request.CandidateId);
+        SubCandidate? candidate = rank > 0 ? solution.SubCandidates[rank - 1] : null;
         if (candidate is null)
         {
             return new CandidateApplication(
@@ -100,6 +109,9 @@ public static class CandidateApplicationResolver
                 "O candidato solicitado não está na solução; escolha um dos candidatos apresentados.",
                 Sheet: null, Cycles: 0, SubLate: false);
         }
+
+        DspSheet sheet = DspSheetBuilder.Applied(solution, kind, profile, roundId, candidate, rank, subwooferChannelId)
+            ?? presetSheet;
 
         CycleSkip label = FirstSkip(candidate);
         if (!label.IsCycleSkip)
@@ -124,6 +136,36 @@ public static class CandidateApplicationResolver
             Sheet: null, label.Cycles, label.SubLate);
     }
 
+    /// <summary>The 1-based rank of the candidate <paramref name="candidateId"/> names, or 0 when the solution has none.
+    /// A candidate is named by its position in the solution's list (the rank the result shows) or by the stable id
+    /// <see cref="CandidateIdOf"/> gives it.</summary>
+    public static int RankOf(WizardSolution solution, string? candidateId)
+    {
+        ArgumentNullException.ThrowIfNull(solution);
+        if (string.IsNullOrWhiteSpace(candidateId))
+        {
+            return solution.SubCandidates.Count > 0 ? 1 : 0;
+        }
+
+        if (int.TryParse(candidateId, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int rank) &&
+            rank >= 1 && rank <= solution.SubCandidates.Count)
+        {
+            return rank;
+        }
+
+        for (int i = 0; i < solution.SubCandidates.Count; i++)
+        {
+            if (string.Equals(CandidateIdOf(solution, solution.SubCandidates[i], i + 1), candidateId,
+                    StringComparison.Ordinal))
+            {
+                return i + 1;
+            }
+        }
+
+        return 0;
+    }
+
     /// <summary>The Salto_de_Ciclo label of <paramref name="candidate"/>, or <see cref="CycleSkip.None"/> when it has
     /// none.</summary>
     public static CycleSkip FirstSkip(SubCandidate candidate)
@@ -140,44 +182,16 @@ public static class CandidateApplicationResolver
         return CycleSkip.None;
     }
 
-    /// <summary>The subwoofer candidate <paramref name="candidateId"/> names, or null when the solution has none. A
-    /// candidate is named by its 1-based position in the solution's list (the rank the result shows) or by the stable id
-    /// <see cref="CandidateIdOf"/> gives it.</summary>
+    /// <summary>The subwoofer candidate <paramref name="candidateId"/> names, or null when the solution has none.</summary>
     public static SubCandidate? Find(WizardSolution solution, string? candidateId)
     {
         ArgumentNullException.ThrowIfNull(solution);
-        if (string.IsNullOrWhiteSpace(candidateId))
-        {
-            return solution.SubCandidates.FirstOrDefault();
-        }
-
-        if (int.TryParse(candidateId, System.Globalization.NumberStyles.Integer,
-                System.Globalization.CultureInfo.InvariantCulture, out int rank) &&
-            rank >= 1 && rank <= solution.SubCandidates.Count)
-        {
-            return solution.SubCandidates[rank - 1];
-        }
-
-        for (int i = 0; i < solution.SubCandidates.Count; i++)
-        {
-            if (string.Equals(CandidateIdOf(solution, solution.SubCandidates[i], i + 1), candidateId,
-                    StringComparison.Ordinal))
-            {
-                return solution.SubCandidates[i];
-            }
-        }
-
-        return null;
+        int rank = RankOf(solution, candidateId);
+        return rank == 0 ? null : solution.SubCandidates[rank - 1];
     }
 
     /// <summary>The stable id of the candidate at <paramref name="rank"/> in <paramref name="solution"/>'s list: the
     /// solution id, the rank and the front shift, so two candidates never share one.</summary>
-    public static string CandidateIdOf(WizardSolution solution, SubCandidate candidate, int rank)
-    {
-        ArgumentNullException.ThrowIfNull(solution);
-        ArgumentNullException.ThrowIfNull(candidate);
-        return string.Create(
-            System.Globalization.CultureInfo.InvariantCulture,
-            $"{solution.SolutionId}/sub-{rank}/shift{candidate.FrontShiftTicks}");
-    }
+    public static string CandidateIdOf(WizardSolution solution, SubCandidate candidate, int rank) =>
+        DspSheetBuilder.CandidateIdOf(solution, candidate, rank);
 }

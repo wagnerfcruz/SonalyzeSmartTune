@@ -82,6 +82,86 @@ public static class DspSheetBuilder
             CultureInfo.InvariantCulture, $"{solution.SolutionId}/{kind.ToString().ToLowerInvariant()}");
     }
 
+    /// <summary>
+    /// The sheet of the candidate the user applied (Req. 21.3): the preset's sheet rebased onto
+    /// <paramref name="candidate"/>, so the values the user dials are the ones the candidate proposes. The front's delays
+    /// move by the difference between the candidate's shift and the best one's, and the subwoofer takes the candidate's
+    /// polarity and phase controls; the gains stay the level planner's, which are the ones the preset was levelled with.
+    /// </summary>
+    /// <param name="solution">The solution the candidate came from.</param>
+    /// <param name="kind">Which preset's sheet to rebase.</param>
+    /// <param name="profile">The device profile.</param>
+    /// <param name="roundId">The round the readings came from.</param>
+    /// <param name="candidate">The candidate the user chose.</param>
+    /// <param name="rank">Its 1-based rank, as the result and the application name it.</param>
+    /// <param name="subwooferChannelId">The project's subwoofer channel; null leaves the rows as the preset built them.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="solution"/>, <paramref name="profile"/> or
+    /// <paramref name="candidate"/> is null.</exception>
+    public static DspSheet? Applied(
+        WizardSolution solution,
+        PresetKind kind,
+        DeviceProfile profile,
+        string roundId,
+        SubCandidate candidate,
+        int rank,
+        string? subwooferChannelId)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+
+        DspSheet? sheet = Build(solution, kind, profile, roundId);
+        if (sheet is null)
+        {
+            return null;
+        }
+
+        SheetContext context = sheet.Context with { CandidateId = CandidateIdOf(solution, candidate, rank) };
+        if (string.IsNullOrWhiteSpace(subwooferChannelId))
+        {
+            return new DspSheet(context, sheet.Rows);
+        }
+
+        int reference = solution.SubCandidates.Count > 0
+            ? solution.SubCandidates[0].FrontShiftTicks
+            : candidate.FrontShiftTicks;
+        int delta = candidate.FrontShiftTicks - reference;
+
+        var rows = new List<DspSheetRow>(sheet.Rows.Count);
+        foreach (DspSheetRow row in sheet.Rows)
+        {
+            if (string.Equals(row.ChannelId, subwooferChannelId, StringComparison.Ordinal))
+            {
+                rows.Add(row with
+                {
+                    Invert = candidate.SubInvert,
+                    RotationDegrees = profile.CanProposeRotation ? candidate.RotationDegrees : null,
+                    AllPass = profile.CanProposeAllPass ? candidate.AllPass : null
+                });
+                continue;
+            }
+
+            if (delta == 0)
+            {
+                rows.Add(row);
+                continue;
+            }
+
+            // The front's own delay plus the candidate's shift, back on the device's grid.
+            int ticks = profile.Grid.ToDelayTicks(row.DelayMs) + delta;
+            rows.Add(row with { DelayMs = profile.Grid.DelayMs(ticks), DelayCm = profile.Grid.DelayCm(ticks) });
+        }
+
+        return new DspSheet(context, Array.AsReadOnly(rows.OrderBy(row => row.ChannelId, StringComparer.Ordinal).ToArray()));
+    }
+
+    /// <summary>The stable id of the candidate at <paramref name="rank"/>, as the application route accepts it.</summary>
+    public static string CandidateIdOf(WizardSolution solution, SubCandidate candidate, int rank)
+    {
+        ArgumentNullException.ThrowIfNull(solution);
+        ArgumentNullException.ThrowIfNull(candidate);
+        return string.Create(
+            CultureInfo.InvariantCulture, $"{solution.SolutionId}/sub-{rank}/shift{candidate.FrontShiftTicks}");
+    }
+
     /// <summary>The metrics of <paramref name="preset"/>: the worst junction's readings with their units, or the reason a
     /// reading is unavailable.</summary>
     public static IReadOnlyList<SheetMetric> Metrics(Preset preset, DeviceProfile profile)

@@ -159,6 +159,33 @@ public sealed class SheetEndpointTests
     }
 
     [Fact]
+    public void TheAppliedSheetCarriesTheChosenCandidatesShiftAndId()
+    {
+        // The second candidate shifts the front by 276 ticks (2.76 ms) past the best one; the sheet the user dials must
+        // carry that shift, not the best candidate's, and must say which candidate it came from (Req. 21.3).
+        var result = WizardEndpoints.ApplyCandidate(
+            new ApplyCandidateRequest(CandidateId: "2", ConfirmCycleSkip: true), Session(), ports: null, solve: Canned);
+
+        DspSheetDto sheet = Assert.IsType<JsonHttpResult<ApplyCandidateDto>>(result.Result).Value!.Sheet!;
+        Assert.Equal("sol-0123456789abcdef/sub-2/shift276", sheet.Context.CandidateId);
+
+        var rows = sheet.Rows.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        Assert.Equal(1.38 + 2.76, rows["mb-l"].DelayMs, precision: 6);
+        Assert.Equal(2.05 + 2.76, rows["tw-l"].DelayMs, precision: 6);
+        Assert.Equal("4,14", rows["mb-l"].DelayMsText);
+        // The subwoofer stays at 0 ms and takes the candidate's polarity.
+        Assert.Equal(0.0, rows["sub"].DelayMs);
+        Assert.True(rows["sub"].PolarityDegrees is 0 or 180);
+
+        // The first candidate has no shift, so its sheet is the preset's own.
+        DspSheetDto best = Assert.IsType<JsonHttpResult<ApplyCandidateDto>>(
+            WizardEndpoints.ApplyCandidate(
+                new ApplyCandidateRequest(CandidateId: "1"), Session(), ports: null, solve: Canned).Result).Value!.Sheet!;
+        Assert.Equal("sol-0123456789abcdef/sub-1/shift0", best.Context.CandidateId);
+        Assert.Equal(1.38, best.Rows.Single(row => row.ChannelId == "mb-l").DelayMs, precision: 6);
+    }
+
+    [Fact]
     public void AnUnknownCandidateIsRefused()
     {
         var result = WizardEndpoints.ApplyCandidate(

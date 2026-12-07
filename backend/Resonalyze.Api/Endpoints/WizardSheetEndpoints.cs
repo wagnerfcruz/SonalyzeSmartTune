@@ -272,7 +272,8 @@ public static partial class WizardEndpoints
             solution,
             new CandidateApplicationRequest(request.CandidateId, request.ConfirmCycleSkip, kind),
             snapshot.Profile,
-            roundId);
+            roundId,
+            SubwooferChannelOf(snapshot.Car));
 
         if (application.Status == CandidateApplicationStatus.PresetUnavailable)
         {
@@ -345,6 +346,21 @@ public static partial class WizardEndpoints
                 condition.Quantity,
                 Array.AsReadOnly(metrics.ToArray())),
             Array.AsReadOnly(rows.ToArray()));
+    }
+
+    /// <summary>The project's subwoofer channel, or null when the car has none.</summary>
+    public static string? SubwooferChannelOf(CarSetup car)
+    {
+        ArgumentNullException.ThrowIfNull(car);
+        foreach (ChannelSetup channel in car.Channels)
+        {
+            if (channel.Role == ChannelRole.Subwoofer)
+            {
+                return channel.ChannelId;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Parses the preset kind text, accepting only the two names the enum defines.</summary>
