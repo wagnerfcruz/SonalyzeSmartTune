@@ -7,6 +7,7 @@ import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { nextCapture } from './nextCapture';
+import { MicrophoneGuide } from './MicrophoneGuide';
 import { pointDescriptions } from './pointDescriptions';
 import type { PointId } from './pointDescriptions';
 import type { Progress, Slot } from './protocolProgress';
@@ -52,6 +53,24 @@ export function CaptureStep({ setup, progress, confirmed, audio, settings, refre
     if (measurement && !signal.aborted) onMeasured(measurement);
   }
   return <>
+    {!next && <p role="status">Todos os pontos obrigatórios estão aprovados.</p>}
+    {result && <CaptureResult result={result} channel={setup.car.channels.find(ch => ch.channelId === result.channelId)?.displayName} />}
+    {slot && <Card title={slot.channel.displayName + ' · ' + slot.pointId}>
+      {!importing && <MicrophoneGuide key={slot.pointId} point={slot.pointId} busy={busy} />}
+      <fieldset disabled={busy}><legend>Origem da captura</legend>
+        <label><input type="radio" checked={!importing} onChange={() => setImporting(false)} /> Captura nativa</label>
+        <label><input type="radio" checked={importing} onChange={() => setImporting(true)} /> Importação REW</label>
+        {importing ? <>
+          <p>Selecione a medição feita neste ponto. {pointDescriptions[slot.pointId]}</p>
+          <label>IR exportada em texto<input key={slot.channel.channelId + slot.pointId + String(resultId)} type="file" accept=".txt,text/plain"
+            onChange={e => setFile(e.target.files?.[0] ?? null)} /></label>
+        </> : <p>Deixe somente a saída {slot.channel.dspOutput} do DSP aberta para medir {slot.channel.displayName}.</p>}
+      </fieldset>
+      <Button variant="primary" disabled={busy || !ready || (importing && !file)} onClick={() => void run(capture)}>
+        {busy ? 'Aguarde…' : captureAction(slot.latest?.quality, importing)}
+      </Button>
+    </Card>}
+    {error && <p role="alert">{error}</p>}
     <div className="wizard-grid">
       {progress.rows.map(row => <Card key={row.channel.channelId} title={row.channel.displayName}
         actions={<Badge>{row.done} de {row.required}</Badge>}>
@@ -65,22 +84,6 @@ export function CaptureStep({ setup, progress, confirmed, audio, settings, refre
         })}</div>
       </Card>)}
     </div>
-    {!next && <p role="status">Todos os pontos obrigatórios estão aprovados.</p>}
-    {result && <CaptureResult result={result} channel={setup.car.channels.find(ch => ch.channelId === result.channelId)?.displayName} />}
-    {slot && <Card title={slot.channel.displayName + ' · ' + slot.pointId}>
-      <p>{pointDescriptions[slot.pointId]}</p>
-      <fieldset disabled={busy}><legend>Origem da captura</legend>
-        <label><input type="radio" checked={!importing} onChange={() => setImporting(false)} /> Captura nativa</label>
-        <label><input type="radio" checked={importing} onChange={() => setImporting(true)} /> Importação REW</label>
-        {importing ? <label>IR exportada em texto<input key={slot.channel.channelId + slot.pointId + String(resultId)} type="file" accept=".txt,text/plain"
-          onChange={e => setFile(e.target.files?.[0] ?? null)} /></label> :
-          <p>Deixe somente a saída {slot.channel.dspOutput} do DSP aberta para medir {slot.channel.displayName}.</p>}
-      </fieldset>
-      <Button variant="primary" disabled={busy || !ready || (importing && !file)} onClick={() => void run(capture)}>
-        {busy ? 'Aguarde…' : captureAction(slot.latest?.quality, importing)}
-      </Button>
-    </Card>}
-    {error && <p role="alert">{error}</p>}
     <Button disabled={busy} onClick={() => void run(async signal => {
       const current = await wizardApi.setup(signal);
       if (!signal.aborted) refresh(current);

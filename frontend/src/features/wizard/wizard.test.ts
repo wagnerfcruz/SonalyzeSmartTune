@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CaptureStep } from './CaptureStep';
+import { MicrophoneGuide } from './MicrophoneGuide';
 import { wizardApi } from '../../api/client';
 import type { Channel, Setup, Status } from '../../api/types';
 import { canCapture, emptyConfig, steps } from './setup';
@@ -20,6 +21,15 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('percorre as seis etapas de configuração e captura na ordem', () => {
   expect(steps.map(s => s.id)).toEqual(['topology','profile','listening','target','baseline','capture']);
+});
+it('orienta o mapa pelo para-brisa e mantém o ponto do passageiro indicado durante a captura', () => {
+  const driver = renderToStaticMarkup(createElement(MicrophoneGuide, { point: 'p6', busy: false }));
+  const markers = Array.from(driver.matchAll(/class="mic-guide-point"[^>]*>(p\d)<\/span>/g), match => match[1]);
+  expect(markers).toEqual(['p2', 'p1', 'p6', 'p3', 'p5', 'p7', 'p4', 'p9', 'p8']);
+  const passenger = renderToStaticMarkup(createElement(MicrophoneGuide, { point: 'pa1', busy: true }));
+  expect(passenger).toContain('data-current="true" data-highlight="false">pa1');
+  expect(passenger).toContain('orelha esquerda do passageiro');
+  expect(passenger).not.toContain('data-highlight="true"');
 });
 it.each<[Status, string]>([['Passed', 'ok'], ['Warning', 'warn'], ['Failed', 'fail'], ['NotEvaluated', 'neutral']])(
   'mostra a cor do veredito %s', (status, tone) => expect(verdictBadge({ overall: status, checks: [] }).tone).toBe(tone));

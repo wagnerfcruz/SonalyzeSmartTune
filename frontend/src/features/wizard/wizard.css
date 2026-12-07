@@ -41,3 +41,31 @@
 .wizard [role=alert] { color: var(--color-fail); }
 .wizard .ui-button { justify-self: start; }
 .wizard .ui-stepper { flex-wrap: wrap; }
+
+.mic-guide { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+.mic-guide-copy { flex: 1 1 20ch; display: grid; gap: var(--space-2); max-width: 48ch; }
+.mic-guide-copy summary { cursor: pointer; color: var(--color-accent); }
+.mic-guide-copy details p { margin-top: var(--space-2); }
+.mic-guide-map { display: grid; justify-items: center; gap: var(--space-1); color: var(--color-text-dim); }
+.mic-guide-head {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-content: center;
+  justify-items: center;
+  width: 9em;
+  height: 9em;
+  padding: var(--space-2);
+  box-sizing: border-box;
+  border: 1px solid var(--color-text-dim);
+  border-radius: 48%;
+  background: var(--color-surface-sunken);
+}
+.mic-guide-point { display: grid; place-items: center; width: 2em; height: 2em; border-radius: 50%; }
+.mic-guide-point[data-current=true] { background: var(--color-accent); color: var(--color-bg); font-weight: 700; }
+@media (prefers-reduced-motion: no-preference) {
+  .mic-guide-point[data-highlight=true] { animation: mic-guide-highlight 900ms ease-out 2; }
+}
+@keyframes mic-guide-highlight {
+  from { outline: 2px solid var(--color-accent); outline-offset: 0; }
+  to { outline: 2px solid transparent; outline-offset: 5px; }
+}
