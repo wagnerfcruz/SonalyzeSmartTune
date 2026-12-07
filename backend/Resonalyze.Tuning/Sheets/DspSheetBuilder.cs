@@ -88,6 +88,12 @@ public static class DspSheetBuilder
     /// move by the difference between the candidate's shift and the best one's, and the subwoofer takes the candidate's
     /// polarity and phase controls; the gains stay the level planner's, which are the ones the preset was levelled with.
     /// </summary>
+    /// <remarks>
+    /// The shift is rebased on the solution's first candidate, which is the one every preset's sheet was built from: the
+    /// bass selection builds each preset from its own first applicable candidate, and the solution carries the driver's.
+    /// For "Ambos", whose solve reads extra points, a differently ordered candidate set would shift the front by that
+    /// difference; the preset's own sheet does not record its reference shift, so this is the honest approximation.
+    /// </remarks>
     /// <param name="solution">The solution the candidate came from.</param>
     /// <param name="kind">Which preset's sheet to rebase.</param>
     /// <param name="profile">The device profile.</param>
