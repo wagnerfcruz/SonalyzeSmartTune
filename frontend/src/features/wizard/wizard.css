@@ -84,6 +84,7 @@
 .wizard-metrics dd { margin: 0; font-variant-numeric: tabular-nums; }
 .wizard-metric-unavailable dd { color: var(--color-text-dim); font-style: italic; }
 .wizard-hint { color: var(--color-text-dim); margin: 0; }
+.wizard-log { margin: 0; padding-left: 1.2em; display: grid; gap: var(--space-1); color: var(--color-text-dim); }
 .wizard-warnings { color: var(--color-warn, #ffb74d); margin: 0; padding-left: 1.2em; }
 .wizard-dialog-backdrop {
   position: fixed; inset: 0; display: grid; place-items: center;

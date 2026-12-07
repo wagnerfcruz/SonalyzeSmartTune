@@ -84,6 +84,13 @@ export function ResultsStep({
         </tbody>
       </table>
     </Card>
+    <Card title="Diagnóstico e decisões">
+      {view.logLines.length === 0
+        ? <p role="status">A solução não registrou decisões.</p>
+        : <ol className="wizard-log">
+            {view.logLines.map((line, index) => <li key={index}>{line}</li>)}
+          </ol>}
+    </Card>
     {applied && <p role="status">{applied.message}</p>}
     {error && <p role="alert">{error}</p>}
     <button type="button" className="ui-button ui-button-primary" onClick={next}>Ver a folha do STEG</button>
