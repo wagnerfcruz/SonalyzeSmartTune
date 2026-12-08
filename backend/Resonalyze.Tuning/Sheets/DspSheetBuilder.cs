@@ -100,7 +100,8 @@ public static class DspSheetBuilder
     /// <param name="roundId">The round the readings came from.</param>
     /// <param name="candidate">The candidate the user chose.</param>
     /// <param name="rank">Its 1-based rank, as the result and the application name it.</param>
-    /// <param name="subwooferChannelId">The project's subwoofer channel; null leaves the rows as the preset built them.</param>
+    /// <param name="car">The project's channels, so the shift reaches the front and the subwoofer takes the candidate's
+    /// polarity and phase; null leaves the rows as the preset built them.</param>
     /// <exception cref="ArgumentNullException"><paramref name="solution"/>, <paramref name="profile"/> or
     /// <paramref name="candidate"/> is null.</exception>
     public static DspSheet? Applied(
@@ -110,7 +111,7 @@ public static class DspSheetBuilder
         string roundId,
         SubCandidate candidate,
         int rank,
-        string? subwooferChannelId)
+        CarSetup? car)
     {
         ArgumentNullException.ThrowIfNull(candidate);
 
@@ -121,7 +122,8 @@ public static class DspSheetBuilder
         }
 
         SheetContext context = sheet.Context with { CandidateId = CandidateIdOf(solution, candidate, rank) };
-        if (string.IsNullOrWhiteSpace(subwooferChannelId))
+        string? subwooferChannelId = SubwooferChannelOf(car);
+        if (subwooferChannelId is null)
         {
             return new DspSheet(context, sheet.Rows);
         }
@@ -145,7 +147,10 @@ public static class DspSheetBuilder
                 continue;
             }
 
-            if (delta == 0)
+            // The candidate's shift belongs to the front block: the rear fill keeps the delay the rear planner gave it
+            // (Req. 17), and a channel the project does not have stays as the preset built it.
+            if (delta == 0 || RoleOf(car, row.ChannelId) is not (ChannelRole.Tweeter or ChannelRole.Midrange
+                or ChannelRole.Midbass))
             {
                 rows.Add(row);
                 continue;
@@ -166,6 +171,45 @@ public static class DspSheetBuilder
         ArgumentNullException.ThrowIfNull(candidate);
         return string.Create(
             CultureInfo.InvariantCulture, $"{solution.SolutionId}/sub-{rank}/shift{candidate.FrontShiftTicks}");
+    }
+
+    /// <summary>The channel id of the car's subwoofer, or null when the car has none.</summary>
+    public static string? SubwooferChannelOf(CarSetup? car)
+    {
+        if (car is null)
+        {
+            return null;
+        }
+
+        foreach (ChannelSetup channel in car.Channels)
+        {
+            if (channel.Role == ChannelRole.Subwoofer)
+            {
+                return channel.ChannelId;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The role of <paramref name="channelId"/> in <paramref name="car"/>, or null when the car has no such
+    /// channel.</summary>
+    private static ChannelRole? RoleOf(CarSetup? car, string channelId)
+    {
+        if (car is null)
+        {
+            return null;
+        }
+
+        foreach (ChannelSetup channel in car.Channels)
+        {
+            if (string.Equals(channel.ChannelId, channelId, StringComparison.Ordinal))
+            {
+                return channel.Role;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The metrics of <paramref name="preset"/>: the worst junction's readings with their units, or the reason a

@@ -79,12 +79,12 @@ public static class CandidateApplicationResolver
     /// <param name="request">What the user asked for.</param>
     /// <param name="profile">The device profile.</param>
     /// <param name="roundId">The round the readings came from.</param>
-    /// <param name="subwooferChannelId">The project's subwoofer channel, so the candidate's polarity and phase controls land
-    /// on the right row; null when the caller does not know it.</param>
+    /// <param name="car">The project's channels, so the candidate's shift reaches the front and its polarity and phase
+    /// controls land on the subwoofer's row; null leaves the rows as the preset built them.</param>
     /// <exception cref="ArgumentNullException"><paramref name="solution"/> or <paramref name="profile"/> is null.</exception>
     public static CandidateApplication Resolve(
         WizardSolution solution, CandidateApplicationRequest request, DeviceProfile profile, string roundId,
-        string? subwooferChannelId = null)
+        CarSetup? car = null)
     {
         ArgumentNullException.ThrowIfNull(solution);
         ArgumentNullException.ThrowIfNull(request);
@@ -110,7 +110,7 @@ public static class CandidateApplicationResolver
                 Sheet: null, Cycles: 0, SubLate: false);
         }
 
-        DspSheet sheet = DspSheetBuilder.Applied(solution, kind, profile, roundId, candidate, rank, subwooferChannelId)
+        DspSheet sheet = DspSheetBuilder.Applied(solution, kind, profile, roundId, candidate, rank, car)
             ?? presetSheet;
 
         CycleSkip label = FirstSkip(candidate);

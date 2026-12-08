@@ -186,6 +186,26 @@ public sealed class SheetEndpointTests
     }
 
     [Fact]
+    public void TheRearFillKeepsItsOwnDelayWhenACandidateShiftsTheFront()
+    {
+        // The candidate's shift belongs to the front block: the rear fill keeps the delay the rear planner gave it
+        // (Req. 17), so a rear channel's row is not moved by the candidate the user applied.
+        var car = Session().GetSnapshot().Car;
+        var rear = new CarSetup(car.ListeningPosition, car.Steering, Array.AsReadOnly(car.Channels.Append(
+            new ChannelSetup("rear-l", "Rear L", 8, ChannelRole.Rear, ChannelSide.Left, null)).ToArray()));
+        var state = SessionWith(rear);
+
+        DspSheetDto sheet = Assert.IsType<JsonHttpResult<ApplyCandidateDto>>(
+            WizardEndpoints.ApplyCandidate(
+                new ApplyCandidateRequest(CandidateId: "2", ConfirmCycleSkip: true), state, ports: null, solve: Canned)
+            .Result).Value!.Sheet!;
+
+        var rows = sheet.Rows.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        Assert.Equal(1.38 + 2.76, rows["mb-l"].DelayMs, precision: 6);
+        Assert.Equal(3.0, rows["rear-l"].DelayMs, precision: 6);
+    }
+
+    [Fact]
     public void AnUnknownCandidateIsRefused()
     {
         var result = WizardEndpoints.ApplyCandidate(
@@ -206,9 +226,11 @@ public sealed class SheetEndpointTests
         return Assert.IsType<JsonHttpResult<ExportSheetDto>>(result.Result).Value!;
     }
 
-    private static WizardSessionState Session()
+    private static WizardSessionState Session() => SessionWith(car: null);
+
+    private static WizardSessionState SessionWith(CarSetup? car)
     {
-        var car = new CarSetup(
+        var carSetup = car ?? new CarSetup(
             ListeningPosition.Driver,
             SteeringSide.Lhd,
             Array.AsReadOnly(new[]
@@ -218,7 +240,7 @@ public sealed class SheetEndpointTests
                 new ChannelSetup("tw-l", "TW L", 7, ChannelRole.Tweeter, ChannelSide.Left, 95.0)
             }));
 
-        var configs = car.Channels
+        var configs = carSetup.Channels
             .Select(channel => new ChannelConfig(
                 channel.ChannelId, 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty))
             .ToArray();
@@ -232,7 +254,7 @@ public sealed class SheetEndpointTests
             "Folha do endpoint",
             DateTimeOffset.UtcNow,
             DateTimeOffset.UtcNow,
-            car,
+            carSetup,
             ProjectMapper.ToProfileState(Steg),
             Target: null,
             ConfigVersions: Array.AsReadOnly(new[] { version }),
@@ -260,7 +282,8 @@ public sealed class SheetEndpointTests
                 new SheetRow("mb-l", "MB L", 1.38, 47.36, false, null,
                     null, new FilterSetting(Resonalyze.Dsp.CrossoverFilterFamily.Butterworth, 24, 80), null, -1.5),
                 new SheetRow("tw-l", "TW L", 2.05, 70.36, false, null, null,
-                    new FilterSetting(Resonalyze.Dsp.CrossoverFilterFamily.LinkwitzRiley, 24, 3_150), null, -2.0)
+                    new FilterSetting(Resonalyze.Dsp.CrossoverFilterFamily.LinkwitzRiley, 24, 3_150), null, -2.0),
+                new SheetRow("rear-l", "Rear L", 3.0, 102.96, false, null, null, null, null, -6.0)
             }),
             [new JunctionReport("sub-midbass", "Sub ↔ midbass", score, 80.0, 3, PowerSumDb: null)],
             null);
