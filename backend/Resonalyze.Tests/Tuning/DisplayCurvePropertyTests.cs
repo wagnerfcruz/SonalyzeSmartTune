@@ -117,7 +117,7 @@ public sealed class DisplayCurvePropertyTests
                 }
 
                 measured++;
-                double difference = Math.Abs(current.Y!.Value - before.Y.Value);
+                double difference = Math.Abs(current.Y!.Value - before.Y!.Value);
                 Assert.True(
                     difference < DisplayCurveBuilder.WrapBreakDegrees,
                     $"A fase saltou {difference:0.000}° entre {before.X:0.###} e {current.X:0.###} Hz " +

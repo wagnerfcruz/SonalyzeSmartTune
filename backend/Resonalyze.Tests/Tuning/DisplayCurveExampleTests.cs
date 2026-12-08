@@ -251,7 +251,7 @@ public sealed class DisplayCurveExampleTests
                 continue;
             }
 
-            double step = Math.Abs(current.Y!.Value - before.Y.Value);
+            double step = Math.Abs(current.Y!.Value - before.Y!.Value);
             if (step > worstStep)
             {
                 worstStep = step;
