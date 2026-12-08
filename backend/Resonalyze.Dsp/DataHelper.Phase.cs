@@ -799,8 +799,10 @@ namespace Resonalyze.Dsp
 
                 if (!hasAnchor)
                 {
-                    // Only a reliable bin seeds the first anchor, so a garbage bin cannot offset the branch by 2π.
-                    data.Add(new SignalPoint(f, wrapped));
+                    // Before the first reliable bin there is no anchor, so the branch is arbitrary: the wrapped value
+                    // is not a reading and publishing it lets the resampling bridge two of them into a 2π jump. Only a
+                    // reliable bin seeds the first anchor; every bin before it stays invalid.
+                    data.Add(new SignalPoint(f, reliable ? wrapped : double.NaN));
                     if (reliable)
                     {
                         anchorFrequency = f;

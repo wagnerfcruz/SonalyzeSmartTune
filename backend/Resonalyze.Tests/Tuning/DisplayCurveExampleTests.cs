@@ -53,30 +53,49 @@ public sealed class DisplayCurveExampleTests
     [Fact]
     public void ConstantCoherence_StaysConstantOnTheGrid()
     {
+        const double Low = 40.0;
+        const double High = 16_000.0;
         (double[] impulse, int peakIndex) = DisplayCurveGenerators.DelayedBandImpulse(PureDelayMs);
         double[] coherence = DisplayCurveGenerators.ConstantCoherence(0.83);
 
         DisplayCurves curves = DisplayCurveBuilder.Shared.Build(
-            new MeasurementView(impulse, peakIndex, 48_000, 40.0, 16_000.0),
+            new MeasurementView(impulse, peakIndex, 48_000, Low, High),
             coherence,
             new DisplayOptions());
 
+        // Inside the capture's coverage it stays constant; outside it is a null, like every other frequency curve
+        // (Req. 5.6, 5.7).
+        int inside = 0;
         foreach (CurveValue point in curves.Coherence)
         {
-            Assert.True(point.HasValue, $"A coerência ficou nula em {point.X} Hz.");
+            if (point.X < Low || point.X > High)
+            {
+                Assert.False(point.HasValue, $"A coerência tem valor fora da cobertura em {point.X} Hz.");
+                continue;
+            }
+
+            inside++;
+            Assert.True(point.HasValue, $"A coerência ficou nula em {point.X} Hz, dentro da cobertura.");
             Assert.Equal(0.83, point.Y!.Value, 3);
         }
+
+        Assert.True(inside > LogGrid.Count / 2, $"Só {inside} pontos de coerência dentro da cobertura.");
 
         // Every accepted smoothing width keeps it constant, including the widest and the psychoacoustic code (Req. 5.6).
         foreach (int code in DisplayCurveBuilder.AcceptedSmoothingCodes)
         {
             DisplayCurves smoothed = DisplayCurveBuilder.Shared.Build(
-                new MeasurementView(impulse, peakIndex, 48_000, 40.0, 16_000.0),
+                new MeasurementView(impulse, peakIndex, 48_000, Low, High),
                 coherence,
                 new DisplayOptions(SmoothingCode: code));
 
             foreach (CurveValue point in smoothed.Coherence)
             {
+                if (point.X < Low || point.X > High)
+                {
+                    continue;
+                }
+
                 Assert.True(point.HasValue, $"Código {code}: coerência nula em {point.X} Hz.");
                 Assert.Equal(0.83, point.Y!.Value, 3);
             }
@@ -84,7 +103,7 @@ public sealed class DisplayCurveExampleTests
 
         // And it stays inside [0, 1] for a value that starts outside it.
         DisplayCurves clamped = DisplayCurveBuilder.Shared.Build(
-            new MeasurementView(impulse, peakIndex, 48_000, 40.0, 16_000.0),
+            new MeasurementView(impulse, peakIndex, 48_000, Low, High),
             DisplayCurveGenerators.ConstantCoherence(1.4),
             new DisplayOptions());
 
@@ -201,6 +220,105 @@ public sealed class DisplayCurveExampleTests
                 new DisplayOptions());
 
             Assert.InRange(otherCurves.PhaseDetrendMs, delayMs - DetrendToleranceMs, delayMs + DetrendToleranceMs);
+        }
+    }
+
+    [Fact]
+    public void PhaseBeforeTheFirstReliableBin_StaysInvalidInsteadOfPublishingAWrongBranch()
+    {
+        // Req. 5.4/5.7/5.15: a bin the DSP has not yet anchored is not a reading. Before the first reliable bin the
+        // unwrap has no anchor to place the branch, so publishing the wrapped value there invents phase whose 2π branch
+        // is arbitrary; the resampling then bridges two of those bins and the delivered curve jumps more than 180°
+        // between neighbours that were never measured. Butterworth 48 dB/oct, corners 371.6 Hz and 11412.3 Hz, τ = 2 ms.
+        (double[] impulse, int peakIndex) = DisplayCurveGenerators.BandPassDelay(
+            CrossoverFilterFamily.Butterworth, 48, 371.6, 11412.3, 2.0, 48_000, 32_768);
+
+        // Full declared band: the failure is in the unwrap itself, not in the masking of unmeasured bands.
+        var view = new MeasurementView(impulse, peakIndex, 48_000, 20.0, 20_000.0);
+        DisplayCurves curves = DisplayCurveBuilder.Shared.Build(
+            view,
+            null,
+            new DisplayOptions(SmoothingCode: 0));
+
+        double worstStep = 0.0;
+        double worstAtHz = 0.0;
+        for (int i = 1; i < curves.Phase.Count; i++)
+        {
+            CurveValue before = curves.Phase[i - 1];
+            CurveValue current = curves.Phase[i];
+            if (!before.HasValue || !current.HasValue)
+            {
+                continue;
+            }
+
+            double step = Math.Abs(current.Y!.Value - before.Y.Value);
+            if (step > worstStep)
+            {
+                worstStep = step;
+                worstAtHz = current.X;
+            }
+        }
+
+        Assert.True(
+            worstStep < 180.0,
+            $"A fase saltou {worstStep:0.000}° em {worstAtHz:0.###} Hz, antes da primeira âncora confiável.");
+
+        // The measured part still carries phase: the fix may not empty the curve.
+        Assert.True(
+            curves.Phase.Count(point => point.HasValue) > LogGrid.Count / 4,
+            "A fase ficou quase toda nula na banda medida.");
+    }
+
+    [Fact]
+    public void CurvesOutsideTheDeclaredCoverage_AreNullOnEveryFrequencyCurve()
+    {
+        // Req. 5.7: a band the capture did not cover carries no reading, whatever the internal curve holds. The
+        // magnitude was already masked; every other frequency curve has to follow the same rule.
+        (double[] impulse, int peakIndex) = DisplayCurveGenerators.BandPassDelay(
+            CrossoverFilterFamily.Butterworth, 48, 371.6, 11412.3, 2.0, 48_000, 32_768);
+
+        const double Low = 371.6;
+        const double High = 11_412.3;
+        var view = new MeasurementView(impulse, peakIndex, 48_000, Low, High);
+        DisplayCurves curves = DisplayCurveBuilder.Shared.Build(
+            view,
+            DisplayCurveGenerators.ConstantCoherence(0.95),
+            new DisplayOptions(SmoothingCode: 0));
+
+        foreach ((string name, IReadOnlyList<CurveValue> curve) in new (string, IReadOnlyList<CurveValue>)[]
+        {
+            ("magnitude", curves.Magnitude),
+            ("phase", curves.Phase),
+            ("minimum phase", curves.MinimumPhase),
+            ("excess phase", curves.ExcessPhase),
+            ("group delay", curves.GroupDelay),
+            ("minimum group delay", curves.MinimumGroupDelay),
+            ("excess group delay", curves.ExcessGroupDelay),
+            ("coherence", curves.Coherence)
+        })
+        {
+            foreach (CurveValue point in curve)
+            {
+                if (point.X < Low || point.X > High)
+                {
+                    Assert.False(
+                        point.HasValue,
+                        $"{name} tem {point.Y:0.###} em {point.X:0.###} Hz, fora da cobertura {Low}–{High} Hz.");
+                }
+            }
+        }
+
+        // Inside the coverage the curves keep their readings.
+        Assert.Contains(curves.Phase, point => point.HasValue && point.X > 1_000.0 && point.X < 5_000.0);
+        Assert.Contains(curves.GroupDelay, point => point.HasValue && point.X > 1_000.0 && point.X < 5_000.0);
+
+        // The wrapped phase follows the same rule: no break point carries a value outside the coverage either.
+        foreach (CurveValue point in curves.PhaseWrapped)
+        {
+            if (point.X < Low || point.X > High)
+            {
+                Assert.False(point.HasValue, $"A fase embrulhada tem valor fora da cobertura em {point.X:0.###} Hz.");
+            }
         }
     }
 

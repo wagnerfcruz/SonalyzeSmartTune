@@ -1,3 +1,4 @@
+using FsCheck;
 using System.Numerics;
 using MathNet.Numerics.IntegralTransforms;
 using Resonalyze.Dsp;
@@ -210,4 +211,59 @@ internal sealed class MeasurementView : IImpulseMeasurement
     public double HighestMeasuredFrequencyHz { get; }
 
     public double HarmonicIROffset(double harmonic) => 0.0;
+}
+
+/// <summary>A fractional delay τ for Property 8, in the design's domain: 0,10 to 15,00 ms, quantized to 0,01 ms.</summary>
+public readonly record struct PureDelayGenerator(double DelayMs)
+{
+    public override string ToString() => $"{DelayMs:0.00} ms";
+}
+
+/// <summary>A band-pass of random family, order and corners, with a delay τ: the response Property 6 draws from.</summary>
+public readonly record struct BandPassCase(
+    CrossoverFilterFamily Family,
+    int SlopeDbPerOctave,
+    double LowCutHz,
+    double HighCutHz,
+    double DelayMs)
+{
+    public override string ToString() =>
+        $"{Family} {SlopeDbPerOctave} dB/oct, {LowCutHz:0.#}–{HighCutHz:0.#} Hz, τ = {DelayMs:0.##} ms";
+}
+
+/// <summary>The FsCheck arbitraries of the display-curve tests. The seeds come from <see cref="Gen.Choose"/>, not from
+/// <c>PositiveInt</c>: that generator stays in a small range and would never reach the wide, low-cornered band-passes
+/// the properties need.</summary>
+public static class DisplayCurveArbitraries
+{
+    /// <summary>A delay over the design's whole domain, 0,10 to 15,00 ms at 0,01 ms resolution.</summary>
+    public static Arbitrary<PureDelayGenerator> PureDelays() =>
+        Arb.From(
+            from hundredths in Gen.Choose(10, 1_500)
+            select new PureDelayGenerator(hundredths / 100.0));
+
+    /// <summary>A band-pass with its occupied band inside the declared coverage, corners over the whole rectangle
+    /// 60–700 Hz by 2x–30x, drawn independently so the domain is not a single curve through it.</summary>
+    public static Arbitrary<BandPassCase> BandPasses() =>
+        Arb.From(
+            from familyIndex in Gen.Choose(0, 2)
+            from slopeIndex in Gen.Choose(0, 7)
+            from lowHundredths in Gen.Choose(600, 7_000)
+            from spanTenths in Gen.Choose(20, 300)
+            from delayHundredths in Gen.Choose(0, 2_000)
+            let family = familyIndex switch
+            {
+                0 => CrossoverFilterFamily.Butterworth,
+                1 => CrossoverFilterFamily.LinkwitzRiley,
+                _ => CrossoverFilterFamily.Bessel
+            }
+            let slopes = CrossoverFilter.SupportedSlopes(family)
+            let lowCut = lowHundredths / 10.0
+            let highCut = Math.Min(lowCut * spanTenths / 10.0, 20_000.0)
+            select new BandPassCase(
+                family,
+                slopes[slopeIndex % slopes.Count],
+                lowCut,
+                highCut,
+                delayHundredths / 100.0));
 }

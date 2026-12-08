@@ -38,74 +38,101 @@ public sealed class DisplayCurvePropertyTests
 
         DisplayCurves curves = DisplayCurveBuilder.Shared.Build(view, coherence, new DisplayOptions());
 
-        foreach (IReadOnlyList<CurveValue> curve in new[]
-        {
+        IReadOnlyList<CurveValue>[] frequencyCurves =
+        [
             curves.Magnitude, curves.Phase, curves.MinimumPhase, curves.ExcessPhase,
-            curves.GroupDelay, curves.Coherence
-        })
+            curves.GroupDelay, curves.MinimumGroupDelay, curves.ExcessGroupDelay, curves.Coherence
+        ];
+
+        foreach (IReadOnlyList<CurveValue> curve in frequencyCurves)
         {
             AssertOnGrid(curve);
         }
 
-        // Every unmeasured band is a null: no point was removed and no value invented below 200 Hz or above 12 kHz.
-        foreach (CurveValue point in curves.Magnitude)
+        // Every unmeasured band is a null on every frequency curve: no point was removed and no value invented below
+        // 200 Hz or above 12 kHz (Req. 5.7).
+        foreach (IReadOnlyList<CurveValue> curve in frequencyCurves)
         {
-            if (point.X < 200.0 || point.X > 12_000.0)
+            foreach (CurveValue point in curve)
             {
-                Assert.Null(point.Y);
+                if (point.X < 200.0 || point.X > 12_000.0)
+                {
+                    Assert.Null(point.Y);
+                }
             }
         }
+
+        // And the measured band is not empty, so the assertion above is not vacuous.
+        Assert.Contains(curves.Phase, point => point.HasValue && point.X > 500.0 && point.X < 8_000.0);
+        Assert.Contains(curves.Magnitude, point => point.HasValue && point.X > 500.0 && point.X < 8_000.0);
 
         // The wrapped phase is the grid plus null break points, congruent to the unwrapped value at the same frequency.
         AssertWrapped(curves.Phase, curves.PhaseWrapped);
 
         // The nulls survive the serialized form the frontend reads: same count, same positions, JSON null not 0 or NaN.
-        AssertSerializedNulls(curves.Magnitude);
-        AssertSerializedNulls(curves.Phase);
-        AssertSerializedNulls(curves.GroupDelay);
-        AssertSerializedNulls(curves.Coherence);
+        // Positions are checked against the coverage, not against whatever the builder already returned, so a value
+        // that leaked out of the band would be caught here even if it also came back from the JSON.
+        foreach (IReadOnlyList<CurveValue> curve in frequencyCurves)
+        {
+            AssertSerializedNulls(curve);
+            AssertNullPositionsMatchCoverage(curve, 200.0, 12_000.0);
+        }
     }
 
     // Feature: car-audio-alignment-wizard, Property 6: Fase desembrulhada contínua
     // **Validates: Requirements 5.2, 5.15**
-    //
-    // BLOCKED: a faithful version of this property (random band-pass family, order and corners, τ ∈ [0, 20] ms, every
-    // pair of neighbouring non-null points) fails on a real defect in production code. See the report on item 3.7:
-    // `backend/Resonalyze.Dsp/DataHelper.Phase.cs:831-833` extrapolates a stale unwrap slope across a long run of
-    // unreliable bins and picks the wrong 2π branch, and `backend/Resonalyze.Tuning/Curves/DisplayCurveBuilder.cs:170`
-    // masks only the magnitude, so those bins reach the delivered phase as non-null values. The narrower test below is
-    // kept only as a regression guard for the case that already worked; it is NOT the property the design states.
-    [Property(MaxTest = Properties)]
-    public void UnwrappedPhase_IsContinuousBetweenMeasuredNeighbours(PositiveInt delayCenti, PositiveInt lowCutHz)
+    [Property(MaxTest = Properties, Arbitrary = new[] { typeof(DisplayCurveArbitraries) })]
+    public void UnwrappedPhase_IsContinuousBetweenNonNullNeighbours(BandPassCase bandPass)
     {
-        double delayMs = Math.Clamp(delayCenti.Get % 1_500, 10, 1_500) / 100.0;
-        double lowCut = Math.Clamp(lowCutHz.Get % 200, 40, 200);
+        // The design's domain: a synthetic minimum-phase response (band-pass of random family, order and corners) with
+        // a delay τ in [0, 20] ms. The occupied band sits inside the declared coverage, so nothing here depends on the
+        // masking of unmeasured bands; the continuity is the unwrap's own.
+        (double[] impulse, int peakIndex) = DisplayCurveGenerators.BandPassDelay(
+            bandPass.Family,
+            bandPass.SlopeDbPerOctave,
+            bandPass.LowCutHz,
+            bandPass.HighCutHz,
+            bandPass.DelayMs,
+            48_000,
+            32_768);
+        var view = new MeasurementView(impulse, peakIndex, 48_000, bandPass.LowCutHz, bandPass.HighCutHz);
 
-        (double[] impulse, int peakIndex) = DisplayCurveGenerators.DelayedBandImpulse(
-            delayMs, 48_000, lowCut, 16_000.0, length: 32_768);
-        var view = new MeasurementView(impulse, peakIndex, 48_000, lowCut, 16_000.0);
-
-        DisplayCurves curves = DisplayCurveBuilder.Shared.Build(view, null, new DisplayOptions());
-
-        int measured = 0;
-        for (int i = 1; i < curves.Phase.Count; i++)
+        // The default display smoothing and no smoothing both have to hold: the property is about the unwrapped phase
+        // the backend delivers, not about how far the display smoothing spreads it.
+        foreach (int smoothingCode in new[] { DisplayOptions.DefaultSmoothingCode, 0 })
         {
-            CurveValue before = curves.Phase[i - 1];
-            CurveValue current = curves.Phase[i];
-            if (!before.HasValue || !current.HasValue)
+            DisplayCurves curves = DisplayCurveBuilder.Shared.Build(
+                view,
+                null,
+                new DisplayOptions(SmoothingCode: smoothingCode));
+
+            int measured = 0;
+            for (int i = 1; i < curves.Phase.Count; i++)
             {
-                continue;
+                CurveValue before = curves.Phase[i - 1];
+                CurveValue current = curves.Phase[i];
+                if (!before.HasValue || !current.HasValue)
+                {
+                    continue;
+                }
+
+                measured++;
+                double difference = Math.Abs(current.Y!.Value - before.Y.Value);
+                Assert.True(
+                    difference < DisplayCurveBuilder.WrapBreakDegrees,
+                    $"A fase saltou {difference:0.000}° entre {before.X:0.###} e {current.X:0.###} Hz " +
+                    $"({bandPass}, suavização {smoothingCode}).");
             }
 
-            measured++;
-            double difference = Math.Abs(current.Y!.Value - before.Y!.Value);
+            // The band has to carry phase, or the assertion above would be vacuous (Req. 5.2). The expectation follows the
+            // band's own width: the Grade_Log carries about 102 points per octave, so a narrow band legitimately holds
+            // far fewer than a fixed quarter of the grid.
+            int expectedPoints = (int)(Math.Log2(bandPass.HighCutHz / bandPass.LowCutHz) * 100.0);
             Assert.True(
-                difference < DisplayCurveBuilder.WrapBreakDegrees,
-                $"A fase saltou {difference:0.0}° entre {before.X:0.0} e {current.X:0.0} Hz em {view.SampleRate} Hz.");
+                measured >= expectedPoints,
+                $"Só {measured} pontos de fase numa banda que comporta ~{expectedPoints} " +
+                $"({bandPass}, suavização {smoothingCode}).");
         }
-
-        // The band has to carry phase, or the assertion above would be vacuous.
-        Assert.True(measured > LogGrid.Count / 4, $"Só {measured} pontos de fase na banda medida.");
     }
 
     // Feature: car-audio-alignment-wizard, Property 7: Quebras de embrulho no backend
@@ -179,13 +206,68 @@ public sealed class DisplayCurvePropertyTests
         Assert.Equal(CountWraps(unwrapped), breakPoints);
     }
 
+    // Feature: car-audio-alignment-wizard, Property 7: Quebras de embrulho no backend
+    // **Validates: Requirements 5.4**
+    // The guaranteed crossings in both directions, plus a null between two neighbours, so the property cannot pass by
+    // drawing only gentle sequences where no wrap ever happens.
+    [Fact]
+    public void WrapWithBreaks_InsertsABreakOnBothCrossingsAndKeepsANullBetween()
+    {
+        // 179° → 181° crosses upwards past the branch cut; the wrapped values are 179° and −179°, a 358° jump.
+        CurveValue[] upward =
+        [
+            new(20.0, 179.0),
+            new(25.0, 181.0)
+        ];
+        IReadOnlyList<CurveValue> wrappedUp = DisplayCurveBuilder.WrapWithBreaks(upward);
+        Assert.Equal(3, wrappedUp.Count);
+        Assert.Equal(179.0, wrappedUp[0].Y!.Value, 12);
+        Assert.False(wrappedUp[1].HasValue);
+        Assert.Equal(-179.0, wrappedUp[2].Y!.Value, 12);
+        Assert.True(wrappedUp[1].X > wrappedUp[0].X && wrappedUp[1].X < wrappedUp[2].X);
+
+        // And the way back: −179° → −181° becomes −179° and 179°, again a 358° jump.
+        CurveValue[] downward =
+        [
+            new(20.0, -179.0),
+            new(25.0, -181.0)
+        ];
+        IReadOnlyList<CurveValue> wrappedDown = DisplayCurveBuilder.WrapWithBreaks(downward);
+        Assert.Equal(3, wrappedDown.Count);
+        Assert.Equal(-179.0, wrappedDown[0].Y!.Value, 12);
+        Assert.False(wrappedDown[1].HasValue);
+        Assert.Equal(179.0, wrappedDown[2].Y!.Value, 12);
+
+        // A null between two neighbours resets the comparison: no break is invented across it, and the null stays.
+        CurveValue[] acrossNull =
+        [
+            new(20.0, 170.0),
+            new(25.0, null),
+            new(30.0, -170.0)
+        ];
+        IReadOnlyList<CurveValue> wrappedAcrossNull = DisplayCurveBuilder.WrapWithBreaks(acrossNull);
+        Assert.Equal(3, wrappedAcrossNull.Count);
+        Assert.Equal(170.0, wrappedAcrossNull[0].Y!.Value, 12);
+        Assert.False(wrappedAcrossNull[1].HasValue);
+        Assert.Equal(-170.0, wrappedAcrossNull[2].Y!.Value, 12);
+
+        // Exactly 180° apart is not a wrap: the values are ≤ 180° apart and stay adjacent.
+        CurveValue[] atTheLimit =
+        [
+            new(20.0, 0.0),
+            new(25.0, 180.0)
+        ];
+        Assert.Equal(2, DisplayCurveBuilder.WrapWithBreaks(atTheLimit).Count);
+    }
+
     // Feature: car-audio-alignment-wizard, Property 8: Group delay de atraso puro
     // **Validates: Requirements 5.5, 5.17**
-    [Property(MaxTest = Properties)]
-    public void GroupDelayOfAPureDelay_EqualsTheDelay(PositiveInt delayCenti, bool at96k)
+    // The delay is drawn from a generator that spans the design's whole domain, 0,10 to 15,00 ms, so the ends are
+    // exercised and not only whatever a modulo happened to produce.
+    [Property(MaxTest = Properties, Arbitrary = new[] { typeof(DisplayCurveArbitraries) })]
+    public void GroupDelayOfAPureDelay_EqualsTheDelay(PureDelayGenerator delays, bool at96k)
     {
-        // 0,1 to 15 ms, as the property states.
-        double delayMs = Math.Clamp(delayCenti.Get % 1_490, 10, 1_490) / 100.0;
+        double delayMs = delays.DelayMs;
         int sampleRate = at96k ? 96_000 : 48_000;
 
         // The 15-cycle FDW window reaches down to 20 Hz, so the record has to hold several periods of the lowest grid
@@ -219,6 +301,10 @@ public sealed class DisplayCurvePropertyTests
 
     // Feature: car-audio-alignment-wizard, Property 9: Decimação mín/máx do impulso
     // **Validates: Requirements 5.12**
+    // The design's ceiling, stated here rather than read from the constant under test, so a wrong constant cannot make
+    // the assertion agree with itself.
+    private const int DecimationCeiling = 4_000;
+
     [Property(MaxTest = Properties)]
     public void Decimation_KeepsBothExtremesAndStaysWithinTheInput(int[] values, PositiveInt scale)
     {
@@ -235,10 +321,10 @@ public sealed class DisplayCurvePropertyTests
 
         IReadOnlyList<CurveValue> decimated = DisplayCurveBuilder.DecimateMinMax(samples);
 
-        // At most 4000 points (Req. 5.12).
+        // At most 4000 points, the ceiling the design states (Req. 5.12).
         Assert.True(
-            decimated.Count <= DisplayCurveBuilder.MaxImpulsePoints,
-            $"{decimated.Count} pontos passaram do teto de {DisplayCurveBuilder.MaxImpulsePoints}.");
+            decimated.Count <= DecimationCeiling,
+            $"{decimated.Count} pontos passaram do teto de {DecimationCeiling}.");
 
         // Every output point comes from the input, at its own time.
         var inputByTime = new Dictionary<double, double?>();
@@ -277,9 +363,56 @@ public sealed class DisplayCurvePropertyTests
         Assert.Contains(decimated, point => point.Y!.Value == min);
 
         // A curve short enough to fit comes back untouched.
-        int shortPointCount = Math.Min(pointCount, DisplayCurveBuilder.MaxImpulsePoints);
+        int shortPointCount = Math.Min(pointCount, DecimationCeiling);
         IReadOnlyList<CurveValue> shortCurve = samples.Take(shortPointCount).ToArray();
         Assert.Equal(shortCurve, DisplayCurveBuilder.DecimateMinMax(shortCurve));
+    }
+
+    // Feature: car-audio-alignment-wizard, Property 9: Decimação mín/máx do impulso
+    // **Validates: Requirements 5.12**
+    // The boundary sizes of the design: 4000 points come back untouched, 4001 is decimated and 200 000 is the largest
+    // input the property allows. Each is checked on its own so no random draw has to land on it.
+    [Theory]
+    [InlineData(4_000, false)]
+    [InlineData(4_001, true)]
+    [InlineData(200_000, true)]
+    public void Decimation_HandlesTheBoundarySizes(int pointCount, bool mustShrink)
+    {
+        var samples = new CurveValue[pointCount];
+        for (int i = 0; i < pointCount; i++)
+        {
+            // A spike at each end, so the extremes sit at known, distant times.
+            double value = i == 0 ? -1_000.0 : i == pointCount - 1 ? 1_000.0 : Math.Sin(i * 0.01);
+            samples[i] = new CurveValue(i * 0.1, value);
+        }
+
+        IReadOnlyList<CurveValue> decimated = DisplayCurveBuilder.DecimateMinMax(samples);
+
+        Assert.True(
+            decimated.Count <= DecimationCeiling,
+            $"{decimated.Count} pontos passaram do teto de {DecimationCeiling}.");
+
+        if (mustShrink)
+        {
+            Assert.True(decimated.Count < pointCount, $"{pointCount} pontos não foram decimados.");
+        }
+        else
+        {
+            // Exactly at the ceiling: nothing to do, the curve comes back as it went in.
+            Assert.Equal(samples, decimated);
+        }
+
+        // Both extremes survive at their original times, whatever the size.
+        Assert.Contains(decimated, point => point.X == 0.0 && point.Y!.Value == -1_000.0);
+        Assert.Contains(
+            decimated,
+            point => point.X == (pointCount - 1) * 0.1 && point.Y!.Value == 1_000.0);
+
+        // And the times never go backwards.
+        for (int i = 1; i < decimated.Count; i++)
+        {
+            Assert.True(decimated[i].X >= decimated[i - 1].X, "Os tempos decresceram.");
+        }
     }
 
     // Feature: car-audio-alignment-wizard, Property 10: Médias de pontos
@@ -336,7 +469,8 @@ public sealed class DisplayCurvePropertyTests
         // Oracle, independent of the builder: the same two averages from the complex sums of the generated spectra.
         AssertAgainstDirectAverages(spectra, BinWidthHz, average);
 
-        // Identical points: both averages equal that point exactly.
+        // Identical points: both averages equal that point's own level, known independently of the builder.
+        // |0,5 − 0,25j| = √(0,25 + 0,0625) = √0,3125, so the level is 20·log10(√0,3125).
         var identical = new List<Complex[]>(3);
         var single = new Complex[SpectrumLength];
         for (int bin = 1; bin < Half; bin++)
@@ -347,7 +481,10 @@ public sealed class DisplayCurvePropertyTests
         identical.Add(single);
         identical.Add(single);
         identical.Add(single);
+        double knownLevelDb = 20.0 * Math.Log10(Math.Sqrt(0.5 * 0.5 + 0.25 * 0.25));
         PointAverage same = builder.Average(identical, BinWidthHz, new DisplayOptions(SmoothingCode: 0));
+
+        int identicalCompared = 0;
         for (int i = 0; i < same.Rms.Count; i++)
         {
             if (!same.Rms[i].HasValue)
@@ -355,8 +492,14 @@ public sealed class DisplayCurvePropertyTests
                 continue;
             }
 
+            identicalCompared++;
+            // Both averages equal the known level of the input, not merely each other.
+            Assert.Equal(knownLevelDb, same.Rms[i].Y!.Value, 6);
+            Assert.Equal(knownLevelDb, same.Vectorial[i].Y!.Value, 6);
             Assert.Equal(same.Rms[i].Y!.Value, same.Vectorial[i].Y!.Value, 9);
         }
+
+        Assert.True(identicalCompared > 100, $"Só {identicalCompared} pontos idênticos comparados.");
     }
 
     private static void AssertGrid()
@@ -376,6 +519,39 @@ public sealed class DisplayCurvePropertyTests
 
         // No rounding: the grid keeps the computed double, not the value shown (Req. 5.8).
         Assert.Equal(Math.Pow(10.0, Math.Log10(20.0) + Math.Log10(1000.0) / (grid.Count - 1)), grid[1]);
+    }
+
+    // Independent of what the builder returned: every point outside the declared coverage must be null in the serialized
+    // form, and the count of nulls there must equal the number of grid points outside it (Req. 5.7, 5.16).
+    private static void AssertNullPositionsMatchCoverage(
+        IReadOnlyList<CurveValue> curve,
+        double lowHz,
+        double highHz)
+    {
+        int expectedOutside = 0;
+        foreach (double frequency in LogGrid.Default)
+        {
+            if (frequency < lowHz || frequency > highHz)
+            {
+                expectedOutside++;
+            }
+        }
+
+        List<double?[]> pairs = JsonSerializer.Deserialize<List<double?[]>>(
+            JsonSerializer.Serialize(CurveValue.ToPairs(curve)))!;
+
+        int nullsOutside = 0;
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            double frequency = pairs[i][0]!.Value;
+            if (frequency < lowHz || frequency > highHz)
+            {
+                Assert.Null(pairs[i][1]);
+                nullsOutside++;
+            }
+        }
+
+        Assert.Equal(expectedOutside, nullsOutside);
     }
 
     private static void AssertOnGrid(IReadOnlyList<CurveValue> curve)
