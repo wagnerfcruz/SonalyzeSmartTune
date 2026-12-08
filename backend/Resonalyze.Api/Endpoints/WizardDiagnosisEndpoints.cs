@@ -299,13 +299,17 @@ public static partial class WizardEndpoints
         // and k, the point and the search band all follow that frequency (Req. 13.1, 19.5).
         double leakCrossingHz = CommonCrossingHz(subByPoint, leftByPoint, rightByPoint, JunctionClass.Bass);
 
-        // The leak is read from the evaluated configuration's OWN curves, never from a candidate of the solver's top-N:
+        // The leak is read from the evaluated configuration's OWN spectra, never from a candidate of the solver's top-N:
         // the solver is called with the filters alone, so its candidates carry no PEQ bank, and reusing one would report a
-        // leak for a car without the bands the user actually dialled. The reading is the sub's magnitude over the
-        // midbass's at 100·k Hz and over [125·k, 200·k] Hz, per side, the worst side deciding (Req. 15, 19.5).
-        LeakReading? leak = LeakAtCurrent(
-            new[] { subRaw, subRaw },
-            new[] { leftFiltered, rightFiltered },
+        // leak for a car without the bands the user actually dialled.
+        //
+        // The spectra stay PAIRED BY POINT: the reader subtracts the midbass from the sub at the SAME microphone, and only
+        // then takes each side's spatial median. Handing it the two sides' medians instead would compute the median of the
+        // sub minus the median of the midbass — a different quantity that disagrees with the rule in both directions
+        // (Req. 15, 19.5).
+        LeakReading leak = LeakAtCurrent(
+            subByPoint,
+            new[] { leftByPoint, rightByPoint },
             leakCrossingHz,
             JunctionClass.Bass);
 
@@ -423,69 +427,36 @@ public static partial class WizardEndpoints
 
     // The leak of the configuration being evaluated, read from its own simulated spectra — the only path, so no candidate
     // of the solver's top-N can stand in for a configuration it does not represent (Req. 19.5).
-    // delivered candidates. The rule is the solver's own (Req. 15): the sub over the midbass at 100·k Hz and the worst bin
-    // of [125·k, 200·k] Hz, k = max(1, fx/65), each SIDE the spatial median over its points and the WORST side deciding —
-    // never one side's clean reading hiding the other's leak. The delay does not enter the leak, so the current
+    //
+    // The rule is the solver's own, through the SAME reader it uses (Req. 15): the sub over the midbass at 100·k Hz and the
+    // worst bin of [125·k, 200·k] Hz, k = max(1, fx/65), with the difference taken per PHYSICAL POINT, each side then
+    // collapsing to the spatial median of its own points, and the WORST side deciding — never one side's clean reading
+    // hiding the other's leak. The points are matched by their canonical id: a side whose point the sub never measured
+    // contributes nothing there rather than pairing two different seats. The delay does not enter the leak, so the current
     // configuration's own chain is all that is needed.
-    private static LeakReading? LeakAtCurrent(
-        IReadOnlyList<IReadOnlyList<CurveValue>> subPerSide,
-        IReadOnlyList<IReadOnlyList<CurveValue>> midbassPerSide,
+    internal static LeakReading LeakAtCurrent(
+        IReadOnlyDictionary<string, PointSpectrum> subByPoint,
+        IReadOnlyList<IReadOnlyDictionary<string, PointSpectrum>> midbassPerSide,
         double crossingHz,
         JunctionClass junction)
     {
-        double fx = double.IsFinite(crossingHz)
-            ? crossingHz
-            : (junction.CrossingWindow.Lo + junction.CrossingWindow.Hi) / 2.0;
-        double k = Math.Max(1.0, fx / JunctionConstants.LeakAnchorHz);
-        double pointHz = JunctionConstants.LeakPointMultiple * k;
-        double bandLow = JunctionConstants.LeakBandLowMultiple * k;
-        double bandHigh = JunctionConstants.LeakBandHighMultiple * k;
-
-        double worstPoint = double.NegativeInfinity;
-        double worstBand = double.NegativeInfinity;
-        double bandWorstHz = double.NaN;
-        bool any = false;
-        for (int side = 0; side < subPerSide.Count && side < midbassPerSide.Count; side++)
+        var sides = new IReadOnlyList<LeakPoint>[midbassPerSide.Count];
+        for (int side = 0; side < midbassPerSide.Count; side++)
         {
-            IReadOnlyList<CurveValue> sub = subPerSide[side];
-            IReadOnlyList<CurveValue> midbass = midbassPerSide[side];
-            if (sub.Count == 0 || midbass.Count == 0)
+            IReadOnlyDictionary<string, PointSpectrum> midbass = midbassPerSide[side];
+            var pairs = new List<LeakPoint>(midbass.Count);
+            foreach ((string pointId, PointSpectrum mid) in midbass)
             {
-                continue;
-            }
-
-            double pointDb = SubMinusMidAt(sub, midbass, pointHz);
-            if (double.IsFinite(pointDb))
-            {
-                worstPoint = any ? Math.Max(worstPoint, pointDb) : pointDb;
-                any = true;
-            }
-
-            for (int i = 0; i < sub.Count && i < midbass.Count; i++)
-            {
-                double hz = sub[i].X;
-                if (hz < bandLow || hz > bandHigh)
+                if (subByPoint.TryGetValue(pointId, out PointSpectrum? sub))
                 {
-                    continue;
-                }
-
-                double value = SubMinusMidAt(sub, midbass, hz);
-                if (double.IsFinite(value) && value > worstBand)
-                {
-                    worstBand = value;
-                    bandWorstHz = hz;
+                    pairs.Add(new LeakPoint(sub, mid));
                 }
             }
+
+            sides[side] = pairs;
         }
 
-        if (!any || !double.IsFinite(worstPoint))
-        {
-            return LeakReading.Unavailable("Não há resposta suficiente para medir o vazamento do sub.");
-        }
-
-        bool leaks = worstPoint > JunctionConstants.LeakDb || worstBand > JunctionConstants.UpperLeakDb;
-        double anchorHz = double.IsFinite(bandWorstHz) ? bandWorstHz : pointHz;
-        return new LeakReading(worstPoint, worstBand, anchorHz, leaks, null);
+        return SubLeakReader.Read(sides, junction, crossingHz);
     }
 
     // The common acoustic crossing of the evaluated configuration, in Hz, measured the way the junction metrics measure it
@@ -574,15 +545,6 @@ public static partial class WizardEndpoints
 
         int? crossing = JunctionMetrics.CrossingIndex(lower, upper, first, last);
         return crossing is { } index && index < count ? template.FrequenciesHz[index] : double.NaN;
-    }
-
-    // The sub's magnitude over the midbass's at <paramref name="hz"/>, in dB; NaN where either has no reading.
-    private static double SubMinusMidAt(
-        IReadOnlyList<CurveValue> sub, IReadOnlyList<CurveValue> midbass, double hz)
-    {
-        double? subDb = TrunkBassDiagnosis.ValueAt(sub, hz);
-        double? midDb = TrunkBassDiagnosis.ValueAt(midbass, hz);
-        return subDb is { } s && midDb is { } m && double.IsFinite(s) && double.IsFinite(m) ? s - m : double.NaN;
     }
 
     // The subwoofer's response on the diagnosis grid: the spatial median over its points of the plant, which already has

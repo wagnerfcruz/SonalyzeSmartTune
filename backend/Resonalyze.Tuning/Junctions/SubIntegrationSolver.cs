@@ -1229,144 +1229,25 @@ public static class SubIntegrationSolver
         return new PowerSumGroup(name, Array.AsReadOnly(lower.ToArray()), Array.AsReadOnly(upper.ToArray()));
     }
 
-    // The sub's leak into the midbass's band (Req. 15): 100·k Hz and the worst bin of [125·k, 200·k] Hz, with
-    // k = max(1, fx/65). Each side's reading is the spatial median over its points; the WORST side decides. A ratio in dB
-    // of the sub over the midbass is a LEAK the closer it is to 0: −10 dB leaks far more than −40 dB, so the worst side is
-    // the side with the LARGEST reading (the maximum), never the minimum — taking the minimum would hide the side that
-    // really leaks. The two limits are −24 dB at 100·k and −30 dB anywhere in [125·k, 200·k]. The frequency actually
-    // evaluated travels in AnchorHz, in Hz.
+    // The sub's leak into the midbass's band (Req. 15), read by the ONE shared reader the diagnosis uses too, so the two
+    // can never disagree about the order of the aggregation: the difference per PHYSICAL POINT, then each side's spatial
+    // median, then the WORST side. Reducing each way to a median before subtracting computes a different quantity.
     private static LeakReading ReadLeak(SimulatedSide[] sides, JunctionClass junction, double measuredCrossingHz)
     {
-        // The anchor k is read at the MEASURED acoustic crossing, and only falls back to the window's centre when the two
-        // ways do not cross at all (Req. 15).
-        double fx = double.IsFinite(measuredCrossingHz)
-            ? measuredCrossingHz
-            : (junction.CrossingWindow.Lo + junction.CrossingWindow.Hi) / 2.0;
-        double k = Math.Max(1.0, fx / JunctionConstants.LeakAnchorHz);
-        double pointHz = JunctionConstants.LeakPointMultiple * k;
-        double bandLow = JunctionConstants.LeakBandLowMultiple * k;
-        double bandHigh = JunctionConstants.LeakBandHighMultiple * k;
-
-        double worstPoint = double.NegativeInfinity;
-        double worstBand = double.NegativeInfinity;
-        double bandWorstHz = double.NaN;
-        bool any = false;
-        foreach (SimulatedSide side in sides)
+        var perSide = new IReadOnlyList<LeakPoint>[sides.Length];
+        for (int s = 0; s < sides.Length; s++)
         {
-            if (side.Points.Count == 0)
+            IReadOnlyList<SimulatedPoint> points = sides[s].Points;
+            var pairs = new LeakPoint[points.Count];
+            for (int i = 0; i < pairs.Length; i++)
             {
-                continue;
+                pairs[i] = new LeakPoint(points[i].Sub, points[i].Mid);
             }
 
-            var pointValues = new List<double>(side.Points.Count);
-            var bandValues = new List<double>(side.Points.Count);
-            var bandFrequencies = new List<double>(side.Points.Count);
-            foreach (SimulatedPoint point in side.Points)
-            {
-                pointValues.Add(SubMinusMidDb(point.Sub, point.Mid, pointHz));
-
-                // The worst bin of the band at this point: the leak is judged by the frequency the sub reaches furthest
-                // into the midbass's band, which is the LARGEST ratio in dB (−10 dB leaks more than −40 dB).
-                double bandWorst = double.NegativeInfinity;
-                double bandWorstAt = double.NaN;
-                for (int i = 0; i < point.Sub.Count; i++)
-                {
-                    double hz = point.Sub.FrequenciesHz[i];
-                    if (hz < bandLow || hz > bandHigh)
-                    {
-                        continue;
-                    }
-
-                    double value = SubMinusMidDb(point.Sub, point.Mid, hz);
-                    if (double.IsFinite(value) && value > bandWorst)
-                    {
-                        bandWorst = value;
-                        bandWorstAt = hz;
-                    }
-                }
-
-                bandValues.Add(bandWorst);
-                bandFrequencies.Add(bandWorstAt);
-            }
-
-            // The spatial median of the side: one microphone that happens to sit in a null must not decide the side alone.
-            double sidePoint = Median(pointValues);
-            if (double.IsFinite(sidePoint))
-            {
-                worstPoint = any ? Math.Max(worstPoint, sidePoint) : sidePoint;
-                any = true;
-            }
-
-            double sideBand = Median(bandValues);
-            if (double.IsFinite(sideBand))
-            {
-                if (!double.IsFinite(worstBand) || sideBand > worstBand)
-                {
-                    worstBand = sideBand;
-                    bandWorstHz = Median(bandFrequencies);
-                }
-            }
+            perSide[s] = pairs;
         }
 
-        if (!any || !double.IsFinite(worstPoint))
-        {
-            return LeakReading.Unavailable("Não há resposta suficiente para medir o vazamento do sub.");
-        }
-
-        bool leaks = worstPoint > JunctionConstants.LeakDb || worstBand > JunctionConstants.UpperLeakDb;
-
-        // The anchor the reading is stated at: the frequency of the worst bin actually evaluated, in Hz — the k factor is
-        // an internal scale, never a frequency to show.
-        double anchorHz = double.IsFinite(bandWorstHz) ? bandWorstHz : pointHz;
-        return new LeakReading(worstPoint, worstBand, anchorHz, leaks, null);
-    }
-
-    private static double SubMinusMidDb(PointSpectrum sub, PointSpectrum mid, double hz)
-    {
-        double subDb = ValueAt(sub, hz);
-        double midDb = ValueAt(mid, hz);
-        return double.IsFinite(subDb) && double.IsFinite(midDb) ? subDb - midDb : double.NaN;
-    }
-
-    // The grid value at `hz`, interpolated linearly in log frequency; NaN where a neighbour has none.
-    private static double ValueAt(PointSpectrum spectrum, double hz)
-    {
-        if (spectrum.Count == 0)
-        {
-            return double.NaN;
-        }
-
-        int above = -1;
-        for (int i = 0; i < spectrum.Count; i++)
-        {
-            if (spectrum.FrequenciesHz[i] >= hz)
-            {
-                above = i;
-                break;
-            }
-        }
-
-        if (above < 0)
-        {
-            above = spectrum.Count - 1;
-        }
-
-        if (above == 0 || spectrum.FrequenciesHz[above] == hz)
-        {
-            return spectrum[above].MagnitudeDb;
-        }
-
-        double high = spectrum.FrequenciesHz[above];
-        double low = spectrum.FrequenciesHz[above - 1];
-        double lowDb = spectrum[above - 1].MagnitudeDb;
-        double highDb = spectrum[above].MagnitudeDb;
-        if (!(low > 0.0) || !(high > low) || !double.IsFinite(lowDb) || !double.IsFinite(highDb))
-        {
-            return double.NaN;
-        }
-
-        double fraction = (Math.Log(hz) - Math.Log(low)) / (Math.Log(high) - Math.Log(low));
-        return lowDb + fraction * (highDb - lowDb);
+        return SubLeakReader.Read(perSide, junction, measuredCrossingHz);
     }
 
     // The contiguous run [first..last] of ticks that keep `candidate`'s margin in its frontier; false when the run holds

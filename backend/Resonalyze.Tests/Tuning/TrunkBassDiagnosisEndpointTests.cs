@@ -436,6 +436,74 @@ public sealed class TrunkBassDiagnosisEndpointTests
         text.Replace(".", string.Empty, StringComparison.Ordinal).Replace(',', '.'),
         System.Globalization.CultureInfo.InvariantCulture);
 
+    // Req. 15, 19.5: the route's own leak reading keeps the sub and the midbass PAIRED BY PHYSICAL POINT. The
+    // counterexample is arithmetic: at 100 Hz the sub reads [-38, -25, -12] dB and the midbass [0, -6, 0] dB across three
+    // points, so the per-point differences are -38, -19 and -12 dB and their median is -19 dB — past the -24 dB limit.
+    // Reducing each way to its median first gives -25 - 0 = -25 dB, which passes: the same car, the opposite verdict.
+    [Fact]
+    public void TheLeakIsReadPerPhysicalPoint_NotFromTheSidesMedians()
+    {
+        double[] grid = { 100.0 };
+        var subByPoint = new Dictionary<string, PointSpectrum>(StringComparer.Ordinal)
+        {
+            ["p5"] = Flat(grid, -38.0),
+            ["p6"] = Flat(grid, -25.0),
+            ["p7"] = Flat(grid, -12.0)
+        };
+        var midbass = new Dictionary<string, PointSpectrum>(StringComparer.Ordinal)
+        {
+            ["p5"] = Flat(grid, 0.0),
+            ["p6"] = Flat(grid, -6.0),
+            ["p7"] = Flat(grid, 0.0)
+        };
+
+        // A crossing below 65 Hz pins k to 1, so the point is read at exactly 100 Hz.
+        LeakReading reading = WizardEndpoints.LeakAtCurrent(
+            subByPoint, new[] { (IReadOnlyDictionary<string, PointSpectrum>)midbass }, 60.0, JunctionClass.Bass);
+
+        Assert.Equal(-19.0, reading.PointDb, 6);
+        Assert.True(
+            reading.Leaks,
+            $"a leitura por ponto é {reading.PointDb} dB; a mediana do sub menos a do midbass daria -25 dB e " +
+            "deixaria passar o vazamento");
+    }
+
+    // The pairing is by the canonical point id, so a midbass point the sub never measured contributes nothing — it is not
+    // paired with a different seat's sub reading.
+    [Fact]
+    public void AMidbassPointWithoutASubReadingIsNotPairedWithAnotherPoint()
+    {
+        double[] grid = { 100.0 };
+        var subByPoint = new Dictionary<string, PointSpectrum>(StringComparer.Ordinal)
+        {
+            ["p5"] = Flat(grid, -40.0)
+        };
+        var midbass = new Dictionary<string, PointSpectrum>(StringComparer.Ordinal)
+        {
+            ["p5"] = Flat(grid, 0.0),
+            ["p6"] = Flat(grid, -30.0)
+        };
+
+        LeakReading reading = WizardEndpoints.LeakAtCurrent(
+            subByPoint, new[] { (IReadOnlyDictionary<string, PointSpectrum>)midbass }, 60.0, JunctionClass.Bass);
+
+        // Only p5 pairs: -40 dB. Pairing p6 with p5's sub would have invented a -10 dB leak at a seat nobody measured.
+        Assert.Equal(-40.0, reading.PointDb, 6);
+        Assert.False(reading.Leaks);
+    }
+
+    // One way's spectrum on the given grid, flat at the given magnitude in dB.
+    private static PointSpectrum Flat(IReadOnlyList<double> grid, double magnitudeDb)
+    {
+        var values = new System.Numerics.Complex?[grid.Count];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = System.Numerics.Complex.FromPolarCoordinates(Math.Pow(10.0, magnitudeDb / 20.0), 0.0);
+        }
+
+        return new PointSpectrum(Array.AsReadOnly(grid.ToArray()), Array.AsReadOnly(values), 48_000);
+    }
+
     // The Detail of the sub-level finding, which states the level over the levelled target (Req. 19.4).
     private static string SubLevelDetail(TrunkBassDiagnosisDto dto) =>
         dto.Findings.FirstOrDefault(finding => finding.Cause == DiagnosisCause.SubLevel)?.Detail ?? string.Empty;
