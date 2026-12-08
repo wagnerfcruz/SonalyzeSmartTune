@@ -285,7 +285,8 @@ public static partial class WizardEndpoints
                 ForChannel, leftMidbass, rightMidbass, leftMidrange, rightMidrange, leftTweeter, rightTweeter),
             Thd: ChannelThdOf(documents, roundId),
             TargetDb: bassTarget,
-            FrontLargestInternalDelayMs: LargestInternalDelayMs(project, roundId, sub.ChannelId),
+            FrontLargestInternalDelayMs: LargestInternalDelayMs(
+                project, project.ConfigVersionOfRound(roundId)?.Id, sub.ChannelId),
             SubChannelIds: Array.AsReadOnly(new[] { sub.ChannelId }),
             MidbassChannelIds: Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }));
 
@@ -797,12 +798,24 @@ public static partial class WizardEndpoints
     /// the session has none, or when its target cannot be read, which the second value then says. It feeds the bass
     /// junction's Vale and the 130–250 Hz warning.
     /// </summary>
-    public static (IReadOnlyList<double?> TargetDb, WizardMessage? Problem) BassTarget(TargetSpec? spec)
+    public static (IReadOnlyList<double?> TargetDb, WizardMessage? Problem) BassTarget(TargetSpec? spec) =>
+        BassTarget(spec, JunctionReader.GridOf(JunctionClass.Bass));
+
+    /// <summary>
+    /// The same reading on an explicit grid, for a caller whose band reaches past the junction's own decision grid — the
+    /// trunk-bass diagnosis levels the target on 300 Hz–3 kHz (Req. 19.4), which the bass grid's 630 Hz ceiling does not
+    /// cover. The curve, the flat fallback and the unreadable-target warning are the same ones.
+    /// </summary>
+    /// <param name="spec">The project's target; null reads a flat 0 dB line.</param>
+    /// <param name="grid">The frequencies to sample, ascending.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="grid"/> is null.</exception>
+    public static (IReadOnlyList<double?> TargetDb, WizardMessage? Problem) BassTarget(
+        TargetSpec? spec, IReadOnlyList<double> grid)
     {
-        double[] grid = JunctionReader.GridOf(JunctionClass.Bass);
+        ArgumentNullException.ThrowIfNull(grid);
         if (spec is null)
         {
-            return (Flat(grid.Length), null);
+            return (Flat(grid.Count), null);
         }
 
         TargetCurveResult read = TargetCurve.FromSpec(spec);
@@ -811,7 +824,7 @@ public static partial class WizardEndpoints
             return (curve.Sample(grid), null);
         }
 
-        return (Flat(grid.Length), new WizardMessage(
+        return (Flat(grid.Count), new WizardMessage(
             read.Code ?? TargetCurveCodes.Unreadable,
             WizardMessageSeverity.Warning,
             $"A curva-alvo do projeto não pôde ser lida: {read.Message} O Vale do grave e o aviso de 130–250 Hz usam o alvo plano."));

@@ -391,21 +391,21 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 18.9**
 
-- [ ] 14. Marco C — Diagnóstico "o grave vem do porta-malas" e checkpoint do Marco C
-  - [ ] 14.1 Implementar o `TrunkBassDiagnosis`
+- [x] 14. Marco C — Diagnóstico "o grave vem do porta-malas" e checkpoint do Marco C
+  - [x] 14.1 Implementar o `TrunkBassDiagnosis`
     - `backend/Resonalyze.Tuning/Diagnosis/TrunkBassDiagnosis.cs`: verificações de subsônico, Salto_de_Ciclo, Largura_30 abaixo de 1,0 oitava, sub mais de 3 dB acima do alvo, vazamento, HD2/THD acima de 10 %, HD4+HD5 acima de 1 %, midbass bruto mais de 6 dB abaixo do alvo e corte de 130–250 Hz; ação com valores; ordenação por prioridade e gravidade; "nenhuma causa encontrada" com os valores verificados
     - Usar o atraso residual da T10 e, para cada harmônica medida de ordem n, informar fundamental f e frequência irradiada n·f em Hz. Distinguir “junção prevista robusta” de “localização frontal confirmada por escuta”.
     - _Requirements: 19.1, 19.2, 19.3, 19.4, 19.5, 19.6, 19.7, 19.8, 19.9, 19.10, 19.11, 19.12, 19.13, 19.14_
-  - [ ] 14.2 Criar o endpoint `POST /api/wizard/diagnose-trunk-bass`
+  - [x] 14.2 Criar o endpoint `POST /api/wizard/diagnose-trunk-bass`
     - Em `WizardEndpoints.cs`, sobre a Versao_de_Configuracao corrente
     - _Requirements: 19.1_
-  - [ ] 14.3 Escrever um teste de exemplo por causa injetada
+  - [x] 14.3 Escrever um teste de exemplo por causa injetada
     - Um caso sintético para cada causa (subsônico, ciclo, largura, nível, vazamento, distorção, vibração, suporte do midbass e corte) com a causa no topo e uma ação com números; um caso limpo sem causas
     - _Requirements: 19.2, 19.3, 19.4, 19.5, 19.6, 19.7, 19.8, 19.9, 19.10, 19.11, 19.13_
-  - [ ] 14.4 Escrever o teste de propriedade da ordem dos achados
+  - [x] 14.4 Escrever o teste de propriedade da ordem dos achados
     - **Property 37: Ordem dos achados do diagnóstico**
     - **Validates: Requirements 19.11, 19.12**
-  - [ ] 14.5 Checkpoint do Marco C
+  - [x] 14.5 Checkpoint do Marco C
     - Rodar as suítes completas: `dotnet test backend/Resonalyze.Tests`, `npm --prefix frontend test`, `npm --prefix frontend run typecheck` e `npm --prefix frontend run build`; corrigir regressões; confirmar os critérios de aceitação dos Requisitos 13 a 19 e os critérios globais 25.1, 25.4 e 25.5 no carro sintético
     - Ensure all tests pass, ask the user if questions arise.
     - _Requirements: 13.4, 14.13, 15.13, 16.8, 17.5, 18.11, 19.12, 25.1, 25.4, 25.5, 26.2_

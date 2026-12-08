@@ -57,6 +57,7 @@ app.MapSolveEndpoints();
 app.MapSheetEndpoints();
 app.MapVerifyEndpoints();
 app.MapTargetEndpoints();
+app.MapDiagnosisEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {
