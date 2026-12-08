@@ -93,6 +93,8 @@ public static class DspSheetBuilder
     /// bass selection builds each preset from its own first applicable candidate, and the solution carries the driver's.
     /// For "Ambos", whose solve reads extra points, a differently ordered candidate set would shift the front by that
     /// difference; the preset's own sheet does not record its reference shift, so this is the honest approximation.
+    /// The rebased delay stays inside the grid: the solver keeps each candidate's shift within the ceiling less the
+    /// front's own largest delay, and the row is quantized back on the grid, so no value the device refuses is written.
     /// </remarks>
     /// <param name="solution">The solution the candidate came from.</param>
     /// <param name="kind">Which preset's sheet to rebase.</param>
