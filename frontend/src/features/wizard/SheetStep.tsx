@@ -18,12 +18,16 @@ export function SheetStep({
   driver,
   both,
   driverLoss,
+  applied,
   busy
 }: {
   driver: DspSheetDto;
   /** The "Ambos" preset's sheet; null when the solution has none (Req. 21.6). */
   both: DspSheetDto | null;
   driverLoss: { junction: string; marginLossOct: number; sumLossDeltaDb: number }[] | null;
+  /** The candidate the user applied on the results screen, and the confirmation they gave it; null when the sheet came
+   * from the best candidate. The export sends it so the files and the recorded version are the sheet on screen. */
+  applied: { rank: number; confirmed: boolean } | null;
   busy: boolean;
 }) {
   const { run, busy: exporting, error } = useWizardRequest();
@@ -39,7 +43,12 @@ export function SheetStep({
 
   function exportSheet() {
     void run(async signal => {
-      const result = await wizardApi.exportSheet({ presetKind: preset.kind, roundId: sheet.context.roundId }, signal);
+      const result = await wizardApi.exportSheet({
+        presetKind: preset.kind,
+        roundId: sheet.context.roundId,
+        candidateId: applied ? String(applied.rank) : null,
+        confirmCycleSkip: applied?.confirmed ?? false
+      }, signal);
       if (!signal.aborted) setSaved(result);
     });
   }

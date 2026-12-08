@@ -48,6 +48,7 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
   const [solution, setSolution] = useState<SolveDto | null>(null);
   const [driverSheet, setDriverSheet] = useState<DspSheetDto | null>(null);
   const [bothSheet, setBothSheet] = useState<DspSheetDto | null>(null);
+  const [applied, setApplied] = useState<{ rank: number; confirmed: boolean } | null>(null);
   const { run, busy, error } = useWizardRequest();
   const configs = useMemo(() => car.channels.map(ch => values[ch.channelId] ?? emptyConfig(ch.channelId)), [values, car.channels]);
   const progress = useMemo(() => protocolProgress(setup.baseline ? setup.car : car, setup.captures), [setup, car]);
@@ -89,13 +90,13 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
     step === 6 ? (solution
       ? <ResultsStep solution={toResultsInput(solution)} roundId={setup.round?.id ?? null} busy={busy}
           onApplied={(sheet, rank, confirmed) => {
-            setDriverSheet(sheet); setBothSheet(null);
+            setDriverSheet(sheet); setBothSheet(null); setApplied({ rank, confirmed });
             void run(signal => applyBoth(rank, confirmed, signal));
           }} next={() => setStep(7)} />
       : <p role="status">Resolvendo a solução…</p>) :
     step === 7 ? (driverSheet
       ? <SheetStep driver={driverSheet} both={bothSheet} driverLoss={solution?.presets[0]?.driverLoss ?? null}
-          busy={busy} />
+          applied={applied} busy={busy} />
       : <p role="alert">Aplique um candidato na etapa de resultados para gerar a folha.</p>) :
     step === 5 ? <>
       {setup.baseline && !canCapture(setup, true) ? <p role="alert">A captura inicial exige uma rodada da v0 com filtros declarados e a v0 ativa.</p> :

@@ -235,6 +235,10 @@ export interface ExportSheetRequest {
   presetConfigVersionId?: string | null;
   includeRearFill?: boolean;
   subAdjustDb?: number;
+  /** The candidate the user applied, by rank; null exports the best candidate's sheet. */
+  candidateId?: string | null;
+  /** The confirmation the applied candidate's Salto_de_Ciclo label needed (Req. 21.3). */
+  confirmCycleSkip?: boolean;
 }
 
 /** What `POST /api/wizard/apply-candidate` sends (Req. 21.3). */

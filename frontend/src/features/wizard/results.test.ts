@@ -177,3 +177,28 @@ it('exporta o preset pedido pelo endpoint de exportação', async () => {
   expect(new URL(url).pathname).toBe('/api/wizard/export');
   expect(JSON.parse(init.body)).toEqual({ presetKind: 'Both', roundId: 'r1' });
 });
+
+it('exporta o candidato aplicado, com a confirmação que ele recebeu', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ configVersionId: 'v2' }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+
+  await wizardApi.exportSheet(
+    { presetKind: 'Driver', roundId: 'r1', candidateId: '2', confirmCycleSkip: true }, signal);
+
+  const [, init] = fetch.mock.calls[0];
+  expect(JSON.parse(init.body)).toEqual(
+    { presetKind: 'Driver', roundId: 'r1', candidateId: '2', confirmCycleSkip: true });
+});
+
+it('exporta o melhor candidato quando nenhum foi aplicado', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ configVersionId: 'v1' }));
+  vi.stubGlobal('fetch', fetch);
+  const signal = new AbortController().signal;
+
+  await wizardApi.exportSheet({ presetKind: 'Driver', roundId: 'r1', candidateId: null, confirmCycleSkip: false }, signal);
+
+  const [, init] = fetch.mock.calls[0];
+  expect(JSON.parse(init.body).candidateId).toBeNull();
+  expect(JSON.parse(init.body).confirmCycleSkip).toBe(false);
+});

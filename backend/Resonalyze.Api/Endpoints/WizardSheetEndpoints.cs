@@ -18,13 +18,20 @@ namespace Resonalyze.Api.Endpoints;
 /// <param name="PresetConfigVersionId">The existing preset's version; required with "ExistingPreset".</param>
 /// <param name="IncludeRearFill">Whether the rear channels take part; true by default.</param>
 /// <param name="SubAdjustDb">The user's subwoofer level over the target, limited to ±6 dB.</param>
+/// <param name="CandidateId">The subwoofer candidate the user applied, by rank ("1", "2", "3") or stable id; null
+/// exports the best candidate's sheet. The export must write the sheet the user chose, not the best one's, so the two
+/// files and the recorded version always match what the sheet screen showed (Req. 21.3, 21.7).</param>
+/// <param name="ConfirmCycleSkip">The user confirmed the Salto_de_Ciclo the applied candidate is labelled with. An
+/// export of a labelled candidate without it is refused with HTTP 409, exactly as the application is.</param>
 public sealed record ExportSheetRequest(
     string? RoundId = null,
     string PresetKind = nameof(Resonalyze.Tuning.Wizard.PresetKind.Driver),
     PresetIntent Intent = PresetIntent.NewTuning,
     string? PresetConfigVersionId = null,
     bool IncludeRearFill = true,
-    double SubAdjustDb = 0.0);
+    double SubAdjustDb = 0.0,
+    string? CandidateId = null,
+    bool ConfirmCycleSkip = false);
 
 /// <summary>The two files of an export and the version they became (Req. 21.7).</summary>
 /// <param name="SolutionId">The solution the sheet came from.</param>
@@ -194,7 +201,47 @@ public static partial class WizardEndpoints
             return problem!;
         }
 
-        DspSheet? sheet = DspSheetBuilder.Build(solution, kind, snapshot.Profile, roundId);
+        // The export writes the sheet the user chose (Req. 21.3, 21.7). Applying candidate 2 and exporting must not record
+        // candidate 1's delays under candidate 2's name, so a named candidate is resolved the same way the application
+        // resolves it — and a labelled one needs the same explicit confirmation, refused here with HTTP 409.
+        DspSheet? sheet;
+        if (string.IsNullOrWhiteSpace(request.CandidateId))
+        {
+            sheet = DspSheetBuilder.Build(solution, kind, snapshot.Profile, roundId);
+        }
+        else
+        {
+            var application = CandidateApplicationResolver.Resolve(
+                solution,
+                new CandidateApplicationRequest(request.CandidateId, request.ConfirmCycleSkip, kind),
+                snapshot.Profile,
+                roundId,
+                snapshot.Car);
+
+            if (application.Status == CandidateApplicationStatus.CandidateUnavailable)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Candidato desconhecido", ApplyUnknownCandidateCode,
+                    application.Message);
+            }
+
+            if (application.Status == CandidateApplicationStatus.PresetUnavailable)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status422UnprocessableEntity, "Preset indisponível", ExportNoSheetCode,
+                    application.Message);
+            }
+
+            if (!application.IsApplied)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status409Conflict, "Confirmação do salto de ciclo necessária", CycleSkipConfirmationCode,
+                    application.Message);
+            }
+
+            sheet = application.Sheet;
+        }
+
         if (sheet is null)
         {
             return ApiProblems.Create(

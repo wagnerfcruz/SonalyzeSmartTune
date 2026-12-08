@@ -195,6 +195,28 @@ public sealed class SheetPropertyTests
     }
 
     [Fact]
+    public void AVariantBasesTheSheetOnItsOwnVersionAndTheSheetKeepsIt()
+    {
+        // Req. 16.9, 21.10: a solution solved FROM a variant reports the variant's own base version as the sheet's base,
+        // not the round's raw one. The variant's base is the one the user's A/B was declared against, so the sheet must
+        // carry it and the files must read it back.
+        var profile = DeviceProfile.FromPreset("steg-ss-dsp12");
+        Preset preset = PresetWith(new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0));
+        WizardSolution solution = Solution(preset) with
+        {
+            RoundConfigVersionId = "v0",
+            VariantId = "var-1",
+            VariantBaseConfigVersionId = "v2"
+        };
+
+        DspSheet sheet = DspSheetBuilder.Build(solution, PresetKind.Driver, profile, "r1")!;
+
+        Assert.Equal("v2", sheet.Context.BaseConfigVersionId);
+        Assert.Equal("v2", DspSheetJson.Read(DspSheetJson.Write(sheet)).Context.BaseConfigVersionId);
+        Assert.Equal("v2", DspSheetCsv.Read(DspSheetCsv.Write(sheet)).Context.BaseConfigVersionId);
+    }
+
+    [Fact]
     public void AJunctionMetricCarriesItsUnitAndAnUnavailableOneCarriesItsReason()
     {
         var profile = DeviceProfile.FromPreset("steg-ss-dsp12");

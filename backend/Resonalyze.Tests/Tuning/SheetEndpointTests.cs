@@ -116,6 +116,60 @@ public sealed class SheetEndpointTests
     }
 
     [Fact]
+    public void ExportWritesTheAppliedCandidateAndNotTheBestOne()
+    {
+        // Req. 21.3, 21.7: the sheet screen shows the candidate the user applied, so the export must write that one. The
+        // second candidate's front shift is a whole cycle past the first's, so an export that silently fell back to the
+        // best candidate would record the wrong delays under the chosen candidate's name.
+        WizardSessionState state = Session();
+
+        ExportSheetDto best = Export(new ExportSheetRequest(), state);
+        ExportSheetDto chosen = Export(
+            new ExportSheetRequest(CandidateId: "2", ConfirmCycleSkip: true), state);
+
+        var bestRows = best.Sheet.Rows.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        var chosenRows = chosen.Sheet.Rows.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+
+        Assert.Equal(bestRows["mb-l"].DelayMs + 2.76, chosenRows["mb-l"].DelayMs, precision: 6);
+        Assert.NotEqual(bestRows["mb-l"].DelayMs, chosenRows["mb-l"].DelayMs);
+
+        // The candidate's own id is what the sheet and the recorded version name, so the two files never disagree with the
+        // screen about which candidate they are.
+        Assert.Equal("sol-0123456789abcdef/sub-2/shift276", chosen.Sheet.Context.CandidateId);
+        Assert.NotEqual(best.Sheet.Context.CandidateId, chosen.Sheet.Context.CandidateId);
+
+        // The recorded version carries the chosen delays, not the best candidate's.
+        WizardSessionSnapshot snapshot = state.GetSnapshot();
+        ConfigVersion recorded = snapshot.ConfigVersions[^1];
+        Assert.Equal(
+            chosenRows["mb-l"].DelayMs,
+            recorded.Channels.Single(channel => channel.ChannelId == "mb-l").DelayMs,
+            precision: 6);
+    }
+
+    [Fact]
+    public void ExportingALabelledCandidateWithoutTheConfirmationIsRefusedWith409()
+    {
+        var result = WizardEndpoints.ExportSheet(
+            new ExportSheetRequest(CandidateId: "2"), Session(), ports: null, solve: Canned);
+
+        ProblemHttpResult problem = Assert.IsType<ProblemHttpResult>(result.Result);
+        Assert.Equal(409, problem.StatusCode);
+        Assert.Equal(WizardEndpoints.CycleSkipConfirmationCode, problem.ProblemDetails.Extensions["codigo"]);
+    }
+
+    [Fact]
+    public void ExportingAnUnknownCandidateIsRefused()
+    {
+        var result = WizardEndpoints.ExportSheet(
+            new ExportSheetRequest(CandidateId: "no-such-candidate"), Session(), ports: null, solve: Canned);
+
+        ProblemHttpResult problem = Assert.IsType<ProblemHttpResult>(result.Result);
+        Assert.Equal(400, problem.StatusCode);
+        Assert.Equal(WizardEndpoints.ApplyUnknownCandidateCode, problem.ProblemDetails.Extensions["codigo"]);
+    }
+
+    [Fact]
     public void ApplyingACandidateWithoutTheLabelAppliesIt()
     {
         var result = WizardEndpoints.ApplyCandidate(
