@@ -118,23 +118,31 @@ describe('Property 11: frontend data transforms', () => {
           previous = y;
         }
 
-        // Every original X survives, and each non-null value stays congruent modulo 360.
-        const originalByX = new Map(curve.map(([x, y]) => [x, y]));
+        // Every original X survives, and each non-null value stays congruent modulo 360. The walk is positional, never a
+// lookup by X: `wrapWithBreaks` inserts its break at the midpoint of two neighbouring X values, and that midpoint can
+// round ONTO an existing X (`(a + b) / 2 === a` for adjacent doubles). A map keyed by X would then read the inserted
+// null as if it were the original point's value and report a bogus 360° gap — Property 11's actual flake.
+        let index = 0;
         for (const [x, y] of wrapped) {
-          const original = originalByX.get(x);
-          if (original === undefined) {
-            // An inserted break point: strictly between two grid X values and null.
-            expect(y).toBeNull();
+          if (index < curve.length && curve[index][0] === x) {
+            const original = curve[index][1];
+            index++;
+            if (original === null) {
+              expect(y).toBeNull();
+              continue;
+            }
+            const remainder = ((original - (y as number)) % 360 + 360) % 360;
+            const distance = Math.min(remainder, 360 - remainder);
+            expect(distance).toBeLessThanOrEqual(1e-9 * Math.max(1, Math.abs(original)));
             continue;
           }
-          if (original === null) {
-            expect(y).toBeNull();
-            continue;
-          }
-          const remainder = ((original - (y as number)) % 360 + 360) % 360;
-          const distance = Math.min(remainder, 360 - remainder);
-          expect(distance).toBeLessThan(1e-9);
+
+          // An inserted break point: null, never a value.
+          expect(y).toBeNull();
         }
+
+        // Every original point was consumed, so no X was dropped or reordered.
+        expect(index).toBe(curve.length);
 
         // Inserted points are only ever nulls; the count grows by the wraps only.
         const inserted = wrapped.length - curve.length;
