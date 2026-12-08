@@ -1,6 +1,6 @@
 import type { CurvePoint } from '../../charts/transforms';
 import type { AcousticChartSpec, ChartSeries } from '../../charts/option';
-import type { Filter, SolveDto } from '../../api/types';
+import type { DiagnosisFindingDto, Filter, SolveDto, TrunkBassDiagnosisDto } from '../../api/types';
 import { seriesPalette } from '../../charts/option';
 import { ptNumber } from './sheet';
 
@@ -206,6 +206,72 @@ export function cycleSkipExplanation(candidate: SubCandidateView): string {
   const cycles = candidate.cycles === 1 ? '1 ciclo' : `${candidate.cycles} ciclos`;
   return `Este candidato ${direction} em ${cycles} em relação ao melhor classificado. Aplicar mesmo assim?`;
 }
+/** One finding of the trunk-bass diagnosis as the results screen shows it (Req. 21.4). */
+export interface DiagnosisFindingView {
+  cause: string;
+  /** The finding as the user reads it, in Portuguese. */
+  title: string;
+  /** The measured values behind it. */
+  detail: string;
+  /** What to do, with the numbers to dial. */
+  action: string;
+  /** How far past its limit it sits, on the engine's 0–100 scale, formatted with two decimals. */
+  severityText: string;
+  /** The harmonic components behind a distortion or vibration finding, each with its own frequencies. */
+  harmonics: { order: number; fundamentalText: string; irradiatedText: string; ratioText: string }[];
+}
+
+/** The trunk-bass diagnosis as the results screen shows it (Req. 21.4): the findings in the engine's own order, the
+ * localization statement, and the residual delay the front still has — or why it has none. */
+export interface DiagnosisView {
+  findings: DiagnosisFindingView[];
+  /** True when the engine found nothing to report, which is not the same as having verified nothing (Req. 19.13). */
+  clean: boolean;
+  /** "RobustJunctionPredicted", "FrontalConfirmedByListening" or "Undetermined" (Req. 19.14). */
+  location: string;
+  /** The same, as the user reads it. */
+  locationStatement: string;
+  /** The residual delay available to the front, in ms with two decimals; null when unavailable. */
+  residualDelayText: string | null;
+  /** Why the residual delay is unavailable, in Portuguese; null when it is available. */
+  residualDelayReason: string | null;
+  /** The acoustic crossing the leak reading is anchored at, in Hz; null when the ways do not cross. */
+  leakCrossingText: string | null;
+}
+
+/** One harmonic component as the diagnosis screen writes it. */
+function harmonicView(tone: DiagnosisFindingDto['harmonics'][number]) {
+  return {
+    order: tone.order,
+    fundamentalText: `${ptNumber(tone.fundamentalHz, 0)} Hz`,
+    irradiatedText: `${ptNumber(tone.irradiatedHz, 0)} Hz`,
+    ratioText: `${ptNumber(tone.ratioPercent, 2)} %`
+  };
+}
+
+/** The trunk-bass diagnosis as the results screen shows it (Req. 21.4). The findings keep the order the engine sorted
+ * them in (Req. 19.12); the screen never reorders them, because the priority is the engine's decision. */
+export function diagnosisView(diagnosis: TrunkBassDiagnosisDto): DiagnosisView {
+  return {
+    findings: diagnosis.findings.map(finding => ({
+      cause: finding.cause,
+      title: finding.title,
+      detail: finding.detail,
+      action: finding.action,
+      severityText: ptNumber(finding.severity, 2),
+      harmonics: finding.harmonics.map(harmonicView)
+    })),
+    clean: diagnosis.findings.length === 0,
+    location: diagnosis.location,
+    locationStatement: diagnosis.locationStatement,
+    residualDelayText: diagnosis.residualGroupDelayMs === null
+      ? null
+      : `${ptNumber(diagnosis.residualGroupDelayMs, 2)} ms`,
+    residualDelayReason: diagnosis.residualGroupDelayReason,
+    leakCrossingText: diagnosis.leakCrossingHz === null ? null : `${ptNumber(diagnosis.leakCrossingHz, 0)} Hz`
+  };
+}
+
 /** The solve answer narrowed to what the results and sheet screens read. */
 export function toResultsInput(dto: SolveDto): ResultsInput {
   return {

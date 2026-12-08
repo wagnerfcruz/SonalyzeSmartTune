@@ -87,7 +87,7 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
       setProfile(p); setSelection(s); next();
     }} /> : step === 3 ? <TargetStep value={target} change={setTarget} next={next} /> :
     step === 6 ? (solution
-      ? <ResultsStep solution={toResultsInput(solution)} busy={busy}
+      ? <ResultsStep solution={toResultsInput(solution)} roundId={setup.round?.id ?? null} busy={busy}
           onApplied={(sheet, rank, confirmed) => {
             setDriverSheet(sheet); setBothSheet(null);
             void run(signal => applyBoth(rank, confirmed, signal));

@@ -3,8 +3,9 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { wizardApi } from '../../api/client';
 import { CycleSkipConfirmDialog } from './CycleSkipConfirmDialog';
-import { cycleSkipExplanation, resultsView, subCandidateViews } from './results';
+import { cycleSkipExplanation, diagnosisView, resultsView, subCandidateViews } from './results';
 import type { ResultsInput } from './results';
+import type { TrunkBassDiagnosisDto } from '../../api/types';
 
 const filter = (family: string, slope: number, hz: number) => ({ family, slopeDbPerOctave: slope, frequencyHz: hz });
 const sum = (bias: number): [number, number | null][] => [[80, -3 + bias], [100, -1 + bias], [125, -2 + bias]];
@@ -120,6 +121,49 @@ it('envia o candidato com a confirmação e devolve a folha que a API montou', a
   const [url, init] = fetch.mock.calls[0];
   expect(new URL(url).pathname).toBe('/api/wizard/apply-candidate');
   expect(JSON.parse(init.body)).toEqual({ candidateId: '2', confirmCycleSkip: true, presetKind: 'Driver' });
+});
+
+const diagnosis = (over: Partial<TrunkBassDiagnosisDto> = {}): TrunkBassDiagnosisDto => ({
+  findings: [{
+    cause: 'CYCLE_SKIP', priority: 2, severity: 71.5,
+    title: 'Salto de ciclo do sub', detail: '2 ciclos, sub atrasado.',
+    action: 'Adiante a frente em 2,76 ms.', harmonics: []
+  }],
+  location: 'RobustJunctionPredicted',
+  locationStatement: 'A junção prevê um nulo robusto no assento.',
+  residualGroupDelayMs: 2.76, residualGroupDelayReason: null, leakCrossingHz: 80, ...over
+});
+
+it('mostra os achados do diagnóstico na ordem do motor, com gravidade e números formatados', () => {
+  const view = diagnosisView(diagnosis());
+  expect(view.clean).toBe(false);
+  expect(view.findings).toHaveLength(1);
+  expect(view.findings[0]).toMatchObject({
+    cause: 'CYCLE_SKIP', title: 'Salto de ciclo do sub', severityText: '71,50'
+  });
+  expect(view.residualDelayText).toBe('2,76 ms');
+  expect(view.leakCrossingText).toBe('80 Hz');
+  expect(view.location).toBe('RobustJunctionPredicted');
+});
+
+it('não inventa um delay residual quando o motor diz que ele é indisponível', () => {
+  const view = diagnosisView(diagnosis({
+    residualGroupDelayMs: null, residualGroupDelayReason: 'a frente já está no teto de delay.', leakCrossingHz: null
+  }));
+  expect(view.residualDelayText).toBeNull();
+  expect(view.residualDelayReason).toBe('a frente já está no teto de delay.');
+  expect(view.leakCrossingText).toBeNull();
+});
+
+it('marca como limpo um diagnóstico sem achados e leva as harmônicas com as suas frequências', () => {
+  expect(diagnosisView(diagnosis({ findings: [] })).clean).toBe(true);
+  const view = diagnosisView(diagnosis({ findings: [{
+    cause: 'DISTORTION', priority: 6, severity: 12, title: 'Distorção audível', detail: 'HD2 acima do limite.',
+    action: 'Reduza o nível do sub.', harmonics: [{ order: 2, fundamentalHz: 45, irradiatedHz: 90, ratioPercent: 7.25 }]
+  }] }));
+  expect(view.findings[0].harmonics).toEqual([
+    { order: 2, fundamentalText: '45 Hz', irradiatedText: '90 Hz', ratioText: '7,25 %' }
+  ]);
 });
 
 it('exporta o preset pedido pelo endpoint de exportação', async () => {

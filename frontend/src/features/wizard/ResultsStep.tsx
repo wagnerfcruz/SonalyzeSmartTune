@@ -7,6 +7,7 @@ import { Card } from '../../components/ui/Card';
 import { resultsView } from './results';
 import type { ResultsInput } from './results';
 import { SubCandidatesPanel } from './SubCandidatesPanel';
+import { TrunkBassPanel } from './TrunkBassPanel';
 import { useWizardRequest } from './useWizardRequest';
 
 /**
@@ -16,11 +17,14 @@ import { useWizardRequest } from './useWizardRequest';
  */
 export function ResultsStep({
   solution,
+  roundId,
   busy,
   onApplied,
   next
 }: {
   solution: ResultsInput;
+  /** The round the diagnosis runs on; null when the project has none yet. */
+  roundId: string | null;
   busy: boolean;
   /** The sheet the applied candidate produced, and the candidate and confirmation that produced it. */
   onApplied: (sheet: DspSheetDto, rank: number, confirmed: boolean) => void;
@@ -73,6 +77,7 @@ export function ResultsStep({
       </table>
     </Card>)}
     <SubCandidatesPanel candidates={view.subCandidates} busy={busy || applying} onApply={apply} />
+    <TrunkBassPanel roundId={roundId} />
     <Card title="Ganhos propostos">
       <table className="wizard-table">
         <thead><tr><th scope="col">Canal</th><th scope="col">Ganho</th></tr></thead>

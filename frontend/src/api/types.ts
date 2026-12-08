@@ -317,6 +317,48 @@ export interface SolveDto {
   roundConfigVersionId: string | null;
 }
 
+/** One harmonic component behind a distortion or vibration finding (Req. 19.14): the order, the fundamental it was
+ * measured at and the frequency it irradiates, n·f. */
+export interface HarmonicToneDto {
+  order: number;
+  fundamentalHz: number;
+  irradiatedHz: number;
+  ratioPercent: number;
+}
+
+/** One finding of the trunk-bass diagnosis as the API shows it (Req. 19.11, 19.12). */
+export interface DiagnosisFindingDto {
+  cause: string;
+  priority: number;
+  severity: number;
+  title: string;
+  detail: string;
+  action: string;
+  harmonics: HarmonicToneDto[];
+}
+
+/** The trunk-bass diagnosis as the API shows it (Req. 19). */
+export interface TrunkBassDiagnosisDto {
+  findings: DiagnosisFindingDto[];
+  /** "RobustJunctionPredicted", "FrontalConfirmedByListening" or "Undetermined" (Req. 19.14). */
+  location: string;
+  locationStatement: string;
+  residualGroupDelayMs: number | null;
+  residualGroupDelayReason: string | null;
+  leakCrossingHz: number | null;
+}
+
+/** What `POST /api/wizard/diagnose-trunk-bass` sends. */
+export interface DiagnoseTrunkBassRequest {
+  roundId?: string;
+  subChannelId?: string | null;
+  leftMidbassChannelId?: string | null;
+  rightMidbassChannelId?: string | null;
+  subAdjustDb?: number;
+  /** The user's own listening report for THIS configuration (Req. 19.14). */
+  frontalConfirmedByListening?: boolean;
+}
+
 /** What `POST /api/wizard/solve` sends. */
 export interface SolveRequest {
   roundId?: string;
