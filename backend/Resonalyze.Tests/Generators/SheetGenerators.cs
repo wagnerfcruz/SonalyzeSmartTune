@@ -115,7 +115,8 @@ public static class SheetGenerators
         from available in Arb.Generate<bool>()
         from value in Gen.Elements(0.0, -3.5, 0.020000000000000004, 95, 1e-9, -12.25, 1234.5678)
         from reason in Gen.Elements(ReasonTexts)
+        from reasonCode in Gen.Elements<string?>(null, SheetMetric.LawNotVerifiedCode, SheetMetric.NotProposedCode)
         select available
             ? SheetMetric.Read(key, label, unit, value)
-            : SheetMetric.Unavailable(key, label, unit, reason);
+            : SheetMetric.Unavailable(key, label, unit, reason, reasonCode);
 }

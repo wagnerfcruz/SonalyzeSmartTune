@@ -99,6 +99,18 @@ public sealed record DspSheet(SheetContext Context, IReadOnlyList<DspSheetRow> R
 /// <param name="Reason">Why the reading is unavailable, in Portuguese; null when <paramref name="Value"/> is present.</param>
 public sealed record SheetMetric(string Key, string Label, string? Unit, double? Value, string? Reason)
 {
+    /// <summary>A stable English code naming why the reading is unavailable, e.g. <see cref="LawNotVerifiedCode"/>.
+    /// Null when the reading is available or the reason carries no code. The Portuguese <see cref="Reason"/> is what the
+    /// user reads; the code is what a screen or a reader branches on, so no view ever parses the Portuguese text to decide
+    /// whether a phase law was verified (Req. 21.5).</summary>
+    public string? ReasonCode { get; init; }
+
+    /// <summary>The profile's own law for this control is not verified, so no value may be proposed (Req. 1.5).</summary>
+    public const string LawNotVerifiedCode = "LAW_NOT_VERIFIED";
+
+    /// <summary>The law is verified, but this solution proposes no value for the control.</summary>
+    public const string NotProposedCode = "NOT_PROPOSED";
+
     /// <summary>True when the metric has a finite reading.</summary>
     public bool IsAvailable => Value is { } value && double.IsFinite(value);
 
@@ -116,14 +128,19 @@ public sealed record SheetMetric(string Key, string Label, string? Unit, double?
 
     /// <summary>A metric without a reading, with the reason it is unavailable.</summary>
     /// <exception cref="ArgumentException">The reason is blank.</exception>
-    public static SheetMetric Unavailable(string key, string label, string? unit, string reason)
+    public static SheetMetric Unavailable(string key, string label, string? unit, string reason) =>
+        Unavailable(key, label, unit, reason, reasonCode: null);
+
+    /// <summary>A metric without a reading, with the reason it is unavailable and the stable code that says why.</summary>
+    /// <exception cref="ArgumentException">The reason is blank.</exception>
+    public static SheetMetric Unavailable(string key, string label, string? unit, string reason, string? reasonCode)
     {
         if (string.IsNullOrWhiteSpace(reason))
         {
             throw new ArgumentException("An unavailable metric needs a reason.", nameof(reason));
         }
 
-        return new SheetMetric(key, label, unit, null, reason);
+        return new SheetMetric(key, label, unit, null, reason) { ReasonCode = reasonCode };
     }
 
     /// <summary>The value with its unit for the user, in Brazilian Portuguese: "0,02 oct", "-3,5 dB", "95 Hz"; the

@@ -206,7 +206,8 @@ public static class DspSheetCsv
                 .Append(Field(metric.Label)).Append(Separator)
                 .Append(Field(metric.Unit)).Append(Separator)
                 .Append(metric.InvariantValue()).Append(Separator)
-                .Append(Field(metric.Reason))
+                .Append(Field(metric.Reason)).Append(Separator)
+                .Append(Field(metric.ReasonCode))
                 .Append('\n');
         }
 
@@ -234,10 +235,10 @@ public static class DspSheetCsv
 
             if (string.Equals(key, "metrica", StringComparison.Ordinal))
             {
-                if (fields.Count != 6)
+                if (fields.Count != 7)
                 {
                     throw new SheetFormatException(
-                        SheetFormatException.CorruptCode, "Um registro de métrica da folha precisa ter seis campos.");
+                        SheetFormatException.CorruptCode, "Um registro de métrica da folha precisa ter sete campos.");
                 }
 
                 string metricKey = fields[1].Text ?? throw Corrupt("metrics[].key");
@@ -250,6 +251,7 @@ public static class DspSheetCsv
                             SheetFormatException.CorruptCode, $"O valor da métrica '{metricKey}' não é um número.")
                     : null;
                 string? reason = fields[5].Text;
+                string? reasonCode = fields[6].Text;
                 if (value is null && string.IsNullOrWhiteSpace(reason))
                 {
                     throw new SheetFormatException(
@@ -257,7 +259,7 @@ public static class DspSheetCsv
                         $"A métrica '{metricKey}' não tem valor nem motivo de indisponibilidade.");
                 }
 
-                metrics.Add(new SheetMetric(metricKey, label, unit, value, reason));
+                metrics.Add(new SheetMetric(metricKey, label, unit, value, reason) { ReasonCode = reasonCode });
                 continue;
             }
 

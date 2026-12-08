@@ -171,6 +171,10 @@ export interface SheetMetricDto {
   reason: string | null;
   /** The value already formatted in Brazilian Portuguese, or "indisponível". */
   display: string;
+  /** A stable English code naming why the reading is unavailable: "LAW_NOT_VERIFIED" when the profile's own law is
+   * unverified, "NOT_PROPOSED" when it is verified but nothing was proposed; null when there is a reading. A screen
+   * branches on this rather than parsing the Portuguese reason (Req. 21.5). */
+  reasonCode: string | null;
 }
 
 /** The structured result behind the sheet (Req. 21.10). */

@@ -53,7 +53,7 @@ public static class DspSheetJson
                 ordered.Context.Condition.Quantity),
             Array.AsReadOnly(ordered.Context.Metrics
                 .Select(metric => new MetricDocument(
-                    metric.Key, metric.Label, metric.Unit, metric.Value, metric.Reason))
+                    metric.Key, metric.Label, metric.Unit, metric.Value, metric.Reason, metric.ReasonCode))
                 .ToArray()),
             Array.AsReadOnly(ordered.Rows
                 .Select(row => new RowDocument(
@@ -183,7 +183,7 @@ public static class DspSheetJson
 
         if (metric.Value is { } value)
         {
-            return new SheetMetric(key, label, metric.Unit, value, metric.Reason);
+            return new SheetMetric(key, label, metric.Unit, value, metric.Reason) { ReasonCode = metric.ReasonCode };
         }
 
         if (string.IsNullOrWhiteSpace(metric.Reason))
@@ -193,7 +193,7 @@ public static class DspSheetJson
                 $"A métrica '{key}' não tem valor nem motivo de indisponibilidade.");
         }
 
-        return SheetMetric.Unavailable(key, label, metric.Unit, metric.Reason);
+        return SheetMetric.Unavailable(key, label, metric.Unit, metric.Reason, metric.ReasonCode);
     }
 
     private static SheetFormatException Missing(string member) =>
@@ -225,7 +225,8 @@ public static class DspSheetJson
     private sealed record ConditionDocument(
         string? RoundId, string? PointId, string? ChannelOrGroupId, string? Quantity);
 
-    private sealed record MetricDocument(string? Key, string? Label, string? Unit, double? Value, string? Reason);
+    private sealed record MetricDocument(
+        string? Key, string? Label, string? Unit, double? Value, string? Reason, string? ReasonCode);
 
     private sealed record RowDocument(
         string? ChannelId,

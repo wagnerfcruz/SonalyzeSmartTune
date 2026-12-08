@@ -55,7 +55,11 @@ public sealed record ExportSheetDto(
     DspSheetDto Sheet);
 
 /// <summary>A metric as the API shows it: unit, value or the reason it is unavailable (Req. 21.10).</summary>
-public sealed record SheetMetricDto(string Key, string Label, string? Unit, double? Value, string? Reason, string Display);
+/// <param name="ReasonCode">A stable English code naming why the reading is unavailable, e.g. <c>LAW_NOT_VERIFIED</c> when
+/// the profile's own law is unverified and <c>NOT_PROPOSED</c> when it is verified but nothing was proposed. A screen
+/// branches on this instead of reading the Portuguese reason (Req. 21.5).</param>
+public sealed record SheetMetricDto(
+    string Key, string Label, string? Unit, double? Value, string? Reason, string Display, string? ReasonCode = null);
 
 /// <summary>The structured result behind the sheet (Req. 21.10).</summary>
 public sealed record SheetContextDto(
@@ -356,7 +360,8 @@ public static partial class WizardEndpoints
         foreach (SheetMetric metric in sheet.Context.Metrics)
         {
             metrics.Add(new SheetMetricDto(
-                metric.Key, metric.Label, metric.Unit, metric.Value, metric.Reason, metric.Display()));
+                metric.Key, metric.Label, metric.Unit, metric.Value, metric.Reason, metric.Display(),
+                metric.ReasonCode));
         }
 
         var rows = new List<DspSheetRowDto>(sheet.Rows.Count);

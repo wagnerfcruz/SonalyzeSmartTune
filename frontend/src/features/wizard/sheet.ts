@@ -35,11 +35,21 @@ export interface SheetLine {
   polarityText: string;
   rotation: SheetPhase;
   allPass: SheetPhase;
+  /** The "Fase" column as the screen shows it: the rotation or the all-pass when there is one, a dash when there is
+   * none, and the reason there is none — a dash is NOT labelled unverified when the profile's law is verified and the
+   * solution simply proposed nothing (Req. 21.5). */
+  phaseText: string;
+  /** True only when the profile's own phase law is unverified, which is the only case that gets the warning. */
+  phaseUnverified: boolean;
   highPass: SheetCrossover;
   lowPass: SheetCrossover;
   /** The gain in dB with two decimals, e.g. "-1,50". */
   gainText: string;
 }
+
+/** The stable codes the API sends for an unavailable metric (Req. 21.5, 21.10). */
+export const LAW_NOT_VERIFIED = 'LAW_NOT_VERIFIED';
+export const NOT_PROPOSED = 'NOT_PROPOSED';
 
 /** One preset of the sheet (Req. 21.6): the driver's, or "Ambos" with what the driver loses. */
 export interface SheetPreset {
@@ -71,8 +81,20 @@ export function crossoverText(filter: Filter | null): string | null {
   return `${filter.family} ${filter.slopeDbPerOctave} dB/oct · ${ptNumber(filter.frequencyHz, 0)} Hz`;
 }
 
-/** One sheet row as a line of the screen. */
-export function toSheetLine(row: DspSheetRowDto): SheetLine {
+/** One sheet row as a line of the screen. The phase column is decided by the sheet's own metrics, not by the row alone:
+ * a row with no rotation or all-pass may still come from a profile whose law IS verified, in which case the screen shows
+ * a dash and never the unverified warning (Req. 21.5). */
+export function toSheetLine(row: DspSheetRowDto, phaseUnverified = false): SheetLine {
+  const rotation: SheetPhase = row.rotationDegrees === null
+    ? { text: null, verified: false }
+    : { text: `${ptNumber(row.rotationDegrees, 0)}°`, verified: true };
+  const allPass: SheetPhase = row.allPass === null
+    ? { text: null, verified: false }
+    : {
+        text: `All-pass ${row.allPass.order}ª ordem · ${ptNumber(row.allPass.frequencyHz, 0)} Hz · ` +
+          `Q ${ptNumber(row.allPass.q, 3)}`,
+        verified: true
+      };
   return {
     channelId: row.channelId,
     channelName: row.channelName,
@@ -80,28 +102,30 @@ export function toSheetLine(row: DspSheetRowDto): SheetLine {
     delayCmText: row.delayCmText || ptNumber(row.delayCm, 2),
     polarityDegrees: row.polarityDegrees,
     polarityText: `${row.polarityDegrees}°`,
-    rotation: row.rotationDegrees === null
-      ? { text: null, verified: false }
-      : { text: `${ptNumber(row.rotationDegrees, 0)}°`, verified: true },
-    allPass: row.allPass === null
-      ? { text: null, verified: false }
-      : {
-          text: `All-pass ${row.allPass.order}ª ordem · ${ptNumber(row.allPass.frequencyHz, 0)} Hz · ` +
-            `Q ${ptNumber(row.allPass.q, 3)}`,
-          verified: true
-        },
+    rotation,
+    allPass,
+    phaseText: rotation.text ?? allPass.text ?? '—',
+    phaseUnverified: phaseUnverified && !rotation.verified && !allPass.verified,
     highPass: { text: crossoverText(row.highPass), filter: row.highPass },
     lowPass: { text: crossoverText(row.lowPass), filter: row.lowPass },
     gainText: row.gainText || ptNumber(row.gainDb, 2)
   };
 }
 
+/** True when the sheet's own metrics say the profile's phase law is unverified (Req. 21.5). The rotation and the
+ * all-pass are two controls of the same law, so either metric's code speaks for the column. */
+export function phaseLawUnverified(sheet: DspSheetDto): boolean {
+  return sheet.context.metrics.some(metric =>
+    (metric.key === 'rotationDegrees' || metric.key === 'allPass') && metric.reasonCode === LAW_NOT_VERIFIED);
+}
+
 /** The sheet as one preset of the screen. */
 export function toSheetPreset(sheet: DspSheetDto, kind: 'Driver' | 'Both'): SheetPreset {
+  const unverified = phaseLawUnverified(sheet);
   return {
     kind,
     title: kind === 'Driver' ? 'Preset 1 — Motorista' : 'Preset 2 — Ambos',
-    lines: sheet.rows.map(toSheetLine)
+    lines: sheet.rows.map(row => toSheetLine(row, unverified))
   };
 }
 

@@ -1,6 +1,9 @@
 import { expect, it } from 'vitest';
 import type { DspSheetDto, DspSheetRowDto, SheetMetricDto } from '../../api/types';
-import { crossoverText, driverLossLines, ptNumber, sheetFileMime, sheetFileStem, sheetMetrics, toSheetLine, toSheetPreset } from './sheet';
+import {
+  crossoverText, driverLossLines, phaseLawUnverified, ptNumber, sheetFileMime, sheetFileStem, sheetMetrics,
+  toSheetLine, toSheetPreset
+} from './sheet';
 
 const filter = (family: string, slope: number, hz: number) => ({ family, slopeDbPerOctave: slope, frequencyHz: hz });
 
@@ -22,7 +25,8 @@ const row = (over: Partial<DspSheetRowDto> = {}): DspSheetRowDto => ({
 });
 
 const metric = (over: Partial<SheetMetricDto> = {}): SheetMetricDto => ({
-  key: 'marginOct', label: 'Margem da Largura_30', unit: 'oct', value: 0.25, reason: null, display: '0,25 oct', ...over
+  key: 'marginOct', label: 'Margem da Largura_30', unit: 'oct', value: 0.25, reason: null, display: '0,25 oct',
+  reasonCode: null, ...over
 });
 
 const sheet = (rows: DspSheetRowDto[], metrics: SheetMetricDto[] = [metric()]): DspSheetDto => ({
@@ -62,6 +66,31 @@ it('mostra a fase somente quando verificada e mantém o crossover legível', () 
   expect(toSheetLine(row()).highPass.text).toBe('Butterworth 24 dB/oct · 80 Hz');
   expect(toSheetLine(row({ lowPass: filter('LinkwitzRiley', 24, 3150) })).lowPass.text)
     .toBe('LinkwitzRiley 24 dB/oct · 3150 Hz');
+});
+
+it('marca a fase como não verificada só quando a lei do perfil é que não foi verificada', () => {
+  const unverifiedLaw = metric({
+    key: 'rotationDegrees', label: 'Rotação de fase', unit: 'graus', value: null,
+    reason: 'A lei de rotação deste perfil não está verificada; nenhuma rotação é proposta.',
+    display: 'indisponível', reasonCode: 'LAW_NOT_VERIFIED'
+  });
+  const notProposed = metric({
+    key: 'rotationDegrees', label: 'Rotação de fase', unit: 'graus', value: null,
+    reason: 'Nenhuma rotação foi proposta para esta solução.', display: 'indisponível', reasonCode: 'NOT_PROPOSED'
+  });
+
+  expect(phaseLawUnverified(sheet([row()], [unverifiedLaw]))).toBe(true);
+  expect(phaseLawUnverified(sheet([row()], [notProposed]))).toBe(false);
+  expect(phaseLawUnverified(sheet([row()], [metric()]))).toBe(false);
+
+  // The line carries the decision, so the screen never re-derives it from the row: a dash with a verified law gets no
+  // warning, and the same dash with an unverified law does (Req. 21.5).
+  expect(toSheetPreset(sheet([row()], [notProposed]), 'Driver').lines[0])
+    .toMatchObject({ phaseText: '—', phaseUnverified: false });
+  expect(toSheetPreset(sheet([row()], [unverifiedLaw]), 'Driver').lines[0])
+    .toMatchObject({ phaseText: '—', phaseUnverified: true });
+  expect(toSheetPreset(sheet([row({ rotationDegrees: 15 })], [unverifiedLaw]), 'Driver').lines[0])
+    .toMatchObject({ phaseText: '15°', phaseUnverified: false });
 });
 
 it('formata números com vírgula decimal e sem -0', () => {

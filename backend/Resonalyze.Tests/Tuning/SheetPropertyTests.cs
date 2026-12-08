@@ -1,6 +1,7 @@
 using FsCheck.Xunit;
 using Resonalyze.Tests.Generators;
 using Resonalyze.Tuning;
+using Resonalyze.Dsp;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -89,6 +90,7 @@ public sealed class SheetPropertyTests
             Assert.Equal(metric.Unit, read.Unit);
             Assert.Equal(metric.Value, read.Value);
             Assert.Equal(metric.Reason, read.Reason);
+            Assert.Equal(metric.ReasonCode, read.ReasonCode);
             Assert.Equal(metric.IsAvailable, read.IsAvailable);
 
             // An unavailable metric never comes back as a zero: its reason is what the sheet carries.
@@ -166,9 +168,14 @@ public sealed class SheetPropertyTests
         Assert.Null(row.RotationDegrees);
         Assert.Null(row.AllPass);
 
-        // The metrics say why the controls are missing rather than leaving a silent blank.
-        Assert.Contains("não está verificada", sheet.Context.Metric(DspSheetBuilder.RotationKey)!.Reason);
-        Assert.Contains("não está verificada", sheet.Context.Metric(DspSheetBuilder.AllPassKey)!.Reason);
+        // The metrics say why the controls are missing rather than leaving a silent blank, and the reason carries the code the
+        // screen branches on instead of parsing the Portuguese text (Req. 21.5).
+        SheetMetric rotation = sheet.Context.Metric(DspSheetBuilder.RotationKey)!;
+        SheetMetric allPass = sheet.Context.Metric(DspSheetBuilder.AllPassKey)!;
+        Assert.Contains("não está verificada", rotation.Reason);
+        Assert.Contains("não está verificada", allPass.Reason);
+        Assert.Equal(SheetMetric.LawNotVerifiedCode, rotation.ReasonCode);
+        Assert.Equal(SheetMetric.LawNotVerifiedCode, allPass.ReasonCode);
     }
 
     [Fact]
@@ -192,6 +199,33 @@ public sealed class SheetPropertyTests
         Assert.Equal(solution.SolutionId, sheet.Context.SolutionId);
         Assert.Equal("r1", sheet.Context.Condition.RoundId);
         Assert.Equal("p1–p9", sheet.Context.Condition.PointId);
+    }
+
+    [Fact]
+    public void AVerifiedLawThatProposedNothingIsNotReportedAsUnverified()
+    {
+        // Req. 21.5: the "não verificada" mark means the PROFILE's law is unverified. A profile whose law IS verified but
+        // whose solution proposed no rotation must carry a different code, so the screen shows a dash without the
+        // warning. Without the code the screen had to guess from the Portuguese text, and guessed wrong.
+        var profile = DeviceProfile.FromPreset("steg-ss-dsp12")
+            .WithFingerprint(
+                DeviceFactKeys.RotationLaw,
+                new RotationLawFact(RotationLawKind.AllPassAtReference, 2, 1.0, RotationReference.ChannelCrossover, null),
+                new FitError(MagnitudeRmsDb: 0.4, MagnitudeMaxDb: 1.2, PhaseRmsDeg: 4.0, PhaseMaxDeg: 9.0));
+        Assert.True(profile.CanProposeRotation);
+
+        Preset preset = PresetWith(new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0));
+        DspSheet sheet = DspSheetBuilder.Build(Solution(preset), PresetKind.Driver, profile, "r1")!;
+
+        SheetMetric rotation = sheet.Context.Metric(DspSheetBuilder.RotationKey)!;
+        Assert.Equal(SheetMetric.NotProposedCode, rotation.ReasonCode);
+        Assert.DoesNotContain("não está verificada", rotation.Reason);
+
+        // The code survives both formats, which is what lets the screen branch on the re-read sheet.
+        Assert.Equal(SheetMetric.NotProposedCode,
+            DspSheetJson.Read(DspSheetJson.Write(sheet)).Context.Metric(DspSheetBuilder.RotationKey)!.ReasonCode);
+        Assert.Equal(SheetMetric.NotProposedCode,
+            DspSheetCsv.Read(DspSheetCsv.Write(sheet)).Context.Metric(DspSheetBuilder.RotationKey)!.ReasonCode);
     }
 
     [Fact]

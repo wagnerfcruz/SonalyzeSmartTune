@@ -256,12 +256,14 @@ public static class DspSheetBuilder
             RotationKey, "Rotação de fase", "graus",
             profile.CanProposeRotation
                 ? "Nenhuma rotação foi proposta para esta solução."
-                : "A lei de rotação deste perfil não está verificada; nenhuma rotação é proposta."));
+                : "A lei de rotação deste perfil não está verificada; nenhuma rotação é proposta.",
+            profile.CanProposeRotation ? SheetMetric.NotProposedCode : SheetMetric.LawNotVerifiedCode));
         metrics.Add(SheetMetric.Unavailable(
             AllPassKey, "All-pass", null,
             profile.CanProposeAllPass
                 ? "Nenhum all-pass foi proposto para esta solução."
-                : "A lei de all-pass deste perfil não está verificada; nenhum all-pass é proposto."));
+                : "A lei de all-pass deste perfil não está verificada; nenhum all-pass é proposto.",
+            profile.CanProposeAllPass ? SheetMetric.NotProposedCode : SheetMetric.LawNotVerifiedCode));
 
         return Array.AsReadOnly(metrics.ToArray());
     }

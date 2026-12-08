@@ -81,8 +81,8 @@ export function SheetStep({
             <td>{line.delayCmText}</td>
             <td>{line.polarityText}</td>
             <td>
-              {line.rotation.text ?? line.allPass.text ?? '—'}
-              {!line.rotation.verified && !line.allPass.verified && (
+              {line.phaseText}
+              {line.phaseUnverified && (
                 <Badge tone="neutral" title="A lei de fase deste perfil não está verificada.">não verificada</Badge>
               )}
             </td>
