@@ -30,7 +30,8 @@ public sealed class CandidateApplicationPropertyTests
 
         // A candidate the solution does not have is never applied, with or without the confirmation. The generated case
         // says which it is, so the oracle is asserted rather than skipped: a case that stopped generating an unknown id
-        // would fail here instead of passing silently.
+        // would fail here instead of passing silently. The unknown branch and the known one both assert, so every
+        // generated case is checked; none is dropped on the floor.
         if (sample.ExpectedIndex < 0)
         {
             Assert.Null(CandidateApplicationResolver.Find(sample.Solution, sample.Request.CandidateId));
@@ -38,38 +39,39 @@ public sealed class CandidateApplicationPropertyTests
             Assert.Null(application.Sheet);
             Assert.Equal(CandidateApplicationStatus.CandidateUnavailable, application.Status);
             Assert.False(string.IsNullOrWhiteSpace(application.Message));
-            return;
-        }
-
-        Assert.NotNull(CandidateApplicationResolver.Find(sample.Solution, sample.Request.CandidateId));
-
-        var candidate = sample.Solution.SubCandidates[sample.ExpectedIndex];
-        bool labelled = candidate.CycleSkips.Any(skip => skip.IsCycleSkip);
-        bool expectedApplied = !labelled || sample.Request.ConfirmCycleSkip;
-
-        Assert.Equal(expectedApplied, application.IsApplied);
-
-        if (expectedApplied)
-        {
-            Assert.NotNull(application.Sheet);
-            Assert.Equal(
-                labelled ? CandidateApplicationStatus.AppliedWithConfirmation : CandidateApplicationStatus.Applied,
-                application.Status);
         }
         else
         {
-            Assert.Null(application.Sheet);
-            Assert.Equal(CandidateApplicationStatus.ConfirmationRequired, application.Status);
+            Assert.NotNull(CandidateApplicationResolver.Find(sample.Solution, sample.Request.CandidateId));
 
-            // The refusal explains the skip in Portuguese, with its own count and direction.
-            var label = candidate.CycleSkips.First(skip => skip.IsCycleSkip);
-            Assert.Equal(label.Cycles, application.Cycles);
-            Assert.Equal(label.SubLate, application.SubLate);
-            Assert.Contains("Salto de ciclo", application.Message, StringComparison.Ordinal);
-            Assert.Contains(
-                label.Cycles.ToString(System.Globalization.CultureInfo.InvariantCulture), application.Message,
-                StringComparison.Ordinal);
-            Assert.Contains(label.SubLate ? "atrasado" : "adiantado", application.Message, StringComparison.Ordinal);
+            var candidate = sample.Solution.SubCandidates[sample.ExpectedIndex];
+            bool labelled = candidate.CycleSkips.Any(skip => skip.IsCycleSkip);
+            bool expectedApplied = !labelled || sample.Request.ConfirmCycleSkip;
+
+            Assert.Equal(expectedApplied, application.IsApplied);
+
+            if (expectedApplied)
+            {
+                Assert.NotNull(application.Sheet);
+                Assert.Equal(
+                    labelled ? CandidateApplicationStatus.AppliedWithConfirmation : CandidateApplicationStatus.Applied,
+                    application.Status);
+            }
+            else
+            {
+                Assert.Null(application.Sheet);
+                Assert.Equal(CandidateApplicationStatus.ConfirmationRequired, application.Status);
+
+                // The refusal explains the skip in Portuguese, with its own count and direction.
+                var label = candidate.CycleSkips.First(skip => skip.IsCycleSkip);
+                Assert.Equal(label.Cycles, application.Cycles);
+                Assert.Equal(label.SubLate, application.SubLate);
+                Assert.Contains("Salto de ciclo", application.Message, StringComparison.Ordinal);
+                Assert.Contains(
+                    label.Cycles.ToString(System.Globalization.CultureInfo.InvariantCulture), application.Message,
+                    StringComparison.Ordinal);
+                Assert.Contains(label.SubLate ? "atrasado" : "adiantado", application.Message, StringComparison.Ordinal);
+            }
         }
     }
 
