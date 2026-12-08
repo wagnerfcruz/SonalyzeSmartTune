@@ -64,6 +64,59 @@ internal static class DisplayCurveGenerators
         return (impulse, peakIndex);
     }
 
+    /// <summary>A band-pass of the given family, slope and corners, times a pure delay τ (ms). The band-pass is
+    /// minimum phase by construction, so this is the response Property 6 draws from: random order, random corners and a
+    /// random arrival, with the whole occupied band inside what the capture declares as measured.</summary>
+    public static (double[] Impulse, int PeakIndex) BandPassDelay(
+        CrossoverFilterFamily family,
+        int slopeDbPerOctave,
+        double lowCutHz,
+        double highCutHz,
+        double delayMs,
+        int sampleRate = 48_000,
+        int length = DefaultLength)
+    {
+        var band = new CrossoverSpec(
+            CrossoverKind.BandPass,
+            LowPassEdge: new CrossoverEdge(family, highCutHz, slopeDbPerOctave),
+            HighPassEdge: new CrossoverEdge(family, lowCutHz, slopeDbPerOctave));
+
+        var spectrum = new Complex[length];
+        int half = length / 2;
+        double delaySeconds = delayMs / 1000.0;
+        for (int bin = 1; bin <= half; bin++)
+        {
+            double hz = (double)bin * sampleRate / length;
+            Complex value = CrossoverFilter.Response(band, hz, sampleRate) *
+                Complex.FromPolarCoordinates(1.0, -2.0 * Math.PI * hz * delaySeconds);
+            if (bin == half)
+            {
+                spectrum[bin] = new Complex(value.Real, 0.0);
+            }
+            else
+            {
+                spectrum[bin] = value;
+                spectrum[length - bin] = Complex.Conjugate(value);
+            }
+        }
+
+        Fourier.Inverse(spectrum, FourierOptions.Matlab);
+        var impulse = new double[length];
+        int peakIndex = 0;
+        double peak = 0.0;
+        for (int i = 0; i < length; i++)
+        {
+            impulse[i] = spectrum[i].Real;
+            if (Math.Abs(impulse[i]) > peak)
+            {
+                peak = Math.Abs(impulse[i]);
+                peakIndex = i;
+            }
+        }
+
+        return (impulse, peakIndex);
+    }
+
     /// <summary>A pure delay with a flat magnitude inside the band, and nothing outside it.</summary>
     public static (double[] Impulse, int PeakIndex) PureDelay(
         double delayMs,

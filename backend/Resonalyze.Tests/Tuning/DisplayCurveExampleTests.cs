@@ -66,6 +66,35 @@ public sealed class DisplayCurveExampleTests
             Assert.True(point.HasValue, $"A coerência ficou nula em {point.X} Hz.");
             Assert.Equal(0.83, point.Y!.Value, 3);
         }
+
+        // Every accepted smoothing width keeps it constant, including the widest and the psychoacoustic code (Req. 5.6).
+        foreach (int code in DisplayCurveBuilder.AcceptedSmoothingCodes)
+        {
+            DisplayCurves smoothed = DisplayCurveBuilder.Shared.Build(
+                new MeasurementView(impulse, peakIndex, 48_000, 40.0, 16_000.0),
+                coherence,
+                new DisplayOptions(SmoothingCode: code));
+
+            foreach (CurveValue point in smoothed.Coherence)
+            {
+                Assert.True(point.HasValue, $"Código {code}: coerência nula em {point.X} Hz.");
+                Assert.Equal(0.83, point.Y!.Value, 3);
+            }
+        }
+
+        // And it stays inside [0, 1] for a value that starts outside it.
+        DisplayCurves clamped = DisplayCurveBuilder.Shared.Build(
+            new MeasurementView(impulse, peakIndex, 48_000, 40.0, 16_000.0),
+            DisplayCurveGenerators.ConstantCoherence(1.4),
+            new DisplayOptions());
+
+        foreach (CurveValue point in clamped.Coherence)
+        {
+            if (point.HasValue)
+            {
+                Assert.InRange(point.Y!.Value, 0.0, 1.0);
+            }
+        }
     }
 
     [Fact]
@@ -82,6 +111,10 @@ public sealed class DisplayCurveExampleTests
         string json = JsonSerializer.Serialize(CurveValue.ToPairs(curves.Magnitude));
         Assert.Contains("null", json, StringComparison.Ordinal);
 
+        // The forbidden encodings never appear: a missing point is null, not 0 or NaN (Req. 5.16).
+        Assert.DoesNotContain("NaN", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("Infinity", json, StringComparison.Ordinal);
+
         List<double?[]> pairs = JsonSerializer.Deserialize<List<double?[]>>(json)!;
         Assert.Equal(curves.Magnitude.Count, pairs.Count);
         for (int i = 0; i < pairs.Count; i++)
@@ -97,9 +130,42 @@ public sealed class DisplayCurveExampleTests
             }
         }
 
+        // A null point is never written as the number zero: count the nulls in the JSON text and match them to the
+        // curve, so a zero could not masquerade as "no data".
+        int nullsInCurve = curves.Magnitude.Count(point => !point.HasValue);
+        Assert.Equal(nullsInCurve, CountJsonNulls(json));
+
         // The grid itself never disappears: one point per Grade_Log frequency, in order.
         Assert.Equal(LogGrid.Count, curves.Magnitude.Count);
         Assert.Equal(LogGrid.Count, curves.Phase.Count);
+
+        // Every frequency curve of the same capture survives the same round trip with its nulls in place.
+        foreach (IReadOnlyList<CurveValue> curve in new[]
+        {
+            curves.Phase, curves.GroupDelay, curves.Coherence, curves.MinimumPhase, curves.ExcessPhase
+        })
+        {
+            List<double?[]> roundTrip = JsonSerializer.Deserialize<List<double?[]>>(
+                JsonSerializer.Serialize(CurveValue.ToPairs(curve)))!;
+            Assert.Equal(curve.Count, roundTrip.Count);
+            for (int i = 0; i < curve.Count; i++)
+            {
+                Assert.Equal(curve[i].HasValue, roundTrip[i][1] is not null);
+            }
+        }
+    }
+
+    private static int CountJsonNulls(string json)
+    {
+        int count = 0;
+        int index = 0;
+        while ((index = json.IndexOf("null", index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += 4;
+        }
+
+        return count;
     }
 
     [Fact]
@@ -113,6 +179,29 @@ public sealed class DisplayCurveExampleTests
             new DisplayOptions());
 
         Assert.InRange(curves.PhaseDetrendMs, PureDelayMs - DetrendToleranceMs, PureDelayMs + DetrendToleranceMs);
+
+        // The delay is removed from the slope, so the delivered phase no longer grows with frequency: between 1 and
+        // 4 kHz it must stay inside a couple of turns instead of the ~27 turns the raw delay alone would add.
+        CurveValue atOneKilohertz = curves.Phase.First(point => point.X >= 1_000.0);
+        CurveValue atFourKilohertz = curves.Phase.First(point => point.X >= 4_000.0);
+        Assert.NotNull(atOneKilohertz.Y);
+        Assert.NotNull(atFourKilohertz.Y);
+        double drift = Math.Abs(atFourKilohertz.Y!.Value - atOneKilohertz.Y!.Value);
+        Assert.True(
+            drift < 720.0,
+            $"A fase derivou {drift:0}° de 1 a 4 kHz: o tempo de chegada não foi removido.");
+
+        // The same reading holds at another rate and another delay, so it is not a coincidence of 2,5 ms at 48 kHz.
+        foreach ((double delayMs, int rate) in new[] { (1.25, 96_000), (7.3, 48_000) })
+        {
+            (double[] other, int otherPeak) = DisplayCurveGenerators.FlatPureDelay(delayMs, rate);
+            DisplayCurves otherCurves = DisplayCurveBuilder.Shared.Build(
+                new MeasurementView(other, otherPeak, rate, 20.0, 20_000.0),
+                null,
+                new DisplayOptions());
+
+            Assert.InRange(otherCurves.PhaseDetrendMs, delayMs - DetrendToleranceMs, delayMs + DetrendToleranceMs);
+        }
     }
 
     [Fact]
@@ -195,13 +284,39 @@ public sealed class DisplayCurveExampleTests
             }
         }
 
-        // The per-channel curves of the run carry the same grid.
+        // The per-channel curves of the run carry the same grid, with the run's own smoothing.
+        Assert.NotEmpty(response.ChannelCurvesAfter);
         foreach (ProcessedChannelCurveDto channel in response.ChannelCurvesAfter)
         {
             Assert.Equal(LogGrid.Count, channel.Magnitude.Count);
             Assert.Equal(LogGrid.Count, channel.Phase.Count);
             Assert.Equal(LogGrid.Count, channel.GroupDelay.Count);
+
+            for (int i = 0; i < LogGrid.Count; i++)
+            {
+                Assert.Equal(LogGrid.Default[i], channel.Magnitude[i][0]!.Value, 12);
+                Assert.Equal(LogGrid.Default[i], channel.Phase[i][0]!.Value, 12);
+                Assert.Equal(LogGrid.Default[i], channel.GroupDelay[i][0]!.Value, 12);
+            }
         }
+
+        // The system curves carry nulls where nothing was measured, in the [f, y | null] shape the frontend reads
+        // (Req. 5.13 inherits 5.7): no NaN and no Infinity may leak into the pairs.
+        foreach (List<double?[]> curve in new[]
+        {
+            response.SumMagnitudeBefore, response.SumMagnitudeAfter,
+            response.SumPhaseBefore, response.SumPhaseAfter
+        })
+        {
+            string json = JsonSerializer.Serialize(curve);
+            Assert.DoesNotContain("NaN", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("Infinity", json, StringComparison.Ordinal);
+            Assert.Equal(LogGrid.Count, curve.Count);
+        }
+
+        // The sums are real curves: at least some points carry a value in the band the channels cover.
+        Assert.Contains(response.SumMagnitudeAfter, pair => pair[1] is not null);
+        Assert.Contains(response.SumPhaseAfter, pair => pair[1] is not null);
     }
 
     private static VirtualChannelDto ToVirtualChannel(MeasurementDisplayDto dto) => new()
