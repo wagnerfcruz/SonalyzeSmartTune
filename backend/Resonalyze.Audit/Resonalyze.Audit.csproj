@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The audit CLI (Req. 24.1): a .NET 8 console that reads a project and the current DSP configuration as a
+         Folha_STEG and writes the audit report. It depends on the pure services of Resonalyze.Tuning only, so it needs
+         neither ASP.NET Core nor PortAudio. -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Resonalyze.Audit</AssemblyName>
+    <RootNamespace>Resonalyze.Audit</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Resonalyze.Tuning\Resonalyze.Tuning.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The tests exercise AuditCommand.Run directly, instead of launching the process. -->
+    <InternalsVisibleTo Include="Resonalyze.Tests" />
+  </ItemGroup>
+
+</Project>

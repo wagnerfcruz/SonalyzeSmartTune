@@ -22,6 +22,12 @@
     <ProjectReference Include="..\Resonalyze.Dsp\Resonalyze.Dsp.csproj" />
     <ProjectReference Include="..\Resonalyze.Tuning\Resonalyze.Tuning.csproj" />
     <ProjectReference Include="..\Resonalyze.Api\Resonalyze.Api.csproj" />
+    <ProjectReference Include="..\Resonalyze.Audit\Resonalyze.Audit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The audit's snapshot: the checked-in report the snapshot test compares against (Req. 26.5). -->
+    <None Include="Tuning\Snapshots\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
