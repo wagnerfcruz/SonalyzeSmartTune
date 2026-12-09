@@ -4,8 +4,9 @@ import type { AudioSelection, SweepSettings } from '../measurement/sweepSettings
 import { CAR_SPEAKER_SEQUENCE } from '../measurement/speakerSequence';
 import { buildCaptureRequest } from '../measurement/sweepSettings';
 import type {
-  AbDto, ApplyCandidateDto, ApplyCandidateRequest, BaselineRequest, Channel, DiagnoseTrunkBassRequest, ExportSheetDto,
-  ExportSheetRequest, Profile, ProfileSelection, Round, Setup, SolveDto, SolveRequest, Target, TrunkBassDiagnosisDto,
+  AbDto, AlignAtCursorDto, AlignAtCursorRequest, ApplyCandidateDto, ApplyCandidateRequest, BaselineRequest, Channel,
+  DiagnoseTrunkBassRequest, EvaluateJunctionRequest, ExportSheetDto, ExportSheetRequest, JunctionEvaluationDto, Profile,
+  ProfileSelection, Round, SaveVariantRequest, Setup, SolveDto, SolveRequest, Target, TrunkBassDiagnosisDto, VariantDto,
   Verdict, VerifyDto, VerifyRequest
 } from './types';
 
@@ -83,6 +84,12 @@ export const wizardApi = {
     const query = new URLSearchParams({ roundId, appliedConfigVersionId });
     return request<AbDto>('/variants/ab?' + query, signal);
   },
+  evaluateJunction: (input: EvaluateJunctionRequest, signal: AbortSignal) =>
+    request<JunctionEvaluationDto>('/wizard/junction/evaluate', signal, JSON.stringify(input)),
+  alignAtCursor: (input: AlignAtCursorRequest, signal: AbortSignal) =>
+    request<AlignAtCursorDto>('/wizard/junction/align-at-cursor', signal, JSON.stringify(input)),
+  saveVariant: (input: SaveVariantRequest, signal: AbortSignal) =>
+    request<VariantDto>('/variants', signal, JSON.stringify(input)),
   importRew: (ch: Channel, pointId: string, round: Round, file: File, signal: AbortSignal) => {
     const query = new URLSearchParams({ channelId: ch.channelId, role: ch.role, side: ch.side, pointId, roundId: round.id });
     return request<CaptureReceipt>('/measure/import-rew?' + query, signal, file, 'text/plain');
