@@ -495,18 +495,18 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 23.4, 25.6**
 
-- [ ] 19. Marco D — CLI de auditoria e checkpoint final
-  - [ ] 19.1 Implementar o `AuditService` e o `AuditReportWriter`
+- [x] 19. Marco D — CLI de auditoria e checkpoint final
+  - [x] 19.1 Implementar o `AuditService` e o `AuditReportWriter`
     - `backend/Resonalyze.Tuning/Audit/`: somabilidade, perda e vale por junção, polaridade por junção, Salto_de_Ciclo do sub, simetria L/R, delays no teto, traseiros invadindo o palco e corte de 130–250 Hz; Markdown e JSON com ordem fixa, cultura invariante e sem data/hora
     - Renderizar a auditoria a partir do resultado estruturado comum, preservando IDs de base/candidato, revisão do perfil, condição de medição e valor com unidade ou motivo de indisponibilidade.
     - _Requirements: 24.2, 24.3, 24.5, 21.10_
-  - [ ] 19.2 Criar o console `backend/Resonalyze.Audit`
+  - [x] 19.2 Criar o console `backend/Resonalyze.Audit`
     - `Resonalyze.Audit.csproj` (net8.0, Exe) referenciando `Resonalyze.Tuning`; `AuditCommand.Run(args, out, err)` com `--project` ou `--rew-dir` e `--manifest`, mais `--config` (folha JSON ou CSV) e `--out`; códigos de saída 0, 2 e 3; mensagens em português; referência no projeto de testes
     - _Requirements: 24.1, 24.4_
-  - [ ] 19.3 Escrever o teste de snapshot e os testes de exemplo da CLI
+  - [x] 19.3 Escrever o teste de snapshot e os testes de exemplo da CLI
     - Snapshot de `auditoria.md` e `auditoria.json` sobre um projeto sintético com semente fixa, rodado duas vezes com saída idêntica; entrada inválida e manifesto incompleto saem com código 2; a perda de uma junção é igual à do `SubIntegrationSolver`
     - _Requirements: 24.2, 24.3, 24.4, 24.5, 26.5_
-  - [ ] 19.4 Checkpoint final e README
+  - [x] 19.4 Checkpoint final e README
     - Rodar as suítes completas: `dotnet test backend/Resonalyze.Tests`, `npm --prefix frontend test`, `npm --prefix frontend run typecheck` e `npm --prefix frontend run build`; corrigir regressões; confirmar os critérios de aceitação dos Requisitos 20 a 26
     - Atualizar o `README.md` em português: como executar o app (`run_mac.sh`, backend, frontend e testes), o fluxo do Assistente (Medir → Ajustar → Analisar) e as etapas manuais com hardware real (captura com loopback, impressão elétrica e verificação); revisar `THIRD-PARTY-NOTICES.md`
     - Ensure all tests pass, ask the user if questions arise.

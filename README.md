@@ -153,7 +153,7 @@ Ao rodar o fluxo completo no seu carro (ou testar com a Cabine Automotiva Realis
 
 ---
 
-## 🚀 6. Como Executar o Projeto
+## 🚀 7. Como Executar o Projeto
 
 ### Pré-requisitos
 - **.NET 8 SDK** (`dotnet`)
@@ -175,3 +175,141 @@ cd frontend
 npm install
 npm run dev
 ```
+
+### Rodar os testes e o build
+```bash
+# Backend: toda a suíte (xUnit + FsCheck, sem hardware de áudio)
+dotnet test backend/Resonalyze.Tests
+
+# Frontend: testes, verificação de tipos e build de produção
+npm --prefix frontend test -- --run
+npm --prefix frontend run typecheck
+npm --prefix frontend run build
+```
+Na primeira vez, rode `npm --prefix frontend ci` para instalar as dependências exatas do `package-lock.json`. A suíte do
+backend é longa (os testes do solucionador rodam em três taxas de amostragem); para um recorte rápido, use
+`dotnet test backend/Resonalyze.Tests --filter "FullyQualifiedName~Audit"`.
+
+---
+
+## 🧭 8. O Fluxo do Assistente (Medir → Ajustar → Analisar)
+
+A interface é organizada em **três áreas**, na ordem em que você as usa. A área **Ajustar** contém o **Assistente de
+alinhamento**, que percorre oito passos e termina numa folha pronta para digitar no DSP.
+
+### 8.1 Medir
+
+1. **Configurações de áudio** — escolha a interface (CoreAudio/PortAudio), o canal do microfone e o canal de
+   **referência de loopback** (um cabo da saída 2 para a entrada 2, que dá o tempo zero absoluto). Ligue o **HPF protetor
+   de tweeter** antes de medir os tweeters.
+2. **Testar nível** — confirme que microfone e loopback ficam abaixo de `0 dBFS`; um sweep saturado reprova a captura.
+3. **Medir canal (sweep + loopback)** — um sweep ESS por canal e por ponto de microfone. Sem loopback a captura não tem
+   fase absoluta, e a auditoria e o assistente a recusam.
+4. **Importar IR do REW** — alternativa à captura nativa: exporte a IR em texto no REW, com a janela desligada, a
+   normalização desligada e a referência por loopback. A importação confere a taxa e preserva a ausência de coerência.
+5. **Impressão elétrica do STEG** — mede a resposta real do processador para verificar as leis de fase, rotação e
+   all-pass do perfil. Sem essa verificação o motor nunca propõe rotação nem all-pass.
+6. **Demonstração sintética de 10 canais** — carrega um carro completo sem hardware, para estudar ou demonstrar.
+
+O protocolo de captura pede **p1–p9** para cada via da frente, **pelo menos três pontos** para o subwoofer e **p5** para
+cada porta traseira; a varredura do subwoofer começa em **10 Hz** para revelar um subsônico esquecido.
+
+### 8.2 Ajustar
+
+Abra **Ajustar → Assistente de alinhamento**. Os oito passos:
+
+| Passo | O que você faz |
+| --- | --- |
+| **Topologia e distâncias** | Declara os canais, o papel e o lado de cada um, e a distância de trena até a posição de escuta. |
+| **Perfil do DSP** | Escolhe o processador (ex.: STEG SS-DSP12) e confirma os fatos do aparelho — passo de delay, teto, faixa de ganho, grade de filtros. |
+| **Posição de escuta** | Motorista (p1–p9) ou Ambos (p1–p9 e pa1–pa3, com o custo do motorista mostrado por junção). |
+| **Curva-alvo** | Paramétrica (reforço de grave, canto e inclinação) ou importada de um arquivo do REW. |
+| **Configuração v0** | Declara os filtros ativos de cada canal na rodada de captura — inclusive "sem filtro". |
+| **Captura** | Executa o protocolo guiado, ponto a ponto, com o selo de veredito de cada captura. |
+| **Resultados** | Os três melhores candidatos por junção, o diagnóstico do grave e as métricas de cada junção. |
+| **Folha do STEG** | A tabela final por canal — delay em ms e cm, polaridade, crossovers, ganho — exportável em JSON e CSV. |
+
+O motor entrega no máximo três variantes por junção e sempre as mesmas para a mesma entrada. Um candidato rotulado como
+**Salto_de_Ciclo** só é aplicado depois da sua confirmação explícita, e todo valor sai na grade do perfil: delays no passo
+e abaixo do teto, ganhos na faixa, filtros nas famílias e inclinações do aparelho.
+
+### 8.3 Analisar
+
+As curvas com a suavização escolhida (SPL, coerência, fase FDW, fase mínima, excesso de fase, group delay e impulso), a
+**distorção harmônica** por ordem, a **IR filtrada** em bandas e a **verificação** das somas medidas contra a previsão,
+com as causas ordenadas pela fração do erro que explicam e as três variantes para audição A/B com níveis igualados.
+
+### 8.4 Auditar pela linha de comando
+
+Para conferir uma configuração sem abrir a interface, o console `backend/Resonalyze.Audit` lê um projeto do SmartTune —
+ou uma pasta de exportações do REW com um manifesto — mais a configuração atual do DSP como Folha_STEG em JSON ou CSV:
+
+```bash
+dotnet run --project backend/Resonalyze.Audit -- \
+  --project ~/Documents/SonalyzeSmartTune/Projetos/meu-carro.sstproj.json \
+  --config folha.json \
+  --out ./auditoria
+```
+
+```bash
+# A mesma auditoria a partir de exportações do REW
+dotnet run --project backend/Resonalyze.Audit -- \
+  --rew-dir ./medicoes \
+  --manifest ./medicoes/manifesto.json \
+  --config folha.csv \
+  --out ./auditoria
+```
+
+O relatório sai em `auditoria.md` e `auditoria.json`, com a regra de somabilidade das capturas, a perda de soma e o vale
+por junção, a polaridade por junção e por lateral, o salto de ciclo do subwoofer, a simetria esquerda/direita (atraso
+**e** crossover), os delays contra o teto do perfil, os traseiros invadindo o palco e o corte do midbass entre 130 e 250 Hz.
+Duas execuções sobre a mesma entrada geram arquivos idênticos, sem data nem hora. Os códigos de saída são **0** (relatório
+gerado), **2** (entrada inválida ou incompleta) e **3** (erro inesperado), sempre com uma mensagem em português.
+
+O manifesto do REW lista a rodada, a taxa e, por canal, o papel, o lado, a distância de trena e o arquivo de cada ponto:
+
+```json
+{
+  "formatVersion": 1,
+  "roundId": "r1",
+  "sampleRateHz": 48000,
+  "channels": [
+    { "channelId": "sub", "displayName": "Sub", "role": "Subwoofer", "side": "Mono", "tapeDistanceCm": 250,
+      "files": { "p1": "sub-p1.txt", "p5": "sub-p5.txt", "p9": "sub-p9.txt" } }
+  ]
+}
+```
+
+Cada `file` precisa ser um caminho relativo dentro da pasta de exportações: caminhos absolutos e `..` que saiam da pasta
+são recusados.
+
+---
+
+## 🔌 9. Uso com Hardware Real (Etapas Manuais)
+
+Estas etapas não têm teste automatizado: elas dependem do seu carro, da sua placa de áudio e do seu processador.
+
+### 9.1 Captura com loopback
+1. Ligue a saída 2 da interface à entrada 2 (o cabo de loopback) e deixe o microfone na entrada 1.
+2. No DSP físico, **zere os delays** (`0 ms`) e mantenha os crossovers do preset ligados.
+3. Rode **Testar nível** e ajuste o volume para que nenhum sweep chegue perto de `0 dBFS`.
+4. Capture cada canal nos pontos do protocolo, sempre com a mesma rodada, a mesma taxa e a mesma versão de configuração.
+   Capturas de rodadas diferentes não podem ser somadas, e o assistente as recusa em vez de adivinhar.
+5. Em caso de dúvida sobre uma captura, leia o veredito dos portões: loopback ausente, clipping, SNR baixo, coerência
+   baixa e deriva de tempo reprovam ou avisam antes de o número chegar a qualquer decisão.
+
+### 9.2 Impressão elétrica do processador
+1. Ligue a **saída** do canal do DSP diretamente à entrada da interface, sem microfone e sem alto-falante.
+2. Rode a impressão elétrica pelo fluxo de perfil. Ela mede a resposta real do aparelho e verifica as leis de fase,
+   rotação e all-pass.
+3. Só depois de verificada uma lei o motor propõe rotação ou all-pass; um ajuste que o aparelho não realiza nunca entra na
+   folha. Um fato "informado pelo usuário" continua distinto de um fato "verificado".
+
+### 9.3 Verificação e audição
+1. Digite no DSP exatamente a folha exportada e meça as quatro somas guiadas: **sub + midbass L**, **sub + midbass R**,
+   **frente L + R** e **sistema**.
+2. Rode **Analisar → Verificação e A/B**: a previsão e a medição são lidas pelo mesmo leitor, e o erro é aprovado quando
+   fica em **≤ 1 dB** em cada banda de junção.
+3. Se o erro passar, as causas aparecem ordenadas pela fração do erro que explicam — valor digitado errado, polaridade
+   invertida, rodada diferente ou posição do microfone.
+4. Ouça as três variantes com níveis igualados antes de escolher. Um ajuste só é definitivo depois da escuta.
