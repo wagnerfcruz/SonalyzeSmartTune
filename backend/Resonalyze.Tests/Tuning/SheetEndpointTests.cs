@@ -132,9 +132,14 @@ public sealed class SheetEndpointTests
                 .Result);
         DspSheetDto sheet = success.Value!.Sheet!;
 
+        // The sheet is the applied candidate's, so the identity and the controls travel together (Req. 21.3, 21.10).
+        Assert.Equal("sol-0123456789abcdef/sub-2/shift276", sheet.Context.CandidateId);
+
         DspSheetRowDto sub = sheet.Rows.Single(row => row.ChannelId == "sub");
         Assert.Equal(15.0, sub.RotationDegrees);
-        Assert.NotNull(sub.AllPass);
+        Assert.Equal(ExpectedAllPass.Order, sub.AllPass!.Order);
+        Assert.Equal(ExpectedAllPass.FrequencyHz, sub.AllPass.FrequencyHz, 9);
+        Assert.Equal(ExpectedAllPass.Q, sub.AllPass.Q, 9);
 
         SheetMetricDto rotation = sheet.Context.Metrics.Single(metric => metric.Key == DspSheetBuilder.RotationKey);
         Assert.Equal(15.0, rotation.Value);
@@ -155,9 +160,9 @@ public sealed class SheetEndpointTests
         ExportSheetDto exported = Export(
             new ExportSheetRequest(CandidateId: "2", ConfirmCycleSkip: true), state, solve: CannedWithPhase);
 
-        DspSheetRowDto row = exported.Sheet.Rows.Single(candidate => candidate.ChannelId == "sub");
-        Assert.Equal(15.0, row.RotationDegrees);
-        Assert.NotNull(row.AllPass);
+        // The export is the applied candidate's, not the best one's: the identity travels with the controls, so a version
+        // that carried the right rotation under the wrong candidate's name would still be wrong (Req. 21.3, 21.10).
+        Assert.Equal("sol-0123456789abcdef/sub-2/shift276", exported.Sheet.Context.CandidateId);
 
         // The JSON and the CSV read back to the same readings the DTO carries, so no file tells the user that nothing was
         // proposed while the line asks for a rotation or an all-pass.
@@ -167,9 +172,8 @@ public sealed class SheetEndpointTests
 
         // The recorded version carries the same controls, so a round measured under it reads back against the sheet.
         ConfigVersion recorded = state.GetSnapshot().ConfigVersions[^1];
-        ChannelConfig sub = recorded.Channels.Single(channel => channel.ChannelId == "sub");
-        Assert.Equal(15.0, sub.RotationDegrees);
-        Assert.NotNull(sub.AllPass);
+        Assert.Equal("sol-0123456789abcdef", recorded.SourceSolutionId);
+        AssertPhaseReadingConfig(recorded);
     }
 
     [Fact]
@@ -188,13 +192,22 @@ public sealed class SheetEndpointTests
         AssertPhaseReadingDto(both.Sheet);
         AssertPhaseReading(DspSheetJson.Read(both.Json));
         AssertPhaseReading(DspSheetCsv.Read(both.Csv));
+
+        // Both presets name the same applied candidate, so the two files never disagree about which one they are.
+        Assert.Equal(driver.Sheet.Context.CandidateId, both.Sheet.Context.CandidateId);
+        Assert.Equal("sol-0123456789abcdef/sub-2/shift276", both.Sheet.Context.CandidateId);
     }
+
+    /// <summary>The all-pass the applied candidate carries, compared field by field: an error that kept the control but
+    /// changed its frequency or Q would still be a wrong sheet (Req. 21.5).</summary>
+    private static AllPassSetting ExpectedAllPass { get; } = new(2, 80, 0.707);
 
     /// <summary>The phase readings the applied candidate's sheet must carry, read back from a file.</summary>
     private static void AssertPhaseReading(DspSheet sheet)
     {
-        Assert.Equal(15.0, sheet.Rows.Single(row => row.ChannelId == "sub").RotationDegrees);
-        Assert.NotNull(sheet.Rows.Single(row => row.ChannelId == "sub").AllPass);
+        DspSheetRow sub = sheet.Rows.Single(row => row.ChannelId == "sub");
+        Assert.Equal(15.0, sub.RotationDegrees);
+        Assert.Equal(ExpectedAllPass, sub.AllPass);
 
         SheetMetric rotation = sheet.Context.Metric(DspSheetBuilder.RotationKey)!;
         Assert.True(rotation.IsAvailable);
@@ -210,8 +223,11 @@ public sealed class SheetEndpointTests
     /// <summary>The same readings as the API's own DTO carries.</summary>
     private static void AssertPhaseReadingDto(DspSheetDto sheet)
     {
-        Assert.Equal(15.0, sheet.Rows.Single(row => row.ChannelId == "sub").RotationDegrees);
-        Assert.NotNull(sheet.Rows.Single(row => row.ChannelId == "sub").AllPass);
+        DspSheetRowDto sub = sheet.Rows.Single(row => row.ChannelId == "sub");
+        Assert.Equal(15.0, sub.RotationDegrees);
+        Assert.Equal(ExpectedAllPass.Order, sub.AllPass!.Order);
+        Assert.Equal(ExpectedAllPass.FrequencyHz, sub.AllPass.FrequencyHz, 9);
+        Assert.Equal(ExpectedAllPass.Q, sub.AllPass.Q, 9);
 
         SheetMetricDto rotation = sheet.Context.Metrics.Single(metric => metric.Key == DspSheetBuilder.RotationKey);
         Assert.Equal(15.0, rotation.Value);
@@ -220,6 +236,14 @@ public sealed class SheetEndpointTests
         SheetMetricDto allPass = sheet.Context.Metrics.Single(metric => metric.Key == DspSheetBuilder.AllPassKey);
         Assert.Equal(2.0, allPass.Value);
         Assert.NotEqual(SheetMetric.NotProposedCode, allPass.ReasonCode);
+    }
+
+    /// <summary>The same readings as the configuration version the export recorded.</summary>
+    private static void AssertPhaseReadingConfig(ConfigVersion recorded)
+    {
+        ChannelConfig sub = recorded.Channels.Single(channel => channel.ChannelId == "sub");
+        Assert.Equal(15.0, sub.RotationDegrees);
+        Assert.Equal(ExpectedAllPass, sub.AllPass);
     }
 
     [Fact]
