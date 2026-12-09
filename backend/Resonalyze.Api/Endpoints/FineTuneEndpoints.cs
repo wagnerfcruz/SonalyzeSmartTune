@@ -1,0 +1,742 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Resonalyze.Api.Services;
+using Resonalyze.Tuning;
+using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Finetune;
+using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
+using Resonalyze.Tuning.Wizard;
+
+namespace Resonalyze.Api.Endpoints;
+
+/// <summary>Request body for <c>POST /api/wizard/junction/evaluate</c> (Req. 22.4, 22.5, 22.8).</summary>
+/// <param name="RoundId">The round the junction's plants come from; the project's latest when null.</param>
+/// <param name="SubChannelId">The subwoofer's channel; the project's only subwoofer when null.</param>
+/// <param name="LeftMidbassChannelId">The left midbass; the project's own when null.</param>
+/// <param name="RightMidbassChannelId">The right midbass; the project's own when null.</param>
+/// <param name="JunctionClass">"Bass" (the default), "MidbassMid" or "MidTweeter".</param>
+/// <param name="FrontShiftTicks">The front's delay relative to the subwoofer, in device ticks.</param>
+/// <param name="SubInvert">The subwoofer's polarity is at 180°.</param>
+/// <param name="SubLevelDb">The subwoofer's level relative to the front, in dB.</param>
+/// <param name="RotationDegrees">The rotation dialled on the subwoofer; null or zero for none (Req. 22.6).</param>
+/// <param name="CursorHz">The cursor's frequency, in Hz; the crossing when null.</param>
+/// <param name="PointId">The microphone point the filtered IR is drawn at; the first common point when null.</param>
+/// <param name="Intent">A new tuning or a reference to an existing preset (Req. 16.9).</param>
+/// <param name="PresetConfigVersionId">The existing preset's version; required with "ExistingPreset".</param>
+/// <param name="CandidateId">The candidate the configuration derives from; null when it is the user's own.</param>
+/// <param name="SolutionId">The solution the configuration came from; null when it did not come from one.</param>
+/// <param name="IncludeFilteredIr">Whether to band-pass both ways' impulses at the cursor; true by default.</param>
+public sealed record EvaluateJunctionRequest(
+    string? RoundId = null,
+    string? SubChannelId = null,
+    string? LeftMidbassChannelId = null,
+    string? RightMidbassChannelId = null,
+    string? JunctionClass = null,
+    int FrontShiftTicks = 0,
+    bool SubInvert = false,
+    double SubLevelDb = 0.0,
+    double? RotationDegrees = null,
+    double? CursorHz = null,
+    string? PointId = null,
+    PresetIntent Intent = PresetIntent.NewTuning,
+    string? PresetConfigVersionId = null,
+    string? CandidateId = null,
+    string? SolutionId = null,
+    bool IncludeFilteredIr = true);
+
+/// <summary>Request body for <c>POST /api/wizard/junction/align-at-cursor</c> (Req. 22.3).</summary>
+/// <param name="RoundId">The round the impulses come from; the project's latest when null.</param>
+/// <param name="SubChannelId">The subwoofer's channel; the project's only subwoofer when null.</param>
+/// <param name="MidbassChannelId">The midbass of the side being aligned; the left one when null.</param>
+/// <param name="CursorHz">The cursor's frequency, in Hz.</param>
+/// <param name="PointId">The microphone point to align at; the first common point when null.</param>
+public sealed record AlignAtCursorRequest(
+    string? RoundId = null,
+    string? SubChannelId = null,
+    string? MidbassChannelId = null,
+    double CursorHz = 0.0,
+    string? PointId = null);
+
+/// <summary>The alignment as the API shows it (Req. 22.3).</summary>
+/// <param name="Ticks">The device tick the correlation read; may be negative when the front would have to be advanced.</param>
+/// <param name="DelayMs">The delay of <paramref name="Ticks"/> on the grid, in ms.</param>
+/// <param name="IsFeasible">True when the device takes the tick.</param>
+/// <param name="IsUsable">True when the reading can be dialled: feasible and not pinned on the search window's edge.</param>
+/// <param name="Reason">Why the reading cannot be dialled, in Portuguese; null when it can.</param>
+public sealed record AlignAtCursorDto(
+    double RawDelayMs,
+    int Ticks,
+    double DelayMs,
+    bool IsFeasible,
+    bool IsUsable,
+    double Coefficient,
+    bool InvertPolarity,
+    bool EdgePinned,
+    double CursorHz,
+    double BandLowHz,
+    double BandHighHz,
+    string? PointId,
+    string? Reason);
+
+/// <summary>The junction evaluation as the API shows it (Req. 22.4, 22.5, 22.8, 21.10).</summary>
+/// <param name="Context">The structured result: the intent, the ids, the profile revision, the condition and the
+/// metrics.</param>
+/// <param name="CycleSkipMarks">The device ticks a Salto_de_Ciclo lands on, counted from the dialled shift (Req. 22.2).</param>
+public sealed record JunctionEvaluationDto(
+    SheetContextDto Context,
+    int FrontShiftTicks,
+    double FrontShiftMs,
+    bool SubInvert,
+    double SubLevelDb,
+    double SubGainDb,
+    double FrontGainDb,
+    double? RotationDegrees,
+    double CursorHz,
+    double? CrossingHz,
+    double? MarginOct,
+    double? Width30Oct,
+    double? LossDb,
+    double? DipDb,
+    bool MeetsDipLimit,
+    double? RobustNullDb,
+    bool RotationOffered,
+    IReadOnlyList<int> CycleSkipMarks,
+    List<double?[]> PredictedSum,
+    List<double?[]> LowerFilteredIr,
+    List<double?[]> UpperFilteredIr);
+
+/// <summary>Request body for <c>POST /api/variants</c> (Req. 22.7).</summary>
+/// <param name="Name">The name the user reads; "Variante do ajuste fino" when null.</param>
+/// <param name="BaseConfigVersionId">The configuration version the variant starts from; required.</param>
+/// <param name="Channels">The variant's channel settings, exactly as the user dialled them.</param>
+/// <param name="Origin">Where the variant came from; "ajuste fino" when null.</param>
+public sealed record SaveVariantRequest(
+    string? Name = null,
+    string? BaseConfigVersionId = null,
+    IReadOnlyList<ChannelConfig>? Channels = null,
+    string? Origin = null);
+
+/// <summary>The saved variant as the API shows it (Req. 22.7).</summary>
+public sealed record VariantDto(
+    string Id,
+    string Name,
+    string BaseConfigVersionId,
+    string Origin,
+    IReadOnlyList<ChannelConfig> Channels);
+
+/// <summary>
+/// The fine-tune tool's routes (Req. 22.3–22.8): <c>POST /api/wizard/junction/evaluate</c>,
+/// <c>POST /api/wizard/junction/align-at-cursor</c> and <c>POST /api/variants</c>. The handlers are static so a test calls
+/// them without a server; the arithmetic stays in <see cref="FineTuneEvaluator"/> and <see cref="FineTuneAligner"/>.
+/// </summary>
+public static class FineTuneEndpoints
+{
+    /// <summary>Problem code of a request the project cannot serve.</summary>
+    public const string InvalidRequestCode = "INVALID_REQUEST";
+
+    /// <summary>Problem code of a missing channel or round.</summary>
+    public const string UnknownChannelCode = "UNKNOWN_CHANNEL";
+
+    /// <summary>Problem code of a configuration the device does not accept.</summary>
+    public const string InvalidConfigurationCode = "INVALID_CONFIGURATION";
+
+    /// <summary>Problem code of a variant whose base version the project does not have.</summary>
+    public const string UnknownBaseVersionCode = "UNKNOWN_BASE_VERSION";
+
+    /// <summary>Problem code of a sum that the summability rule refuses.</summary>
+    public const string RefusedSumCode = "REFUSED_SUM";
+
+    /// <summary>Problem code of a point without the impulses the alignment needs.</summary>
+    public const string NoImpulseCode = "NO_IMPULSE";
+
+    private static readonly JsonSerializerOptions Json = WizardEndpoints.SheetJsonOptions;
+
+    /// <summary>Maps the fine-tune routes.</summary>
+    public static IEndpointRouteBuilder MapFineTuneEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        endpoints.MapPost(
+            "/api/wizard/junction/evaluate",
+            (EvaluateJunctionRequest? request, WizardSessionState state) => EvaluateJunction(request, state));
+        endpoints.MapPost(
+            "/api/wizard/junction/align-at-cursor",
+            (AlignAtCursorRequest? request, WizardSessionState state) => AlignAtCursor(request, state));
+        endpoints.MapPost("/api/variants", (SaveVariantRequest? request, WizardSessionState state) => SaveVariant(request, state));
+        return endpoints;
+    }
+
+    /// <summary><c>POST /api/wizard/junction/evaluate</c>: the junction's metrics for the dialled configuration.</summary>
+    public static Results<JsonHttpResult<JunctionEvaluationDto>, ProblemHttpResult> EvaluateJunction(
+        EvaluateJunctionRequest? request, WizardSessionState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        request ??= new EvaluateJunctionRequest();
+
+        WizardSessionSnapshot snapshot = state.GetSnapshot();
+        ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
+
+        if (!TryResolve(request, snapshot, project, out Resolved resolved, out ProblemHttpResult? problem))
+        {
+            return problem!;
+        }
+
+        IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
+        if (!TryBuildRequest(
+                request.Intent, request.PresetConfigVersionId, resolved, project, documents, snapshot.Profile,
+                out SubSolveRequest solveRequest, out problem))
+        {
+            return problem!;
+        }
+
+        // The cursor is the user's; without one the view reads the middle of the class's crossing window, the frequency
+        // the junction's own band is centred on.
+        double cursorHz = request.CursorHz is { } cursor && double.IsFinite(cursor) && cursor > 0.0
+            ? cursor
+            : Math.Sqrt(resolved.Junction.CrossingWindow.Lo * resolved.Junction.CrossingWindow.Hi);
+
+        FineTuneImpulses? impulses = null;
+        string pointId = request.PointId ?? resolved.DefaultPointId ?? "p1";
+        if (request.IncludeFilteredIr)
+        {
+            impulses = TryReadImpulses(documents, resolved, pointId, out string? impulseProblem);
+            if (impulses is null && impulseProblem is not null)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Sem impulsos", NoImpulseCode, impulseProblem);
+            }
+        }
+
+        var config = new FineTuneConfig(
+            request.FrontShiftTicks, request.SubInvert, request.SubLevelDb, request.RotationDegrees);
+
+        FineTuneEvaluation evaluation;
+        try
+        {
+            evaluation = FineTuneEvaluator.Evaluate(new FineTuneInputs(
+                solveRequest,
+                config,
+                cursorHz,
+                resolved.RoundId,
+                pointId,
+                request.Intent,
+                request.PresetConfigVersionId,
+                resolved.BaseConfigVersionId,
+                request.CandidateId,
+                request.SolutionId,
+                impulses));
+        }
+        catch (ArgumentException exception)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Configuração inválida", InvalidConfigurationCode, exception.Message);
+        }
+
+        DeviceGrid grid = snapshot.Profile.Grid;
+
+        return TypedResults.Json(
+            new JunctionEvaluationDto(
+                WizardEndpoints.ToContextDto(evaluation.Context),
+                config.FrontShiftTicks,
+                grid.DelayMs(config.FrontShiftTicks),
+                config.SubInvert,
+                config.SubLevelDb,
+                evaluation.SubGainDb,
+                evaluation.FrontGainDb,
+                evaluation.Context.Metric(FineTuneEvaluator.RotationKey) is { IsAvailable: true } rotation
+                    ? rotation.Value
+                    : null,
+                evaluation.CursorHz,
+                Fn(evaluation.CrossingHz),
+                Fn(evaluation.MarginOct),
+                Fn(evaluation.Width30Oct),
+                Fn(evaluation.LossDb),
+                Fn(evaluation.DipDb),
+                evaluation.MeetsDipLimit,
+                Fn(evaluation.RobustNullDb),
+                evaluation.RotationOffered,
+                FineTuneAligner.CycleSkipMarks(config.FrontShiftTicks, evaluation.CrossingHz, grid),
+                CurveValue.ToPairs(evaluation.PredictedSumDb),
+                CurveValue.ToPairs(evaluation.LowerFilteredIr),
+                CurveValue.ToPairs(evaluation.UpperFilteredIr)),
+            Json,
+            statusCode: StatusCodes.Status200OK);
+    }
+
+    /// <summary><c>POST /api/wizard/junction/align-at-cursor</c>: the delay the band-limited correlation reads at the
+    /// cursor, snapped to the device's grid (Req. 22.3).</summary>
+    public static Results<JsonHttpResult<AlignAtCursorDto>, ProblemHttpResult> AlignAtCursor(
+        AlignAtCursorRequest? request, WizardSessionState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        request ??= new AlignAtCursorRequest();
+
+        WizardSessionSnapshot snapshot = state.GetSnapshot();
+        ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
+
+        if (!TryResolve(
+                new EvaluateJunctionRequest(
+                    RoundId: request.RoundId,
+                    SubChannelId: request.SubChannelId,
+                    LeftMidbassChannelId: request.MidbassChannelId,
+                    CursorHz: request.CursorHz,
+                    PointId: request.PointId),
+                snapshot, project, out Resolved resolved, out ProblemHttpResult? problem))
+        {
+            return problem!;
+        }
+
+        if (!(double.IsFinite(request.CursorHz) && request.CursorHz > 0.0))
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Cursor inválido", InvalidRequestCode,
+                "Informe a frequência do cursor, em Hz, para alinhar a junção.");
+        }
+
+        IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
+        string pointId = request.PointId ?? resolved.DefaultPointId ?? "p1";
+        if (TryReadImpulses(documents, resolved, pointId, out string? impulseProblem) is not { } impulses)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Sem impulsos", NoImpulseCode,
+                impulseProblem ?? "As capturas do sub e do midbass no ponto pedido não estão disponíveis.");
+        }
+
+        FineTuneAlignment alignment = FineTuneAligner.AlignAtCursor(
+            impulses.Lower.Samples, impulses.Upper.Samples, impulses.Lower.SampleRateHz, request.CursorHz,
+            snapshot.Profile.Grid);
+
+        return TypedResults.Json(
+            new AlignAtCursorDto(
+                alignment.RawDelayMs,
+                alignment.Ticks,
+                alignment.DelayMs,
+                alignment.IsFeasible,
+                alignment.IsUsable,
+                alignment.Coefficient,
+                alignment.InvertPolarity,
+                alignment.EdgePinned,
+                alignment.CursorHz,
+                alignment.BandLowHz,
+                alignment.BandHighHz,
+                pointId,
+                alignment.Reason),
+            Json,
+            statusCode: StatusCodes.Status200OK);
+    }
+
+    /// <summary><c>POST /api/variants</c>: records the dialled configuration as a Variante of the project, preserving the
+    /// base configuration version it derives from (Req. 22.7).</summary>
+    public static Results<JsonHttpResult<VariantDto>, ProblemHttpResult> SaveVariant(
+        SaveVariantRequest? request, WizardSessionState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        request ??= new SaveVariantRequest();
+
+        WizardSessionSnapshot snapshot = state.GetSnapshot();
+        ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
+
+        if (string.IsNullOrWhiteSpace(request.BaseConfigVersionId) ||
+            project.ConfigVersion(request.BaseConfigVersionId) is not { } baseVersion)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Versão base desconhecida", UnknownBaseVersionCode,
+                string.IsNullOrWhiteSpace(request.BaseConfigVersionId)
+                    ? "Informe a versão de configuração de onde a variante parte."
+                    : $"O projeto não tem a versão de configuração '{request.BaseConfigVersionId}'.");
+        }
+
+        if (request.Channels is not { Count: > 0 } channels)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Sem canais", InvalidRequestCode,
+                "A variante precisa das configurações de canal que o usuário dialou.");
+        }
+
+        DeviceGrid grid = snapshot.Profile.Grid;
+        var copied = new ChannelConfig[channels.Count];
+        for (int i = 0; i < channels.Count; i++)
+        {
+            ChannelConfig channel = channels[i];
+            if (channel is null || string.IsNullOrWhiteSpace(channel.ChannelId))
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Canal inválido", InvalidRequestCode,
+                    "Toda configuração de canal da variante precisa de um identificador.");
+            }
+
+            if (project.Channel(channel.ChannelId) is null)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Canal desconhecido", UnknownChannelCode,
+                    $"O canal '{channel.ChannelId}' não existe no projeto.");
+            }
+
+            GridResult<int> delay = grid.CheckDelayTicks(grid.ToDelayTicks(channel.DelayMs), channel.ChannelId);
+            if (!delay.IsAccepted)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Delay fora da grade", InvalidConfigurationCode, delay.Message!);
+            }
+
+            if (channel.RotationDegrees is { } degrees && degrees > 0.0 && !snapshot.Profile.CanProposeRotation)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Rotação não verificada", InvalidConfigurationCode,
+                    "A lei de rotação deste perfil não está verificada; a variante não pode carregar uma rotação.");
+            }
+
+            copied[i] = channel with { DelayMs = grid.DelayMs(grid.ToDelayTicks(channel.DelayMs)) };
+        }
+
+        string name = string.IsNullOrWhiteSpace(request.Name) ? "Variante do ajuste fino" : request.Name.Trim();
+        string origin = string.IsNullOrWhiteSpace(request.Origin) ? "ajuste fino" : request.Origin.Trim();
+        var variant = new VariantDocument(
+            Id: VariantId(snapshot.Variants, name),
+            Name: name,
+            BaseConfigVersionId: baseVersion.Id,
+            Channels: Array.AsReadOnly(copied),
+            Origin: origin);
+
+        try
+        {
+            state.AddVariant(variant);
+        }
+        catch (ArgumentException exception)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Variante inválida", InvalidRequestCode, exception.Message);
+        }
+
+        return TypedResults.Json(
+            new VariantDto(
+                variant.Id, variant.Name, variant.BaseConfigVersionId, variant.Origin, variant.Channels),
+            Json,
+            statusCode: StatusCodes.Status200OK);
+    }
+
+    /// <summary>The variant's id: a slug of its name plus a number that makes it unique among the project's existing
+    /// variants, so saving the same name twice never collides with — or overwrites — the earlier one.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="existing"/> is null.</exception>
+    public static string VariantId(IReadOnlyList<VariantDocument> existing, string name)
+    {
+        ArgumentNullException.ThrowIfNull(existing);
+        string slug = Slug(name);
+        string id = "variant-" + slug;
+        for (int suffix = 2; existing.Any(variant => string.Equals(variant.Id, id, StringComparison.Ordinal)); suffix++)
+        {
+            id = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"variant-{slug}-{suffix}");
+        }
+
+        return id;
+    }
+
+    private static string Slug(string name)
+    {
+        var builder = new System.Text.StringBuilder(name.Length);
+        foreach (char character in name.Normalize(System.Text.NormalizationForm.FormD))
+        {
+            if (char.IsLetterOrDigit(character) && character < 128)
+            {
+                builder.Append(char.ToLowerInvariant(character));
+            }
+            else if (character is ' ' or '-' or '_')
+            {
+                builder.Append('-');
+            }
+        }
+
+        string slug = builder.ToString().Trim('-');
+        return slug.Length == 0 ? "variante" : slug;
+    }
+
+    // The round, the channels, the junction class and the point the fine-tune routes read.
+    private sealed record Resolved(
+        string RoundId,
+        ChannelSetup Sub,
+        ChannelSetup LeftMidbass,
+        ChannelSetup RightMidbass,
+        JunctionClass Junction,
+        string? DefaultPointId,
+        string? BaseConfigVersionId);
+
+    private static bool TryResolve(
+        EvaluateJunctionRequest request,
+        WizardSessionSnapshot snapshot,
+        ProjectSnapshot project,
+        out Resolved resolved,
+        out ProblemHttpResult? problem)
+    {
+        resolved = null!;
+        problem = null;
+
+        string? roundId = request.RoundId ?? project.Rounds.OrderBy(round => round.CreatedUtc).LastOrDefault()?.Id;
+        if (string.IsNullOrWhiteSpace(roundId) || project.Round(roundId) is null)
+        {
+            problem = ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Sem rodada", InvalidRequestCode,
+                "O projeto ainda não tem nenhuma rodada de medição.");
+            return false;
+        }
+
+        ChannelSetup? sub = Resolve(project, request.SubChannelId, ChannelRole.Subwoofer, ChannelSide.Mono);
+        ChannelSetup? left = Resolve(project, request.LeftMidbassChannelId, ChannelRole.Midbass, ChannelSide.Left);
+        ChannelSetup? right = Resolve(project, request.RightMidbassChannelId, ChannelRole.Midbass, ChannelSide.Right);
+        if (sub is null || left is null || right is null)
+        {
+            problem = ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Canais insuficientes", UnknownChannelCode,
+                "O ajuste fino precisa do subwoofer e dos dois midbasses no projeto.");
+            return false;
+        }
+
+        JunctionClass junction = JunctionClass.Bass;
+        if (!string.IsNullOrWhiteSpace(request.JunctionClass) &&
+            !TryJunctionClass(request.JunctionClass, out junction))
+        {
+            problem = ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Junção inválida", InvalidRequestCode,
+                $"A junção '{request.JunctionClass}' não existe; use {string.Join(", ", JunctionClass.All.Select(c => c.Name))}.");
+            return false;
+        }
+
+        IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
+        string? pointId = request.PointId;
+        if (pointId is null)
+        {
+            pointId = FirstCommonPoint(documents, roundId, sub.ChannelId, left.ChannelId) ??
+                      FirstCommonPoint(documents, roundId, sub.ChannelId, right.ChannelId);
+        }
+
+        resolved = new Resolved(
+            roundId, sub, left, right, junction, pointId, project.ConfigVersionOfRound(roundId)?.Id);
+        return true;
+    }
+
+    /// <summary>The point the fine-tune routes read when the request names none: the first point both the sub and the
+    /// midbass have a capture at, in the protocol's own order.</summary>
+    public static string? DefaultPointId(
+        IReadOnlyList<CaptureDocument> documents, string roundId, string subChannelId, string midbassChannelId) =>
+        FirstCommonPoint(documents, roundId, subChannelId, midbassChannelId);
+
+    private static bool TryJunctionClass(string text, out JunctionClass junction)
+    {
+        junction = JunctionClass.Bass;
+        foreach (JunctionClass candidate in JunctionClass.All)
+        {
+            if (string.Equals(candidate.Name, text, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ClassName(candidate), text, StringComparison.OrdinalIgnoreCase))
+            {
+                junction = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string ClassName(JunctionClass junction) =>
+        junction == JunctionClass.Bass ? "Bass"
+        : junction == JunctionClass.MidbassMid ? "MidbassMid"
+        : "MidTweeter";
+
+    private static bool TryBuildRequest(
+        PresetIntent intent,
+        string? presetConfigVersionId,
+        Resolved resolved,
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        DeviceProfile profile,
+        out SubSolveRequest solveRequest,
+        out ProblemHttpResult? problem)
+    {
+        solveRequest = null!;
+        problem = null;
+
+        if (intent == PresetIntent.ExistingPreset)
+        {
+            if (string.IsNullOrWhiteSpace(presetConfigVersionId) || project.ConfigVersion(presetConfigVersionId) is null)
+            {
+                problem = ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Versão do preset desconhecida", InvalidRequestCode,
+                    string.IsNullOrWhiteSpace(presetConfigVersionId)
+                        ? "Ao referenciar um acerto existente, informe a versão de configuração dele."
+                        : $"O projeto não tem a versão de configuração '{presetConfigVersionId}'.");
+                return false;
+            }
+        }
+
+        var refusals = new List<WizardEndpoints.SideRefusal>();
+        WizardEndpoints.BuiltSide left = WizardEndpoints.BuildSide(
+            project, documents, resolved.RoundId, resolved.Sub, resolved.LeftMidbass, profile,
+            resolved.Junction, refusals);
+        WizardEndpoints.BuiltSide right = WizardEndpoints.BuildSide(
+            project, documents, resolved.RoundId, resolved.Sub, resolved.RightMidbass, profile,
+            resolved.Junction, refusals);
+
+        if (left.Side.Points.Count == 0 || right.Side.Points.Count == 0)
+        {
+            string detail = refusals.Count > 0
+                ? string.Join(" | ", refusals.Select(refusal =>
+                    $"ponto '{refusal.PointId}': {refusal.Reason}"))
+                : "Nenhum ponto do sub e do midbass pôde ser somado nesta rodada.";
+            problem = ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Junção indisponível", RefusedSumCode, detail);
+            return false;
+        }
+
+        string? versionId = project.ConfigVersionOfRound(resolved.RoundId)?.Id;
+        ChannelConfig? subConfig = project.ChannelConfigFor(versionId, resolved.Sub.ChannelId);
+        ChannelConfig? leftConfig = project.ChannelConfigFor(versionId, resolved.LeftMidbass.ChannelId);
+        ChannelConfig? rightConfig = project.ChannelConfigFor(versionId, resolved.RightMidbass.ChannelId);
+
+        solveRequest = new SubSolveRequest(
+            Left: left.Side with
+            {
+                SideDelayMs = leftConfig?.DelayMs ?? 0.0,
+                Filters = new MidbassFilters(leftConfig?.HighPass, leftConfig?.LowPass)
+            },
+            Right: right.Side with
+            {
+                SideDelayMs = rightConfig?.DelayMs ?? 0.0,
+                Filters = new MidbassFilters(rightConfig?.HighPass, rightConfig?.LowPass)
+            },
+            Filters: new SubFilters(
+                SubHighPass: subConfig?.HighPass,
+                SubLowPass: subConfig?.LowPass,
+                MidbassHighPass: leftConfig?.HighPass,
+                MidbassLowPass: leftConfig?.LowPass,
+                SubLevelHighDb: profile.Grid.Gain.MaxDb),
+            Profile: profile,
+            Front: new FrontBlock(LargestFrontDelayMs(project, versionId, resolved.Sub.ChannelId)),
+            JunctionClass: resolved.Junction,
+            TopN: 1);
+        return true;
+    }
+
+    // The two ways' impulses at one point, decoded from the round's captures; null with the reason when a way is missing.
+    private static FineTuneImpulses? TryReadImpulses(
+        IReadOnlyList<CaptureDocument> documents, Resolved resolved, string pointId, out string? problem)
+    {
+        problem = null;
+        CaptureDocument? sub = CaptureAt(documents, resolved.RoundId, resolved.Sub.ChannelId, pointId);
+        CaptureDocument? left = CaptureAt(documents, resolved.RoundId, resolved.LeftMidbass.ChannelId, pointId);
+        if (sub is null || left is null)
+        {
+            problem = $"O ponto '{pointId}' precisa das capturas do subwoofer ('{resolved.Sub.ChannelId}') e do " +
+                      $"midbass ('{resolved.LeftMidbass.ChannelId}') nesta rodada.";
+            return null;
+        }
+
+        try
+        {
+            double[] subSamples = Float32Base64.DecodeToDoubles(sub.ImpulseFloat32Base64);
+            double[] leftSamples = Float32Base64.DecodeToDoubles(left.ImpulseFloat32Base64);
+            if (subSamples.Length == 0 || leftSamples.Length == 0 || sub.SampleRateHz != left.SampleRateHz)
+            {
+                problem = "As capturas do ponto não têm impulsos comparáveis: taxas diferentes ou impulso vazio.";
+                return null;
+            }
+
+            return new FineTuneImpulses(
+                new WayImpulse(Array.AsReadOnly(subSamples), sub.SampleRateHz, sub.PeakIndex),
+                new WayImpulse(Array.AsReadOnly(leftSamples), left.SampleRateHz, left.PeakIndex));
+        }
+        catch (FormatException)
+        {
+            problem = "O impulso de uma das capturas do ponto não pôde ser lido.";
+            return null;
+        }
+    }
+
+    private static CaptureDocument? CaptureAt(
+        IReadOnlyList<CaptureDocument> documents, string roundId, string channelId, string pointId)
+    {
+        CaptureDocument? found = null;
+        foreach (CaptureDocument capture in documents)
+        {
+            if (!string.Equals(capture.RoundId, roundId, StringComparison.Ordinal) ||
+                !string.Equals(capture.ChannelId, channelId, StringComparison.Ordinal) ||
+                capture.Kind != CaptureKind.Acoustic ||
+                capture.Quality?.Overall == CheckStatus.Failed)
+            {
+                continue;
+            }
+
+            if (!WizardEndpoints.TryCanonicalPoint(capture.PointId, channelId, out string canonical) ||
+                !string.Equals(canonical, pointId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (found is null || capture.CreatedUtc > found.CreatedUtc)
+            {
+                found = capture;
+            }
+        }
+
+        return found;
+    }
+
+    private static string? FirstCommonPoint(
+        IReadOnlyList<CaptureDocument> documents, string roundId, string subChannelId, string midbassChannelId)
+    {
+        foreach (CaptureDocument capture in documents)
+        {
+            if (!string.Equals(capture.RoundId, roundId, StringComparison.Ordinal) ||
+                !string.Equals(capture.ChannelId, midbassChannelId, StringComparison.Ordinal) ||
+                capture.Kind != CaptureKind.Acoustic ||
+                capture.Quality?.Overall == CheckStatus.Failed ||
+                !WizardEndpoints.TryCanonicalPoint(capture.PointId, midbassChannelId, out string point))
+            {
+                continue;
+            }
+
+            if (CaptureAt(documents, roundId, subChannelId, point) is not null)
+            {
+                return point;
+            }
+        }
+
+        return null;
+    }
+
+    private static double LargestFrontDelayMs(ProjectSnapshot project, string? versionId, string subwooferChannelId)
+    {
+        double largest = 0.0;
+        foreach (ChannelSetup channel in project.Car.Channels)
+        {
+            if (channel.Role == ChannelRole.Subwoofer ||
+                string.Equals(channel.ChannelId, subwooferChannelId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (project.ChannelConfigFor(versionId, channel.ChannelId) is { } config && config.DelayMs > largest)
+            {
+                largest = config.DelayMs;
+            }
+        }
+
+        return largest;
+    }
+
+    private static ChannelSetup? Resolve(
+        ProjectSnapshot project, string? requestedId, ChannelRole role, ChannelSide side)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedId))
+        {
+            return project.Car.Channels.FirstOrDefault(
+                channel => string.Equals(channel.ChannelId, requestedId, StringComparison.Ordinal));
+        }
+
+        return project.Car.Channels.FirstOrDefault(channel => channel.Role == role && channel.Side == side)
+               ?? (side == ChannelSide.Mono
+                   ? project.Car.Channels.FirstOrDefault(channel => channel.Role == role)
+                   : null);
+    }
+
+    private static double? Fn(double value) => double.IsFinite(value) ? value : null;
+}
