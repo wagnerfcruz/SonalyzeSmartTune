@@ -323,6 +323,50 @@ public sealed class DisplayCurveExampleTests
     }
 
     [Fact]
+    public void CoverageEdge_ForgivesOnlyFloatingPointRounding()
+    {
+        // The Grade_Log's first and last frequencies come out as 20.000000000000004 and 20000.000000000004 Hz, so a
+        // capture declaring 20 Hz to 20 kHz keeps its edge points: the tolerance exists for that rounding alone. A
+        // capture declaring even slightly less — 19999.95 Hz, a whole grid step below — must not publish the points
+        // above it (Req. 5.7). A flat pure delay fills the whole grid, so the only thing that can null a point here is
+        // the coverage.
+        (double[] impulse, int peakIndex) = DisplayCurveGenerators.FlatPureDelay(PureDelayMs);
+
+        DisplayCurves atTheEdge = DisplayCurveBuilder.Shared.Build(
+            new MeasurementView(impulse, peakIndex, 48_000, 20.0, 20_000.0),
+            null,
+            new DisplayOptions());
+        Assert.True(atTheEdge.Magnitude[0].HasValue, "O ponto de 20 Hz caiu numa captura declarada desde 20 Hz.");
+        Assert.True(
+            atTheEdge.Magnitude[^2].HasValue,
+            $"O ponto de {atTheEdge.Magnitude[^2].X:0.###} Hz caiu numa captura declarada até 20 kHz.");
+
+        // The top edge pins the tolerance down, read on the coherence: that curve comes straight from the stored γ²
+        // array and is masked only by the coverage rule, so nothing else can null it. Declaring 19999.95 Hz leaves the
+        // top grid point at 20000.000000000004 Hz outside the coverage by 0,05 Hz — vastly more than IEEE-754
+        // rounding (about 2e-11 Hz here), yet still inside half a grid step (0,0678 Hz). A tolerance of half a step
+        // would publish it; only a rounding-sized tolerance keeps it null.
+        double[] gamma = DisplayCurveGenerators.ConstantCoherence(0.9);
+        DisplayCurves belowTheTop = DisplayCurveBuilder.Shared.Build(
+            new MeasurementView(impulse, peakIndex, 48_000, 20.0, 19_999.95),
+            gamma,
+            new DisplayOptions());
+        Assert.False(
+            belowTheTop.Coherence[^1].HasValue,
+            $"A coerência em {belowTheTop.Coherence[^1].X:0.############} Hz foi publicada numa captura declarada " +
+            "até 19999.95 Hz.");
+
+        // And with the full 20 kHz coverage the same point is kept, so the tolerance still forgives the rounding.
+        DisplayCurves atTheTop = DisplayCurveBuilder.Shared.Build(
+            new MeasurementView(impulse, peakIndex, 48_000, 20.0, 20_000.0),
+            gamma,
+            new DisplayOptions());
+        Assert.True(
+            atTheTop.Coherence[^1].HasValue,
+            $"A coerência em {atTheTop.Coherence[^1].X:0.############} Hz caiu numa captura declarada até 20 kHz.");
+    }
+
+    [Fact]
     public void DemonstrationSuite_CarriesKnownDistortionOnTheSubAndTheMidbasses()
     {
         // The suite's sub and front mid-basses carry a known harmonic analysis (Req. 8.6), so the distortion view has

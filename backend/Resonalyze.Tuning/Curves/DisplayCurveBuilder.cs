@@ -433,8 +433,10 @@ public sealed class DisplayCurveBuilder
     /// <summary>Nulls every band outside what the capture measured (Req. 5.7): a band below
     /// <see cref="IImpulseMeasurement.LowestMeasuredFrequencyHz"/> or above
     /// <see cref="IImpulseMeasurement.HighestMeasuredFrequencyHz"/> carries no data, however far the smoothing spreads.
-    /// The edge is honoured with half a grid step of slack: the Grade_Log's last frequency is 20000.000000000004 Hz, so
-    /// a capture declaring 20 kHz would otherwise lose its own top point to a rounding error.</summary>
+    /// The edge is honoured with a relative tolerance: the Grade_Log's first and last frequencies come out as
+    /// 20.000000000000004 and 20000.000000000004 Hz, so a capture declaring 20 Hz to 20 kHz would otherwise lose its own
+    /// edge points to IEEE-754 rounding. The tolerance is 1e-9 relative, about 2e-5 Hz at 20 kHz — far below a grid step
+    /// (about 0.13 Hz there), so it forgives rounding and nothing else.</summary>
     private static IReadOnlyList<CurveValue> MaskUnmeasured(
         IReadOnlyList<CurveValue> curve,
         IImpulseMeasurement measurement)
@@ -448,14 +450,13 @@ public sealed class DisplayCurveBuilder
             return curve;
         }
 
-        double slack = curve.Count > 1 && curve[1].X > curve[0].X
-            ? 0.5 * (curve[1].X - curve[0].X)
-            : 0.0;
+        const double RelativeTolerance = 1e-9;
 
         var masked = new List<CurveValue>(curve.Count);
         foreach (CurveValue point in curve)
         {
-            masked.Add(maskBelow && point.X < lowest - slack || maskAbove && point.X > highest + slack
+            masked.Add(maskBelow && point.X < lowest * (1.0 - RelativeTolerance) ||
+                       maskAbove && point.X > highest * (1.0 + RelativeTolerance)
                 ? new CurveValue(point.X, null)
                 : point);
         }
