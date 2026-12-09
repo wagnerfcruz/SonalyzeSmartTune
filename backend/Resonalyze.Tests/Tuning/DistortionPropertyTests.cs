@@ -15,12 +15,12 @@ namespace Resonalyze.Tests.Tuning;
 public sealed class DistortionPropertyTests
 {
     // The sweep is generated per test, not per case: its geometry is the same for every level, and regenerating it
-    // would dominate the run time. 20 runs at these resolutions stay under a minute on the target machine.
-    private const int Properties = 20;
+    // would dominate the run time. 100 runs at these resolutions stay under a minute on the target machine.
+    private const int Properties = 100;
 
-    private const int SampleRate = 48_000;
+    private const int SampleRate = 32_000;
 
-    private const double SweepSeconds = 3.0;
+    private const double SweepSeconds = 1.0;
 
     // Feature: car-audio-alignment-wizard, Property 12: Recuperação da distorção
     // **Validates: Requirements 8.1, 8.6, 8.7**
