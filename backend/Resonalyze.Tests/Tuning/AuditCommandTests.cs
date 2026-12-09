@@ -191,11 +191,45 @@ public sealed class AuditCommandTests : IDisposable
     public void AnUnexpectedErrorNamesTheExceptionTypeWithoutItsStack()
     {
         // The output writer throws: the command must still answer with the exit code 3 and a message naming the type, and
-        // never let the exception escape (Req. 24.4, design's error table).
+        // never let the exception escape (Req. 24.4, design's error table). The message names the type and carries no
+        // stack: no "at " frames and no "em " frames of a Portuguese stack trace.
         var output = new ThrowingWriter();
-        int code = AuditCommand.Run(new[] { AuditCommand.HelpOption }, output, new StringWriter());
+        var stderr = new StringWriter();
+        int code = AuditCommand.Run(new[] { AuditCommand.HelpOption }, output, stderr);
 
         Assert.Equal(AuditCommand.ExitUnexpected, code);
+        string text = stderr.ToString();
+        Assert.Contains(nameof(InvalidOperationException), text, StringComparison.Ordinal);
+        Assert.DoesNotContain("at ", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("em ", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("StackTrace", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/etc/passwd")]
+    [InlineData("../fora-da-pasta.txt")]
+    [InlineData("sub/../../fora-da-pasta.txt")]
+    public void AManifestFileOutsideTheExportFolderIsRefused(string file)
+    {
+        // An absolute path, or one that climbs out of the export folder with "..", would let a manifest read any file on the
+        // machine: the CLI answers with the exit code 2 and a Portuguese message (Req. 24.4).
+        string rewDirectory = Path.Combine(this.root, "rew");
+        Directory.CreateDirectory(rewDirectory);
+        string manifestPath = Path.Combine(this.root, "manifesto-fora.json");
+        File.WriteAllText(
+            manifestPath,
+            "{\"formatVersion\":1,\"roundId\":\"r1\",\"sampleRateHz\":48000,\"channels\":[" +
+            "{\"channelId\":\"sub\",\"displayName\":\"Sub\",\"role\":\"Subwoofer\",\"side\":\"Mono\"," +
+            "\"tapeDistanceCm\":250.0,\"files\":{\"p1\":\"" + file.Replace("\\", "\\\\", StringComparison.Ordinal) +
+            "\"}}]}");
+        string sheetPath = this.WriteSheet();
+
+        (int code, string _, string stderr) = Run(
+            "--rew-dir", rewDirectory, "--manifest", manifestPath, "--config", sheetPath,
+            "--out", Path.Combine(this.root, "saida-fora"));
+
+        Assert.Equal(AuditCommand.ExitInvalidInput, code);
+        Assert.Contains("relativo", stderr, StringComparison.Ordinal);
     }
 
     [Fact]

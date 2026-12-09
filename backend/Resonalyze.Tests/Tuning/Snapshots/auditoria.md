@@ -37,8 +37,13 @@ Status: aprovado
 
 | Item | Valor | Detalhe | Ação |
 | --- | --- | --- | --- |
+| Subwoofer e midbass — polaridade de midbass | 0 graus | As duas laterais de midbass usam a mesma polaridade, de 0°. | — |
 | Subwoofer e midbass — polaridade | 0 graus | As duas vias somam em fase na junção, com 0° entre as polaridades ajustadas. | — |
+| Midbass e midrange — polaridade de midbass | 0 graus | As duas laterais de midbass usam a mesma polaridade, de 0°. | — |
+| Midbass e midrange — polaridade de midrange | 0 graus | As duas laterais de midrange usam a mesma polaridade, de 0°. | — |
 | Midbass e midrange — polaridade | 0 graus | As duas vias somam em fase na junção, com 0° entre as polaridades ajustadas. | — |
+| Midrange e tweeter — polaridade de midrange | 0 graus | As duas laterais de midrange usam a mesma polaridade, de 0°. | — |
+| Midrange e tweeter — polaridade de tweeter | 0 graus | As duas laterais de tweeter usam a mesma polaridade, de 0°. | — |
 | Midrange e tweeter — polaridade | 0 graus | As duas vias somam em fase na junção, com 0° entre as polaridades ajustadas. | — |
 
 ## Salto de ciclo do subwoofer
@@ -55,8 +60,11 @@ Status: reprovado
 
 | Item | Valor | Detalhe | Ação |
 | --- | --- | --- | --- |
+| MB L e MB R — crossover | 0 divergências | As duas laterais usam o mesmo crossover: passa-altas Butterworth 24 dB/oct a 80 Hz e passa-baixas Linkwitz-Riley 24 dB/oct a 400 Hz. | — |
 | MB L e MB R | 0.00 ms | A regra pede delay_L − delay_R = −(chegada_L − chegada_R) = 1,94 ms, com tolerância de 0,10 ms; a folha ajusta 0,00 ms, uma diferença de -1,94 ms. | Ajuste o atraso da lateral até a diferença L−R ficar em 1,94 ms. |
+| MID L e MID R — crossover | 0 divergências | As duas laterais usam o mesmo crossover: passa-altas Linkwitz-Riley 24 dB/oct a 400 Hz e passa-baixas Linkwitz-Riley 24 dB/oct a 3000 Hz. | — |
 | MID L e MID R | 0.00 ms | A regra pede delay_L − delay_R = −(chegada_L − chegada_R) = 1,48 ms, com tolerância de 0,10 ms; a folha ajusta 0,00 ms, uma diferença de -1,48 ms. | Ajuste o atraso da lateral até a diferença L−R ficar em 1,48 ms. |
+| TW L e TW R — crossover | 0 divergências | As duas laterais usam o mesmo crossover: passa-altas Linkwitz-Riley 24 dB/oct a 3000 Hz e passa-baixas sem filtro. | — |
 | TW L e TW R | 0.00 ms | A regra pede delay_L − delay_R = −(chegada_L − chegada_R) = 1,40 ms, com tolerância de 0,10 ms; a folha ajusta 0,00 ms, uma diferença de -1,40 ms. | Ajuste o atraso da lateral até a diferença L−R ficar em 1,40 ms. |
 
 ## Delays no teto do perfil

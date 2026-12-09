@@ -164,6 +164,17 @@
       "status": "Passed",
       "items": [
         {
+          "key": "sub-midbass.polarity.midbass",
+          "label": "Subwoofer e midbass — polaridade de midbass",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de midbass usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
           "key": "sub-midbass.polarity",
           "label": "Subwoofer e midbass — polaridade",
           "unit": "graus",
@@ -175,6 +186,28 @@
           "action": null
         },
         {
+          "key": "midbass-midrange.polarity.midbass",
+          "label": "Midbass e midrange — polaridade de midbass",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de midbass usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
+          "key": "midbass-midrange.polarity.midrange",
+          "label": "Midbass e midrange — polaridade de midrange",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de midrange usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
           "key": "midbass-midrange.polarity",
           "label": "Midbass e midrange — polaridade",
           "unit": "graus",
@@ -183,6 +216,28 @@
           "reasonCode": null,
           "display": "0 graus",
           "detail": "As duas vias somam em fase na junção, com 0° entre as polaridades ajustadas.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.polarity.midrange",
+          "label": "Midrange e tweeter — polaridade de midrange",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de midrange usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.polarity.tweeter",
+          "label": "Midrange e tweeter — polaridade de tweeter",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de tweeter usam a mesma polaridade, de 0°.",
           "action": null
         },
         {
@@ -222,6 +277,17 @@
       "status": "Failed",
       "items": [
         {
+          "key": "lr.midbass.crossover",
+          "label": "MB L e MB R — crossover",
+          "unit": "divergências",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 divergências",
+          "detail": "As duas laterais usam o mesmo crossover: passa-altas Butterworth 24 dB/oct a 80 Hz e passa-baixas Linkwitz-Riley 24 dB/oct a 400 Hz.",
+          "action": null
+        },
+        {
           "key": "lr.midbass",
           "label": "MB L e MB R",
           "unit": "ms",
@@ -233,6 +299,17 @@
           "action": "Ajuste o atraso da lateral até a diferença L−R ficar em 1,94 ms."
         },
         {
+          "key": "lr.midrange.crossover",
+          "label": "MID L e MID R — crossover",
+          "unit": "divergências",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 divergências",
+          "detail": "As duas laterais usam o mesmo crossover: passa-altas Linkwitz-Riley 24 dB/oct a 400 Hz e passa-baixas Linkwitz-Riley 24 dB/oct a 3000 Hz.",
+          "action": null
+        },
+        {
           "key": "lr.midrange",
           "label": "MID L e MID R",
           "unit": "ms",
@@ -242,6 +319,17 @@
           "display": "0.00 ms",
           "detail": "A regra pede delay_L − delay_R = −(chegada_L − chegada_R) = 1,48 ms, com tolerância de 0,10 ms; a folha ajusta 0,00 ms, uma diferença de -1,48 ms.",
           "action": "Ajuste o atraso da lateral até a diferença L−R ficar em 1,48 ms."
+        },
+        {
+          "key": "lr.tweeter.crossover",
+          "label": "TW L e TW R — crossover",
+          "unit": "divergências",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 divergências",
+          "detail": "As duas laterais usam o mesmo crossover: passa-altas Linkwitz-Riley 24 dB/oct a 3000 Hz e passa-baixas sem filtro.",
+          "action": null
         },
         {
           "key": "lr.tweeter",

@@ -234,6 +234,18 @@ public static class AuditCommand
 
             foreach ((string point, string file) in channel.Files.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
+                // The manifest reader already refuses an absolute path or one that climbs out with ".."; the command
+                // re-checks the RESOLVED path against the export folder, so a manifest that reached here another way still
+                // never reads a file outside it (Req. 24.4).
+                if (!AuditManifestReader.IsContainedRelativePath(file) ||
+                    !IsInside(options.RewDirectory!, Path.Combine(options.RewDirectory!, file)))
+                {
+                    error.WriteLine(
+                        $"O arquivo '{file}' do ponto {point} do canal '{channel.ChannelId}' fica fora da pasta de " +
+                        "exportações: use um caminho relativo que não suba com '..'.");
+                    return null;
+                }
+
                 string path = Path.Combine(options.RewDirectory!, file);
                 if (!File.Exists(path))
                 {
@@ -395,6 +407,19 @@ public static class AuditCommand
 
     private static bool IsKnown(string option) => option is
         ProjectOption or RewDirOption or ManifestOption or ConfigOption or OutOption or RoundOption or HelpOption;
+
+    // True when <paramref name="path"/>, resolved, stays inside <paramref name="folder"/>. The comparison is done on the
+    // normalised full paths with the folder's own trailing separator, so a sibling directory sharing a prefix ("/a/rew2"
+    // against "/a/rew") is never mistaken for a child.
+    private static bool IsInside(string folder, string path)
+    {
+        string root = Path.GetFullPath(folder);
+        string full = Path.GetFullPath(path);
+        string prefix = root.EndsWith(Path.DirectorySeparatorChar)
+            ? root
+            : root + Path.DirectorySeparatorChar;
+        return full.StartsWith(prefix, StringComparison.Ordinal);
+    }
 
     private sealed record Options(
         string? ProjectPath,

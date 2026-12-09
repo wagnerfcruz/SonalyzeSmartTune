@@ -118,4 +118,28 @@ internal static class AuditFixtures
                     HighPass(channel.ChannelId), LowPass(channel.ChannelId), 0.0))
                 .ToArray()));
     }
+
+    /// <summary>
+    /// The same sheet with one channel replaced: the caller mutates a row and the audit reads the mutated sheet, so a case
+    /// can dial a divergent crossover or an inverted polarity on one side without touching the car or the captures.
+    /// </summary>
+    public static DspSheet SheetWith(
+        ProjectDocument project, string channelId, Func<DspSheetRow, DspSheetRow> mutate)
+    {
+        DspSheet sheet = Sheet(project);
+        return sheet with
+        {
+            Rows = Array.AsReadOnly(sheet.Rows
+                .Select(row => string.Equals(row.ChannelId, channelId, StringComparison.Ordinal) ? mutate(row) : row)
+                .ToArray())
+        };
+    }
+
+    /// <summary>Runs the audit over <paramref name="sheet"/> and returns the report, asserting it completed.</summary>
+    public static AuditReport Audit(ProjectDocument project, DspSheet sheet)
+    {
+        AuditRunResult result = AuditService.Run(new AuditInputs(project, sheet, RoundId));
+        Assert.True(result.IsCompleted, result.Message);
+        return result.Report!;
+    }
 }

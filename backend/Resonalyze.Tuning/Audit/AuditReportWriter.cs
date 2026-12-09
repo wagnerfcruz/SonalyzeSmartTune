@@ -169,6 +169,7 @@ public static class AuditReportWriter
             "Hz" => value.ToString("F0", CultureInfo.InvariantCulture),
             "graus" or "°" => value.ToString("F0", CultureInfo.InvariantCulture),
             "pontos" => value.ToString("F0", CultureInfo.InvariantCulture),
+            "divergências" => value.ToString("F0", CultureInfo.InvariantCulture),
             _ => value.ToString("F2", CultureInfo.InvariantCulture)
         };
         return metric.Unit is null ? number : number + " " + metric.Unit;

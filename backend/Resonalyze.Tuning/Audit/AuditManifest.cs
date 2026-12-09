@@ -171,6 +171,15 @@ public static class AuditManifestReader
                         $"O canal {At(i)} do manifesto não nomeia o arquivo do ponto {point}.");
                 }
 
+                // A file name is RELATIVE to the export folder and never leaves it: an absolute path, or a relative one that
+                // climbs out with "..", would let a manifest read any file on the machine (Req. 24.4).
+                if (!IsContainedRelativePath(file))
+                {
+                    return AuditManifestResult.Invalid(
+                        $"O arquivo do ponto {point} do canal {At(i)} do manifesto precisa ser um caminho relativo " +
+                        "dentro da pasta de exportações, sem subir com '..' e sem caminho absoluto.");
+                }
+
                 if (!points.TryAdd(point, file))
                 {
                     return AuditManifestResult.Invalid(
@@ -196,6 +205,53 @@ public static class AuditManifestReader
     private static bool IsProtocolPoint(string point) =>
         Junctions.WizardPoints.TryCanonical(point, out string canonical) &&
         string.Equals(point, canonical, StringComparison.Ordinal);
+
+    /// <summary>
+    /// True when <paramref name="file"/> is a relative path that stays inside the folder it is resolved against: not
+    /// rooted, and not climbing out through <c>..</c>. The check is textual and platform-independent, so a manifest written
+    /// on one system is judged the same way on another.
+    /// </summary>
+    /// <param name="file">The manifest's file name.</param>
+    public static bool IsContainedRelativePath(string file)
+    {
+        if (string.IsNullOrWhiteSpace(file) || Path.IsPathRooted(file))
+        {
+            return false;
+        }
+
+        // A drive-qualified path ("C:\…") is rooted on Windows but not always on this platform, so it is refused explicitly.
+        if (file.Length >= 2 && char.IsLetter(file[0]) && file[1] == ':')
+        {
+            return false;
+        }
+
+        // Normalise both separators and walk the segments: any ".." that is not cancelled by a preceding segment leaves the
+        // folder. An empty or "." segment is harmless and is skipped.
+        string[] segments = file.Replace('\\', '/').Split('/');
+        int depth = 0;
+        foreach (string segment in segments)
+        {
+            if (segment.Length == 0 || string.Equals(segment, ".", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (string.Equals(segment, "..", StringComparison.Ordinal))
+            {
+                depth--;
+                if (depth < 0)
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            depth++;
+        }
+
+        return depth > 0;
+    }
 
     private static string At(int index) => index.ToString(System.Globalization.CultureInfo.InvariantCulture);
 

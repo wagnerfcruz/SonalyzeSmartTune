@@ -517,13 +517,59 @@ public static class AuditService
 
             (ChannelRole lowerRole, ChannelRole upperRole, _) = WizardChains.Roles(junction);
 
-            // The relative polarity the sheet DIALS: the two ways' inversions, XOR.
+            string name = JunctionName(junction);
+
+            // Req. 10.14: the two sides of one way must dial the SAME polarity. A way whose left and right channels disagree
+            // is a wiring defect the junction's own sum may still hide at one point, so the divergence is reported on its own
+            // and never averaged away by reading only the first channel of the role.
+            foreach (ChannelRole role in new[] { lowerRole, upperRole })
+            {
+                // The subwoofer is one channel for both sides: there is no L/R pair to compare.
+                if (role == ChannelRole.Subwoofer)
+                {
+                    continue;
+                }
+
+                string sideKey = $"{junction}.polarity.{role.ToString().ToLowerInvariant()}";
+                string sideLabel = $"{name} — polaridade de {RoleText(role)}";
+                if (!TryInversions(context, role, out bool leftInvert, out bool rightInvert))
+                {
+                    status = Worse(status, AuditStatus.NotEvaluated);
+                    items.Add(new AuditItem(
+                        sideKey, sideLabel,
+                        SheetMetric.Unavailable(sideKey, "Polaridade L e R", "graus",
+                            "A via não tem as duas laterais na folha de configuração.", "NO_PAIR"),
+                        $"A polaridade de {RoleText(role)} não pôde ser comparada entre as laterais.",
+                        "Declare as duas laterais da via na folha de configuração."));
+                    continue;
+                }
+
+                if (leftInvert == rightInvert)
+                {
+                    items.Add(new AuditItem(
+                        sideKey, sideLabel,
+                        SheetMetric.Read(sideKey, "Polaridade L e R", "graus", leftInvert ? 180.0 : 0.0),
+                        $"As duas laterais de {RoleText(role)} usam a mesma polaridade, de " +
+                        $"{(leftInvert ? "180" : "0")}°."));
+                    continue;
+                }
+
+                status = Worse(status, AuditStatus.Failed);
+                items.Add(new AuditItem(
+                    sideKey, sideLabel,
+                    SheetMetric.Read(sideKey, "Polaridade L e R", "graus", 180.0),
+                    $"As laterais de {RoleText(role)} estão com polaridades opostas: " +
+                    $"{(leftInvert ? "180" : "0")}° à esquerda e {(rightInvert ? "180" : "0")}° à direita.",
+                    $"Inverta a polaridade de uma das laterais de {RoleText(role)} até as duas ficarem iguais."));
+            }
+
+            // The relative polarity the sheet DIALS between the two ways, XOR of each way's own inversion. A way whose sides
+            // disagree is already reported above; here the left side stands for the way.
             bool lowerInvert = InvertOf(context, lowerRole);
             bool upperInvert = InvertOf(context, upperRole);
             double relative = lowerInvert == upperInvert ? 0.0 : 180.0;
 
             JunctionReport? report = Evaluate(context, junction, shiftTicks);
-            string name = JunctionName(junction);
             if (report is null)
             {
                 status = Worse(status, AuditStatus.NotEvaluated);
@@ -572,7 +618,8 @@ public static class AuditService
     {
         foreach (ChannelSetup channel in context.Project.Car.Channels)
         {
-            if (channel.Role == role && context.Rows.TryGetValue(channel.ChannelId, out DspSheetRow? row))
+            if (channel.Role == role && channel.Side != ChannelSide.Right &&
+                context.Rows.TryGetValue(channel.ChannelId, out DspSheetRow? row))
             {
                 return row.Invert;
             }
@@ -580,6 +627,44 @@ public static class AuditService
 
         return false;
     }
+
+    // Both sides' inversions of one way, read by side. False when the way does not have both sides in the sheet, so the
+    // caller reports the missing reading instead of comparing one side with itself.
+    private static bool TryInversions(Context context, ChannelRole role, out bool left, out bool right)
+    {
+        left = false;
+        right = false;
+        if (role == ChannelRole.Subwoofer)
+        {
+            // The subwoofer is one channel for both sides: there is no L/R pair to compare.
+            return false;
+        }
+
+        ChannelSetup? leftChannel = context.Project.Car.Channels
+            .FirstOrDefault(channel => channel.Role == role && channel.Side == ChannelSide.Left);
+        ChannelSetup? rightChannel = context.Project.Car.Channels
+            .FirstOrDefault(channel => channel.Role == role && channel.Side == ChannelSide.Right);
+        if (leftChannel is null || rightChannel is null ||
+            !context.Rows.TryGetValue(leftChannel.ChannelId, out DspSheetRow? leftRow) ||
+            !context.Rows.TryGetValue(rightChannel.ChannelId, out DspSheetRow? rightRow))
+        {
+            return false;
+        }
+
+        left = leftRow.Invert;
+        right = rightRow.Invert;
+        return true;
+    }
+
+    // A role as the user reads it, in Portuguese.
+    private static string RoleText(ChannelRole role) => role switch
+    {
+        ChannelRole.Subwoofer => "subwoofer",
+        ChannelRole.Midbass => "midbass",
+        ChannelRole.Midrange => "midrange",
+        ChannelRole.Tweeter => "tweeter",
+        _ => "traseiro"
+    };
 
     // ---------------------------------------------------------------------------------------------------------------
     // 4. The subwoofer's cycle skip (Req. 14.5, 24.2)
@@ -938,6 +1023,23 @@ public static class AuditService
         return sorted.Length % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2.0;
     }
 
+    // Two crossover edges are the same when both are absent, or when both are present with the same family, slope and
+    // corner. A side with a filter against a side with none is a divergence, never a match (Req. 15.5).
+    private static bool SameFilter(FilterSetting? left, FilterSetting? right) => (left, right) switch
+    {
+        (null, null) => true,
+        (null, _) or (_, null) => false,
+        _ => left!.Family == right!.Family &&
+             left.SlopeDbPerOctave == right.SlopeDbPerOctave &&
+             Math.Abs(left.FrequencyHz - right.FrequencyHz) < 1e-9
+    };
+
+    // A filter as the report writes it, in Portuguese: "Butterworth 24 dB/oct a 80 Hz", or "sem filtro".
+    private static string FilterText(FilterSetting? filter) => filter is null
+        ? "sem filtro"
+        : $"{FilterFamilies.Display(filter.Family)} {filter.SlopeDbPerOctave.ToString(CultureInfo.InvariantCulture)} " +
+          $"dB/oct a {PtBr.Number(filter.FrequencyHz, 0)} Hz";
+
     // ---------------------------------------------------------------------------------------------------------------
     // 5. The left/right symmetry of the crossovers (Req. 15.6, 24.2)
     // ---------------------------------------------------------------------------------------------------------------
@@ -963,6 +1065,31 @@ public static class AuditService
 
             string key = $"lr.{role.ToString().ToLowerInvariant()}";
             string label = $"{left.DisplayName} e {right.DisplayName}";
+
+            // Req. 15.5: the two sides of one way must dial the SAME crossover. A pair whose high-pass or low-pass differs
+            // in family, slope or corner is not a symmetric crossover, whatever the delays say — and a side with a filter
+            // against a side with none is the same defect.
+            string crossoverKey = key + ".crossover";
+            int divergences = (SameFilter(leftRow.HighPass, rightRow.HighPass) ? 0 : 1) +
+                              (SameFilter(leftRow.LowPass, rightRow.LowPass) ? 0 : 1);
+            if (divergences > 0)
+            {
+                status = Worse(status, AuditStatus.Failed);
+                items.Add(new AuditItem(
+                    crossoverKey, label + " — crossover",
+                    SheetMetric.Read(crossoverKey, "Divergências de crossover", "divergências", divergences),
+                    $"Passa-altas: {FilterText(leftRow.HighPass)} à esquerda e {FilterText(rightRow.HighPass)} à direita. " +
+                    $"Passa-baixas: {FilterText(leftRow.LowPass)} à esquerda e {FilterText(rightRow.LowPass)} à direita.",
+                    "Dialle o mesmo crossover nas duas laterais da via: mesma família, mesma inclinação e mesma frequência."));
+            }
+            else
+            {
+                items.Add(new AuditItem(
+                    crossoverKey, label + " — crossover",
+                    SheetMetric.Read(crossoverKey, "Divergências de crossover", "divergências", 0.0),
+                    $"As duas laterais usam o mesmo crossover: passa-altas {FilterText(leftRow.HighPass)} e passa-baixas " +
+                    $"{FilterText(leftRow.LowPass)}."));
+            }
 
             (double leftArrival, double rightArrival) = CrossoverPlanner.MedianArrivals(arrivals, role);
             if (!double.IsFinite(leftArrival) || !double.IsFinite(rightArrival))
