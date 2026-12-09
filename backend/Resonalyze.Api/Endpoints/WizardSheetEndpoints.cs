@@ -351,18 +351,40 @@ public static partial class WizardEndpoints
             statusCode: StatusCodes.Status200OK);
     }
 
-    /// <summary>The domain sheet as the API's own DTO.</summary>
-    public static DspSheetDto ToSheetDto(DspSheet sheet)
+    /// <summary>The structured result as the API's own DTO (Req. 21.10): the intent, the ids, the profile revision, the
+    /// condition and each metric with its unit and its value or the reason it is unavailable. The sheet and the fine-tune
+    /// tool both hand their result through this one mapping, so the two screens read the same shape.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> is null.</exception>
+    public static SheetContextDto ToContextDto(SheetContext context)
     {
-        ArgumentNullException.ThrowIfNull(sheet);
+        ArgumentNullException.ThrowIfNull(context);
 
-        var metrics = new List<SheetMetricDto>(sheet.Context.Metrics.Count);
-        foreach (SheetMetric metric in sheet.Context.Metrics)
+        var metrics = new List<SheetMetricDto>(context.Metrics.Count);
+        foreach (SheetMetric metric in context.Metrics)
         {
             metrics.Add(new SheetMetricDto(
                 metric.Key, metric.Label, metric.Unit, metric.Value, metric.Reason, metric.Display(),
                 metric.ReasonCode));
         }
+
+        return new SheetContextDto(
+            context.Intent.ToString(),
+            context.PresetConfigVersionId,
+            context.BaseConfigVersionId,
+            context.CandidateId,
+            context.ProfileRevision,
+            context.SolutionId,
+            context.Condition.RoundId,
+            context.Condition.PointId,
+            context.Condition.ChannelOrGroupId,
+            context.Condition.Quantity,
+            Array.AsReadOnly(metrics.ToArray()));
+    }
+
+    /// <summary>The domain sheet as the API's own DTO.</summary>
+    public static DspSheetDto ToSheetDto(DspSheet sheet)
+    {
+        ArgumentNullException.ThrowIfNull(sheet);
 
         var rows = new List<DspSheetRowDto>(sheet.Rows.Count);
         foreach (DspSheetRow row in sheet.Rows)
@@ -383,21 +405,7 @@ public static partial class WizardEndpoints
                 PtBr.Number(row.GainDb, 2)));
         }
 
-        SheetCondition condition = sheet.Context.Condition;
-        return new DspSheetDto(
-            new SheetContextDto(
-                sheet.Context.Intent.ToString(),
-                sheet.Context.PresetConfigVersionId,
-                sheet.Context.BaseConfigVersionId,
-                sheet.Context.CandidateId,
-                sheet.Context.ProfileRevision,
-                sheet.Context.SolutionId,
-                condition.RoundId,
-                condition.PointId,
-                condition.ChannelOrGroupId,
-                condition.Quantity,
-                Array.AsReadOnly(metrics.ToArray())),
-            Array.AsReadOnly(rows.ToArray()));
+        return new DspSheetDto(ToContextDto(sheet.Context), Array.AsReadOnly(rows.ToArray()));
     }
 
     /// <summary>Parses the preset kind text, accepting only the two names the enum defines.</summary>

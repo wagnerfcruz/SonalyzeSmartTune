@@ -375,3 +375,94 @@ export interface SolveRequest {
   includeRearFill?: boolean;
   subAdjustDb?: number;
 }
+
+/** What `POST /api/wizard/junction/evaluate` sends (Req. 22.4, 22.5, 22.8). */
+export interface EvaluateJunctionRequest {
+  roundId?: string | null;
+  subChannelId?: string | null;
+  leftMidbassChannelId?: string | null;
+  rightMidbassChannelId?: string | null;
+  junctionClass?: string | null;
+  frontShiftTicks: number;
+  subInvert?: boolean;
+  subLevelDb?: number;
+  /** The rotation dialled; only when `rotationOffered` is true (Req. 22.6). */
+  rotationDegrees?: number | null;
+  cursorHz?: number | null;
+  pointId?: string | null;
+  intent?: 'NewTuning' | 'ExistingPreset';
+  presetConfigVersionId?: string | null;
+  candidateId?: string | null;
+  solutionId?: string | null;
+  includeFilteredIr?: boolean;
+}
+
+/** The junction evaluation as the API answers it (Req. 22.4, 22.5, 22.8, 21.10). */
+export interface JunctionEvaluationDto {
+  context: SheetContextDto;
+  frontShiftTicks: number;
+  frontShiftMs: number;
+  subInvert: boolean;
+  subLevelDb: number;
+  subGainDb: number;
+  frontGainDb: number;
+  rotationDegrees: number | null;
+  cursorHz: number;
+  crossingHz: number | null;
+  marginOct: number | null;
+  width30Oct: number | null;
+  lossDb: number | null;
+  dipDb: number | null;
+  meetsDipLimit: boolean;
+  robustNullDb: number | null;
+  /** True when the profile's rotation law is verified, so the control may be offered (Req. 22.6). */
+  rotationOffered: boolean;
+  /** The device ticks a Salto_de_Ciclo lands on, counted from the dialled shift (Req. 22.2). */
+  cycleSkipMarks: number[];
+  predictedSum: [number, number | null][];
+  lowerFilteredIr: [number, number | null][];
+  upperFilteredIr: [number, number | null][];
+}
+
+/** What `POST /api/wizard/junction/align-at-cursor` sends (Req. 22.3). */
+export interface AlignAtCursorRequest {
+  roundId?: string | null;
+  subChannelId?: string | null;
+  midbassChannelId?: string | null;
+  cursorHz: number;
+  pointId?: string | null;
+}
+
+/** The alignment as the API answers it (Req. 22.3). `ticks` is the front's delay relative to the subwoofer. */
+export interface AlignAtCursorDto {
+  rawDelayMs: number;
+  ticks: number;
+  delayMs: number;
+  isFeasible: boolean;
+  isUsable: boolean;
+  coefficient: number;
+  invertPolarity: boolean;
+  edgePinned: boolean;
+  cursorHz: number;
+  bandLowHz: number;
+  bandHighHz: number;
+  pointId: string | null;
+  reason: string | null;
+}
+
+/** What `POST /api/variants` sends (Req. 22.7). */
+export interface SaveVariantRequest {
+  name?: string | null;
+  baseConfigVersionId: string;
+  channels: ChannelConfig[];
+  origin?: string | null;
+}
+
+/** The saved variant as the API answers it (Req. 22.7). */
+export interface VariantDto {
+  id: string;
+  name: string;
+  baseConfigVersionId: string;
+  origin: string;
+  channels: ChannelConfig[];
+}

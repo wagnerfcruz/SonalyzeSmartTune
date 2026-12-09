@@ -389,6 +389,35 @@ public static partial class WizardEndpoints
         return PairCaptures(project, documents, roundId, midbass, profile, subByPoint, midByPoint, refusals);
     }
 
+    /// <summary>
+    /// The same side, read on the decision grid of <paramref name="junctionClass"/> and reporting the pairs it refused
+    /// into <paramref name="refusals"/>, so a route of another junction (the fine-tune tool's midbass↔mid or mid↔tweeter)
+    /// reads its plants on its own class's grid and explains what it could not use (Req. 13.12, 22.4).
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static BuiltSide BuildSide(
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        ChannelSetup sub,
+        ChannelSetup midbass,
+        DeviceProfile profile,
+        JunctionClass junctionClass,
+        List<SideRefusal> refusals)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(sub);
+        ArgumentNullException.ThrowIfNull(midbass);
+        ArgumentNullException.ThrowIfNull(junctionClass);
+        ArgumentNullException.ThrowIfNull(refusals);
+
+        var subByPoint = CapturesByPoint(documents, roundId, sub.ChannelId, refusals);
+        var midByPoint = CapturesByPoint(documents, roundId, midbass.ChannelId, refusals);
+
+        return PairCaptures(
+            project, documents, roundId, midbass, profile, subByPoint, midByPoint, refusals, junctionClass);
+    }
+
     private static BuiltSide PairCaptures(
         ProjectSnapshot project, IReadOnlyList<CaptureDocument> documents, string roundId, ChannelSetup midbass,
         DeviceProfile profile, Dictionary<string, CaptureDocument> subByPoint, Dictionary<string, CaptureDocument> midByPoint,
