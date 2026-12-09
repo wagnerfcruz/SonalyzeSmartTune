@@ -92,25 +92,25 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
   - [x] 3.4 Ligar o builder à API
     - `MeasurementSessionStore.BuildDisplayDto` e `AutoAlignmentService.BuildSystemCurves`/`ToPointArrays` passam a usar o `DisplayCurveBuilder`; `GET /api/measure/sessions?smoothing=` e `POST /api/analysis/curves` em `backend/Resonalyze.Api/Endpoints/AnalysisEndpoints.cs`; garantir que nenhuma decisão do motor leia curvas com Suavizacao_de_Exibicao
     - _Requirements: 5.9, 5.10, 5.13_
-  - [ ] 3.5 Escrever os testes de exemplo das curvas
+  - [x] 3.5 Escrever os testes de exemplo das curvas
     - Mapeamento dos códigos de suavização; coerência constante continua constante; JSON com `null`; `PhaseDetrendMs` perto de 2,5 ms para um atraso puro de 2,5 ms; curvas de sistema do `RunAutoAlign` na grade
     - _Requirements: 5.3, 5.6, 5.9, 5.13_
-  - [ ] 3.6 Escrever o teste de propriedade da grade e dos nulos
+  - [x] 3.6 Escrever o teste de propriedade da grade e dos nulos
     - **Property 5: Curvas na Grade_Log com nulos preservados**
     - **Validates: Requirements 5.1, 5.7, 5.8, 5.13, 5.14, 5.16**
-  - [ ] 3.7 Escrever o teste de propriedade da fase desembrulhada
+  - [x] 3.7 Escrever o teste de propriedade da fase desembrulhada
     - **Property 6: Fase desembrulhada contínua**
     - **Validates: Requirements 5.2, 5.15**
-  - [ ] 3.8 Escrever o teste de propriedade das quebras de embrulho no backend
+  - [x] 3.8 Escrever o teste de propriedade das quebras de embrulho no backend
     - **Property 7: Quebras de embrulho no backend**
     - **Validates: Requirements 5.4**
-  - [ ] 3.9 Escrever o teste de propriedade do group delay de atraso puro
+  - [x] 3.9 Escrever o teste de propriedade do group delay de atraso puro
     - **Property 8: Group delay de atraso puro**
     - **Validates: Requirements 5.5, 5.17**
-  - [ ] 3.10 Escrever o teste de propriedade da decimação do impulso
+  - [x] 3.10 Escrever o teste de propriedade da decimação do impulso
     - **Property 9: Decimação mín/máx do impulso**
     - **Validates: Requirements 5.12**
-  - [ ] 3.11 Escrever o teste de propriedade das médias de pontos
+  - [x] 3.11 Escrever o teste de propriedade das médias de pontos
     - **Property 10: Médias de pontos**
     - Rodar `dotnet test backend/Resonalyze.Tests` até ficar verde
     - **Validates: Requirements 5.11**
@@ -428,24 +428,24 @@ As tarefas são executadas em sequência estrita, sem paralelismo, porque vária
     - Arquivo `frontend/src/features/wizard/protocolProgress.test.ts`; rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 20.2, 20.3, 20.4**
 
-- [ ] 16. Marco D — Assistente: resultados e folha do STEG
-  - [ ] 16.1 Implementar a `DspSheet` com JSON e CSV
+- [x] 16. Marco D — Assistente: resultados e folha do STEG
+  - [x] 16.1 Implementar a `DspSheet` com JSON e CSV
     - `backend/Resonalyze.Tuning/Sheets/DspSheet.cs`, `DspSheetJson.cs` e `DspSheetCsv.cs` (cabeçalho fixo, separador `;`, ponto decimal e aspas quando necessário)
     - Gerar a folha a partir do resultado estruturado com intenção, preset atual, IDs de base/candidato, revisão do perfil, condição de medição, canais/grupos e métricas com unidade e motivo quando indisponíveis. Conservar VariantDocument.BaseConfigVersionId ao salvar variantes.
     - _Requirements: 21.5, 21.8, 21.9, 16.9, 21.10_
-  - [ ] 16.2 Implementar a exportação e a aplicação de candidatos na API
+  - [x] 16.2 Implementar a exportação e a aplicação de candidatos na API
     - `POST /api/wizard/export` (JSON, CSV e nova Versao_de_Configuracao) e `POST /api/wizard/apply-candidate` com `CandidateApplication` (HTTP 409 sem a confirmação de Salto_de_Ciclo)
     - _Requirements: 21.3, 21.7, 25.3_
-  - [ ] 16.3 Implementar as telas de resultados e da folha
+  - [x] 16.3 Implementar as telas de resultados e da folha
     - `ResultsStep.tsx` (crossovers top-3 com `AcousticChart`, `SubCandidatesPanel.tsx`, ganhos e diagnóstico), `CycleSkipConfirmDialog.tsx` e `SheetStep.tsx` (Folha_STEG com ms de duas casas e cm, 0°/180°, fase só quando verificada, crossover e ganho; Preset 1 e Preset 2 com a perda do motorista; exportar)
     - _Requirements: 2.10, 21.1, 21.2, 21.3, 21.4, 21.5, 21.6, 21.7_
-  - [ ] 16.4 Escrever os testes de exemplo dos resultados
+  - [x] 16.4 Escrever os testes de exemplo dos resultados
     - Formatação das linhas da folha (Vitest); exportação acrescenta `v{n+1}`; view models do top-3 e dos presets
     - _Requirements: 21.1, 21.2, 21.5, 21.6, 21.7_
-  - [ ] 16.5 Escrever o teste de propriedade da folha
+  - [x] 16.5 Escrever o teste de propriedade da folha
     - **Property 39: Ida e volta da Folha_STEG**
     - **Validates: Requirements 21.8, 21.9**
-  - [ ] 16.6 Escrever o teste de propriedade da confirmação de Salto_de_Ciclo
+  - [x] 16.6 Escrever o teste de propriedade da confirmação de Salto_de_Ciclo
     - **Property 45: Confirmação de Salto_de_Ciclo**
     - Rodar `dotnet test backend/Resonalyze.Tests` e `npm --prefix frontend test` até ficarem verdes
     - **Validates: Requirements 21.3, 25.3**
