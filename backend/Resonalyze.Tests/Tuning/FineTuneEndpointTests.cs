@@ -6,6 +6,7 @@ using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tests.Generators;
 using Resonalyze.Tuning;
+using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -164,6 +165,118 @@ public sealed class FineTuneEndpointTests
         JsonHttpResult<VariantDto> success = Assert.IsType<JsonHttpResult<VariantDto>>(result.Result);
         Assert.Equal("v0", success.Value!.BaseConfigVersionId);
         Assert.Equal("v0", Assert.Single(state.GetSnapshot().Variants).BaseConfigVersionId);
+    }
+
+    [Fact]
+    public void EvaluatingWithANegativeCursor_IsRefusedInsteadOfFallingBack()
+    {
+        // A cursor the user GAVE must be the one evaluated: a zero or negative frequency is refused rather than replaced
+        // by the crossing window's centre, which would show the metrics of a frequency nobody asked for (Req. 22.4).
+        WizardSessionState state = Project(crossing: true);
+
+        foreach (double cursor in new[] { 0.0, -70.0, double.NaN })
+        {
+            var result = FineTuneEndpoints.EvaluateJunction(
+                new EvaluateJunctionRequest(FrontShiftTicks: 100, CursorHz: cursor), state);
+
+            var problem = Assert.IsType<ProblemHttpResult>(result.Result);
+            Assert.Equal(StatusCodes.Status400BadRequest, problem.StatusCode);
+            Assert.Equal(FineTuneEndpoints.InvalidRequestCode, problem.ProblemDetails.Extensions[ApiProblems.CodeKey]);
+        }
+    }
+
+    [Fact]
+    public void EvaluatingWithoutACursor_ReadsTheCrossingWindow()
+    {
+        WizardSessionState state = Project(crossing: true);
+
+        var result = FineTuneEndpoints.EvaluateJunction(
+            new EvaluateJunctionRequest(FrontShiftTicks: 100), state);
+
+        JsonHttpResult<JunctionEvaluationDto> success = Assert.IsType<JsonHttpResult<JunctionEvaluationDto>>(result.Result);
+        double expected = Math.Sqrt(JunctionClass.Bass.CrossingWindow.Lo * JunctionClass.Bass.CrossingWindow.Hi);
+        Assert.Equal(expected, success.Value!.CursorHz, 6);
+    }
+
+    [Fact]
+    public void EvaluatingAVersionAfterTheRound_ReadsTheProjectsCurrentConfiguration()
+    {
+        // The round's captures belong to v0, but the tool must predict the car the user has NOW: with v1 as the current
+        // version, the evaluation reports v1 as its base and the plants' chain is the one v0 recorded (Req. 22.8).
+        WizardSessionState state = Project(crossing: true);
+        state.AppendConfigVersion(new ConfigVersion(
+            "v1", 1, ConfigKind.Manual, DateTimeOffset.UtcNow, "ajuste aplicado", null,
+            Array.AsReadOnly(new[]
+            {
+                new ChannelConfig("sub", 0, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
+                new ChannelConfig("mb-l", 1.2, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty),
+                new ChannelConfig("mb-r", 1.2, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
+            })));
+
+        var result = FineTuneEndpoints.EvaluateJunction(
+            new EvaluateJunctionRequest(FrontShiftTicks: 100, CursorHz: 70.0), state);
+
+        JsonHttpResult<JunctionEvaluationDto> success = Assert.IsType<JsonHttpResult<JunctionEvaluationDto>>(result.Result);
+        Assert.Equal("v1", success.Value!.Context.BaseConfigVersionId);
+        Assert.Equal(RoundId, success.Value.Context.RoundId);
+    }
+
+    [Fact]
+    public void SavingAVariantWithADelayBetweenSteps_IsRefused()
+    {
+        // Req. 22.1: a delay off the grid is refused, never snapped — the variant must record what the user dialled.
+        WizardSessionState state = Project();
+
+        var result = FineTuneEndpoints.SaveVariant(
+            new SaveVariantRequest(
+                BaseConfigVersionId: "v0",
+                Channels: new[]
+                {
+                    new ChannelConfig("mb-l", 1.374, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
+                }),
+            state);
+
+        var problem = Assert.IsType<ProblemHttpResult>(result.Result);
+        Assert.Equal(StatusCodes.Status400BadRequest, problem.StatusCode);
+        Assert.Equal(FineTuneEndpoints.InvalidConfigurationCode, problem.ProblemDetails.Extensions[ApiProblems.CodeKey]);
+        Assert.Empty(state.GetSnapshot().Variants);
+    }
+
+    [Fact]
+    public void SavingAVariantWithAGainOffTheGrid_IsRefused()
+    {
+        WizardSessionState state = Project();
+
+        var result = FineTuneEndpoints.SaveVariant(
+            new SaveVariantRequest(
+                BaseConfigVersionId: "v0",
+                Channels: new[]
+                {
+                    new ChannelConfig("sub", 0, false, 0.37, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
+                }),
+            state);
+
+        var problem = Assert.IsType<ProblemHttpResult>(result.Result);
+        Assert.Equal(StatusCodes.Status400BadRequest, problem.StatusCode);
+        Assert.Equal(FineTuneEndpoints.InvalidConfigurationCode, problem.ProblemDetails.Extensions[ApiProblems.CodeKey]);
+    }
+
+    [Fact]
+    public void SavingAVariantOnTheGrid_KeepsTheDialledDelay()
+    {
+        WizardSessionState state = Project();
+
+        var result = FineTuneEndpoints.SaveVariant(
+            new SaveVariantRequest(
+                BaseConfigVersionId: "v0",
+                Channels: new[]
+                {
+                    new ChannelConfig("mb-l", 1.37, false, 0, null, null, null, null, true, DeclaredPeqBank.ConfirmedEmpty)
+                }),
+            state);
+
+        JsonHttpResult<VariantDto> success = Assert.IsType<JsonHttpResult<VariantDto>>(result.Result);
+        Assert.Equal(1.37, Assert.Single(success.Value!.Channels).DelayMs, 9);
     }
 
     private static WizardSessionState Project(int midbassPeak = 3_000, bool crossing = false)

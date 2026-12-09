@@ -5,6 +5,7 @@ using Resonalyze.Tuning.Curves;
 using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Quality;
 using Resonalyze.Tuning.Sheets;
 using Resonalyze.Tuning.Wizard;
 
@@ -15,7 +16,14 @@ namespace Resonalyze.Tuning.Finetune;
 /// <param name="Samples">The impulse, t = 0 at the loopback reference.</param>
 /// <param name="SampleRateHz">Its rate.</param>
 /// <param name="PeakIndex">The capture's peak sample.</param>
-public sealed record WayImpulse(IReadOnlyList<double> Samples, int SampleRateHz, int PeakIndex);
+/// <param name="Declared">The chain the capture was taken through, reduced to the stages the capture still carries
+/// (Req. 11.12). The filtered IR divides it out before applying the configuration's own chain, so the view shows the
+/// arrival the configuration dials and not the round's chain applied twice. Null when there is nothing to remove.</param>
+public sealed record WayImpulse(
+    IReadOnlyList<double> Samples,
+    int SampleRateHz,
+    int PeakIndex,
+    DeclaredChain? Declared = null);
 
 /// <summary>The two ways' impulses at the point the fine-tune view draws (Req. 22.5). The lower way is the subwoofer and
 /// the upper way the midbass of the same side.</summary>
@@ -23,9 +31,10 @@ public sealed record WayImpulse(IReadOnlyList<double> Samples, int SampleRateHz,
 /// <param name="Upper">The upper way's impulse.</param>
 public sealed record FineTuneImpulses(WayImpulse Lower, WayImpulse Upper);
 
-/// <summary>What the fine-tune tool dials on the junction (Req. 22.1, 22.6): the front's delay relative to the subwoofer,
-/// the subwoofer's polarity and level, and a rotation only when the profile's own law is verified.</summary>
-/// <param name="FrontShiftTicks">The front's delay relative to the subwoofer, in device ticks; the sub is at 0.</param>
+/// <summary>What the fine-tune tool dials on the junction (Req. 22.1, 22.6): the front block's own delay, the subwoofer's
+/// polarity and level, and a rotation only when the profile's own law is verified.</summary>
+/// <param name="FrontShiftTicks">The front block's delay, in device ticks — the value the sheet's front channels carry,
+/// not an increment over them. The subwoofer sits at 0, so the front's delay relative to the sub is exactly this.</param>
 /// <param name="SubInvert">The subwoofer's polarity is inverted.</param>
 /// <param name="SubLevelDb">The subwoofer's level relative to the front, in dB.</param>
 /// <param name="RotationDegrees">The rotation dialled on the subwoofer; null or zero for none (Req. 22.6).</param>
@@ -279,10 +288,81 @@ public static class FineTuneEvaluator
     }
 
     /// <summary>
-    /// One way's IR_Filtrada (Req. 22.5): the capture's impulse through the configuration's own chain and then through a
-    /// zero-phase band-pass of <see cref="PassOctaves"/> around <paramref name="centerHz"/>, on the loopback-referenced
-    /// time axis, as (ms, % of the capture's peak) points. The chain moves the arrival, so the two ways' peaks show the
-    /// delay the configuration dials — which is the point of the view.
+    /// One way's capture with the chain it was taken through divided out (Req. 11.12): the record the way's own driver
+    /// and cabin produced, on the loopback-referenced time axis. This is the signal the tool aligns and predicts from —
+    /// the round's filters, gain and delay are removed once here and re-applied once by the configuration's own chain,
+    /// never twice. A capture with nothing declared comes back unchanged.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The rate is not positive.</exception>
+    public static double[] Deembed(WayImpulse impulse, DeviceProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(impulse);
+        ArgumentNullException.ThrowIfNull(profile);
+        if (impulse.SampleRateHz <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(impulse), impulse.SampleRateHz, "A taxa do impulso precisa ser positiva.");
+        }
+
+        int length = impulse.Samples.Count;
+        var samples = new double[length];
+        for (int i = 0; i < length; i++)
+        {
+            samples[i] = impulse.Samples[i];
+        }
+
+        if (length == 0 || impulse.Declared is not { } declaredChain || declaredChain.IsTransparent)
+        {
+            return samples;
+        }
+
+        Func<double, Complex> divisor = ChainSimulator.Response(
+            new ChannelChain(
+                HighPass: declaredChain.HighPass,
+                LowPass: declaredChain.LowPass,
+                PeqBank: declaredChain.PeqBank,
+                Invert: declaredChain.Invert,
+                GainDb: declaredChain.GainDb,
+                DelayMs: declaredChain.DelayMs,
+                RotationDegrees: declaredChain.RotationDegrees,
+                RotationReferenceHz: declaredChain.RotationReferenceHz,
+                AllPass: declaredChain.AllPass),
+            profile.Grid.ProcessorSampleRateHz, ChainSimulator.LawFor(profile),
+            ChainSimulator.BesselCornerScaleOf(profile));
+
+        var spectrum = new Complex[length];
+        for (int i = 0; i < length; i++)
+        {
+            spectrum[i] = new Complex(samples[i], 0.0);
+        }
+
+        Fourier.Forward(spectrum, FourierOptions.Matlab);
+        double binHz = (double)impulse.SampleRateHz / length;
+        int last = length / 2;
+        double floor = Math.Pow(10.0, ChainDeembedder.FloorDb / 20.0);
+        for (int i = 0; i < length; i++)
+        {
+            double hz = i <= last ? i * binHz : -(length - i) * binHz;
+            Complex value = divisor(hz);
+            spectrum[i] = value.Magnitude >= floor ? spectrum[i] / value : Complex.Zero;
+        }
+
+        Fourier.Inverse(spectrum, FourierOptions.Matlab);
+        for (int i = 0; i < length; i++)
+        {
+            samples[i] = spectrum[i].Real;
+        }
+
+        return samples;
+    }
+
+    /// <summary>
+    /// One way's IR_Filtrada (Req. 22.5): the capture with the chain it was taken through divided out (Req. 11.12), then
+    /// through the configuration's own chain, then through a zero-phase band-pass of <see cref="PassOctaves"/> around
+    /// <paramref name="centerHz"/>, on the loopback-referenced time axis, as (ms, % of the capture's peak) points. The
+    /// division is what makes the view show the arrival the configuration DIALS: without it the round's own filters,
+    /// gain and delay would be applied a second time on top of the ones the capture already recorded.
     /// </summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The cursor or the rate is not positive.</exception>
@@ -313,10 +393,14 @@ public static class FineTuneEvaluator
             chain, profile.Grid.ProcessorSampleRateHz, ChainSimulator.LawFor(profile),
             ChainSimulator.BesselCornerScaleOf(profile));
 
+        // The capture with its own chain divided out, computed ONCE by Deembed and then carried through the
+        // configuration's response: each electrical stage reaches the view exactly once.
+        double[] deembedded = Deembed(impulse, profile);
+
         var spectrum = new Complex[length];
         for (int i = 0; i < length; i++)
         {
-            spectrum[i] = new Complex(impulse.Samples[i], 0.0);
+            spectrum[i] = new Complex(deembedded[i], 0.0);
         }
 
         Fourier.Forward(spectrum, FourierOptions.Matlab);
@@ -334,7 +418,7 @@ public static class FineTuneEvaluator
         Fourier.Inverse(spectrum, FourierOptions.Matlab);
 
         int peakIndex = impulse.PeakIndex >= 0 && impulse.PeakIndex < length ? impulse.PeakIndex : 0;
-        double peakValue = Math.Abs(impulse.Samples[peakIndex]);
+        double peakValue = Math.Abs(deembedded[peakIndex]);
         double scale = peakValue > 0.0 ? 100.0 / peakValue : 0.0;
 
         var samples = new List<CurveValue>(length);

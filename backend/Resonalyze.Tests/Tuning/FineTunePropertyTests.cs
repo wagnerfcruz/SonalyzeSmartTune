@@ -52,10 +52,39 @@ public sealed class FineTunePropertyTests
             $"{sample}: vale do ajuste fino {evaluation.DipDb} dB contra {engine.MedianDipDb} dB do motor");
         Assert.Equal(engine.MeetsDipLimit, evaluation.MeetsDipLimit);
 
+        // Req. 22.8 names the predicted sum too: the curve the view plots must be the engine's own, point for point,
+        // including where it has no data. A sum shifted or emptied would fail here even with every metric intact.
+        AssertCurveMatches(engine.PredictedSumDb, evaluation.PredictedSumDb, $"{sample}: soma prevista");
+
         // The oracle, independent of both: the sum of the two simulated ways at one point, measured with the metrics'
         // own definitions, must land on the same readings within the same tolerance. The plants are band-pass ways with a
         // known crossover, so the junction is a real one.
         AssertIndependentOracle(request, sample, evaluation);
+    }
+
+    // Two curves of the same contract: same abscissae in the same order, same readings within the tolerance, and the
+    // same null points — a null the engine keeps must not be filled in, nor the other way round (Req. 22.8).
+    private static void AssertCurveMatches(
+        IReadOnlyList<Resonalyze.Tuning.Curves.CurveValue> expected,
+        IReadOnlyList<Resonalyze.Tuning.Curves.CurveValue> actual,
+        string what)
+    {
+        Assert.True(expected.Count == actual.Count, $"{what}: {actual.Count} pontos contra {expected.Count} do motor");
+        for (int i = 0; i < expected.Count; i++)
+        {
+            Assert.True(
+                Math.Abs(expected[i].X - actual[i].X) <= 1e-9,
+                $"{what}: a abscissa {i} é {actual[i].X} contra {expected[i].X}");
+            if (expected[i].Y is not { } expectedY)
+            {
+                Assert.True(actual[i].Y is null, $"{what}: o ponto {i} devia ser nulo e veio {actual[i].Y}");
+                continue;
+            }
+
+            Assert.True(
+                actual[i].Y is { } actualY && Math.Abs(expectedY - actualY) <= LossToleranceDb,
+                $"{what}: o ponto {i} é {actual[i].Y} dB contra {expectedY} dB do motor");
+        }
     }
 
     // The independent oracle: simulate the two ways' chains here, sum them, and read the Largura_30 and the loss from the
@@ -96,8 +125,20 @@ public sealed class FineTunePropertyTests
         int crossing = CommonCrossingColumn(points, JunctionClass.Bass);
         if (crossing < 0)
         {
-            // The ways do not cross: the evaluator reports the worst physical reading, and there is no width to compare.
+            // The ways do not cross anywhere in the window: the evaluator reports the WORST physical readings the metrics
+            // can take (width 0, loss and dip at the floor), and the sum it plots still comes from the first point, which
+            // the Property 41 check above already compared against the engine. All three readings are checked here, so a
+            // branch that silently skipped the loss would fail.
             Assert.Equal(0.0, evaluation.Width30Oct, 9);
+            Assert.True(
+                Math.Abs(evaluation.LossDb - Resonalyze.Tuning.Junctions.JunctionConstants.SumLossFloorDb) <= LossToleranceDb,
+                $"{sample}: sem cruzamento, a perda do avaliador {evaluation.LossDb} dB devia ser o piso " +
+                $"{Resonalyze.Tuning.Junctions.JunctionConstants.SumLossFloorDb} dB");
+            Assert.True(
+                Math.Abs(evaluation.DipDb - Resonalyze.Tuning.Junctions.JunctionConstants.SumLossFloorDb) <= LossToleranceDb,
+                $"{sample}: sem cruzamento, o vale do avaliador {evaluation.DipDb} dB devia ser o piso " +
+                $"{Resonalyze.Tuning.Junctions.JunctionConstants.SumLossFloorDb} dB");
+            Assert.NotEmpty(evaluation.PredictedSumDb);
             return;
         }
 

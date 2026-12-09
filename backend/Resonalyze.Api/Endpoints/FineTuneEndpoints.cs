@@ -192,16 +192,24 @@ public static class FineTuneEndpoints
         }
 
         // The cursor is the user's; without one the view reads the middle of the class's crossing window, the frequency
-        // the junction's own band is centred on.
-        double cursorHz = request.CursorHz is { } cursor && double.IsFinite(cursor) && cursor > 0.0
-            ? cursor
-            : Math.Sqrt(resolved.Junction.CrossingWindow.Lo * resolved.Junction.CrossingWindow.Hi);
+        // the junction's own band is centred on. A cursor that was GIVEN but is not a positive frequency is refused
+        // instead of being replaced by the default: the user would otherwise read the metrics of a frequency they did
+        // not ask for (Req. 22.4).
+        if (request.CursorHz is { } given && !(double.IsFinite(given) && given > 0.0))
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Cursor inválido", InvalidRequestCode,
+                "A frequência do cursor precisa ser um número positivo de hertz.");
+        }
+
+        double cursorHz = request.CursorHz
+            ?? Math.Sqrt(resolved.Junction.CrossingWindow.Lo * resolved.Junction.CrossingWindow.Hi);
 
         FineTuneImpulses? impulses = null;
         string pointId = request.PointId ?? resolved.DefaultPointId ?? "p1";
         if (request.IncludeFilteredIr)
         {
-            impulses = TryReadImpulses(documents, resolved, pointId, out string? impulseProblem);
+            impulses = TryReadImpulses(project, documents, resolved, pointId, out string? impulseProblem);
             if (impulses is null && impulseProblem is not null)
             {
                 return ApiProblems.Create(
@@ -223,7 +231,8 @@ public static class FineTuneEndpoints
                 pointId,
                 request.Intent,
                 request.PresetConfigVersionId,
-                resolved.BaseConfigVersionId,
+                // The base the evaluation derives from is the configuration it actually scored, not the round's raw v0.
+                resolved.ConfigVersionId,
                 request.CandidateId,
                 request.SolutionId,
                 impulses));
@@ -297,16 +306,21 @@ public static class FineTuneEndpoints
 
         IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
         string pointId = request.PointId ?? resolved.DefaultPointId ?? "p1";
-        if (TryReadImpulses(documents, resolved, pointId, out string? impulseProblem) is not { } impulses)
+        if (TryReadImpulses(project, documents, resolved, pointId, out string? impulseProblem) is not { } impulses)
         {
             return ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Sem impulsos", NoImpulseCode,
                 impulseProblem ?? "As capturas do sub e do midbass no ponto pedido não estão disponíveis.");
         }
 
+        // The correlation reads the ways as the drivers and the cabin produced them: the round's own chain is divided out
+        // first, so the delay it already carried is not mistaken for a difference between the ways. The value the tool
+        // dials is the front block's WHOLE delay, which is what the reading gives once the captures' own delays are gone.
+        double[] lower = FineTuneEvaluator.Deembed(impulses.Lower, snapshot.Profile);
+        double[] upper = FineTuneEvaluator.Deembed(impulses.Upper, snapshot.Profile);
+
         FineTuneAlignment alignment = FineTuneAligner.AlignAtCursor(
-            impulses.Lower.Samples, impulses.Upper.Samples, impulses.Lower.SampleRateHz, request.CursorHz,
-            snapshot.Profile.Grid);
+            lower, upper, impulses.Lower.SampleRateHz, request.CursorHz, snapshot.Profile.Grid);
 
         return TypedResults.Json(
             new AlignAtCursorDto(
@@ -374,11 +388,21 @@ public static class FineTuneEndpoints
                     $"O canal '{channel.ChannelId}' não existe no projeto.");
             }
 
-            GridResult<int> delay = grid.CheckDelayTicks(grid.ToDelayTicks(channel.DelayMs), channel.ChannelId);
+            GridResult<int> delay = CheckDialledDelay(channel.DelayMs, grid, channel.ChannelId);
             if (!delay.IsAccepted)
             {
                 return ApiProblems.Create(
                     StatusCodes.Status400BadRequest, "Delay fora da grade", InvalidConfigurationCode, delay.Message!);
+            }
+
+            if (!double.IsFinite(channel.GainDb) ||
+                Math.Abs(channel.GainDb - grid.QuantizeGainDb(channel.GainDb)) > 1e-9)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Ganho fora da grade", InvalidConfigurationCode,
+                    $"O ganho de {PtBr.Number(channel.GainDb, 2)} dB do canal '{channel.ChannelId}' não é um passo da " +
+                    $"grade de ganho do perfil ({PtBr.Number(grid.Gain.MinDb, 2)} dB a " +
+                    $"{PtBr.Number(grid.Gain.MaxDb, 2)} dB, passo de {PtBr.Number(grid.Gain.StepDb, 2)} dB).");
             }
 
             if (channel.RotationDegrees is { } degrees && degrees > 0.0 && !snapshot.Profile.CanProposeRotation)
@@ -388,7 +412,7 @@ public static class FineTuneEndpoints
                     "A lei de rotação deste perfil não está verificada; a variante não pode carregar uma rotação.");
             }
 
-            copied[i] = channel with { DelayMs = grid.DelayMs(grid.ToDelayTicks(channel.DelayMs)) };
+            copied[i] = channel with { DelayMs = grid.DelayMs(delay.Value) };
         }
 
         string name = string.IsNullOrWhiteSpace(request.Name) ? "Variante do ajuste fino" : request.Name.Trim();
@@ -433,6 +457,35 @@ public static class FineTuneEndpoints
         return id;
     }
 
+    /// <summary>
+    /// The delay a variant may record: a finite value that is EXACTLY a multiple of the device's step and inside its
+    /// range (Req. 22.1). A value between two steps is refused instead of being snapped, because a variant the tool
+    /// saved must be the configuration the user dialled — snapping would record a delay nobody chose.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="grid"/> is null.</exception>
+    private static GridResult<int> CheckDialledDelay(double delayMs, DeviceGrid grid, string channelId)
+    {
+        ArgumentNullException.ThrowIfNull(grid);
+        if (!double.IsFinite(delayMs))
+        {
+            return new GridResult<int>(
+                GridStatus.Rejected, 0, "DELAY_NOT_FINITE",
+                $"O delay do canal '{channelId}' precisa ser um número finito de milissegundos.");
+        }
+
+        double quotient = delayMs / grid.DelayStepMs;
+        double nearest = Math.Round(quotient);
+        if (Math.Abs(quotient - nearest) > 1e-6)
+        {
+            return new GridResult<int>(
+                GridStatus.Rejected, (int)Math.Clamp(nearest, int.MinValue, int.MaxValue), "DELAY_OFF_GRID",
+                $"O delay de {PtBr.Number(delayMs, 3)} ms do canal '{channelId}' não é um passo de " +
+                $"{PtBr.Number(grid.DelayStepMs, 2)} ms da grade do perfil.");
+        }
+
+        return grid.CheckDelayTicks((int)nearest, channelId);
+    }
+
     private static string Slug(string name)
     {
         var builder = new System.Text.StringBuilder(name.Length);
@@ -452,7 +505,8 @@ public static class FineTuneEndpoints
         return slug.Length == 0 ? "variante" : slug;
     }
 
-    // The round, the channels, the junction class and the point the fine-tune routes read.
+    // The round, the channels, the junction class, the point the fine-tune routes read and the configuration version
+    // being EVALUATED — the project's current one, not the round's raw v0.
     private sealed record Resolved(
         string RoundId,
         ChannelSetup Sub,
@@ -460,7 +514,7 @@ public static class FineTuneEndpoints
         ChannelSetup RightMidbass,
         JunctionClass Junction,
         string? DefaultPointId,
-        string? BaseConfigVersionId);
+        string? ConfigVersionId);
 
     private static bool TryResolve(
         EvaluateJunctionRequest request,
@@ -510,8 +564,13 @@ public static class FineTuneEndpoints
                       FirstCommonPoint(documents, roundId, sub.ChannelId, right.ChannelId);
         }
 
+        // The round's version is the one the CAPTURES were taken under; the version the tool EVALUATES is the project's
+        // current one, exactly like the diagnosis reads it (Req. 22.8). Reading the round's raw v0 would predict a car
+        // the user already changed, and would report a base version that is not the configuration under test.
+        string? configVersionId = snapshot.CurrentConfigVersion?.Id ?? project.ConfigVersionOfRound(roundId)?.Id;
+
         resolved = new Resolved(
-            roundId, sub, left, right, junction, pointId, project.ConfigVersionOfRound(roundId)?.Id);
+            roundId, sub, left, right, junction, pointId, configVersionId);
         return true;
     }
 
@@ -587,7 +646,10 @@ public static class FineTuneEndpoints
             return false;
         }
 
-        string? versionId = project.ConfigVersionOfRound(resolved.RoundId)?.Id;
+        // The configuration the tool EVALUATES: the project's current version, not the round's raw v0. The plants below
+        // come from the captures, which belong to the round; the filters, the delays and the delay budget belong to the
+        // configuration under test.
+        string? versionId = resolved.ConfigVersionId;
         ChannelConfig? subConfig = project.ChannelConfigFor(versionId, resolved.Sub.ChannelId);
         ChannelConfig? leftConfig = project.ChannelConfigFor(versionId, resolved.LeftMidbass.ChannelId);
         ChannelConfig? rightConfig = project.ChannelConfigFor(versionId, resolved.RightMidbass.ChannelId);
@@ -595,12 +657,16 @@ public static class FineTuneEndpoints
         solveRequest = new SubSolveRequest(
             Left: left.Side with
             {
-                SideDelayMs = leftConfig?.DelayMs ?? 0.0,
+                // The tool dials the front block's OWN delay — the number the control shows and the variant records —
+                // and the subwoofer sits at 0, so the whole of it is the relative front-to-sub delay. Handing the
+                // version's delay in here as well AND dialling it as the shift would count it twice and score a car the
+                // user does not have; the shift below is the only place the delay enters the simulation.
+                SideDelayMs = 0.0,
                 Filters = new MidbassFilters(leftConfig?.HighPass, leftConfig?.LowPass)
             },
             Right: right.Side with
             {
-                SideDelayMs = rightConfig?.DelayMs ?? 0.0,
+                SideDelayMs = 0.0,
                 Filters = new MidbassFilters(rightConfig?.HighPass, rightConfig?.LowPass)
             },
             Filters: new SubFilters(
@@ -610,15 +676,23 @@ public static class FineTuneEndpoints
                 MidbassLowPass: leftConfig?.LowPass,
                 SubLevelHighDb: profile.Grid.Gain.MaxDb),
             Profile: profile,
-            Front: new FrontBlock(LargestFrontDelayMs(project, versionId, resolved.Sub.ChannelId)),
+            // The front block's budget is the dialled delay itself, so the request carries none: the engine's ceiling
+            // check then reads the value the user dialled against the device's own limit (Req. 14.1, 14.6).
+            Front: new FrontBlock(LargestInternalDelayMs: 0.0),
             JunctionClass: resolved.Junction,
             TopN: 1);
         return true;
     }
 
     // The two ways' impulses at one point, decoded from the round's captures; null with the reason when a way is missing.
+    // Each way carries the chain its capture was taken through, reduced to the stages the capture still has, so the
+    // filtered IR can divide it out before applying the configuration's own chain (Req. 11.12, 22.5).
     private static FineTuneImpulses? TryReadImpulses(
-        IReadOnlyList<CaptureDocument> documents, Resolved resolved, string pointId, out string? problem)
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        Resolved resolved,
+        string pointId,
+        out string? problem)
     {
         problem = null;
         CaptureDocument? sub = CaptureAt(documents, resolved.RoundId, resolved.Sub.ChannelId, pointId);
@@ -641,8 +715,12 @@ public static class FineTuneEndpoints
             }
 
             return new FineTuneImpulses(
-                new WayImpulse(Array.AsReadOnly(subSamples), sub.SampleRateHz, sub.PeakIndex),
-                new WayImpulse(Array.AsReadOnly(leftSamples), left.SampleRateHz, left.PeakIndex));
+                new WayImpulse(
+                    Array.AsReadOnly(subSamples), sub.SampleRateHz, sub.PeakIndex,
+                    project.ResidualChainFor(resolved.RoundId, sub.ChannelId, sub.Id, documents)),
+                new WayImpulse(
+                    Array.AsReadOnly(leftSamples), left.SampleRateHz, left.PeakIndex,
+                    project.ResidualChainFor(resolved.RoundId, left.ChannelId, left.Id, documents)));
         }
         catch (FormatException)
         {
@@ -701,26 +779,6 @@ public static class FineTuneEndpoints
         }
 
         return null;
-    }
-
-    private static double LargestFrontDelayMs(ProjectSnapshot project, string? versionId, string subwooferChannelId)
-    {
-        double largest = 0.0;
-        foreach (ChannelSetup channel in project.Car.Channels)
-        {
-            if (channel.Role == ChannelRole.Subwoofer ||
-                string.Equals(channel.ChannelId, subwooferChannelId, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (project.ChannelConfigFor(versionId, channel.ChannelId) is { } config && config.DelayMs > largest)
-            {
-                largest = config.DelayMs;
-            }
-        }
-
-        return largest;
     }
 
     private static ChannelSetup? Resolve(

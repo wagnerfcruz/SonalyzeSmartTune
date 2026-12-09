@@ -257,6 +257,36 @@ public sealed class FineTuneExampleTests
         Assert.Equal(1.5, peakShifted - peakAtZero, 1);
     }
 
+    [Fact]
+    public void TheFilteredIr_DividesOutTheChainTheCaptureWasTakenThrough()
+    {
+        // Req. 11.12, 22.5: a capture already carries the round's own delay, gain and filters. The view must show the
+        // arrival the CONFIGURATION dials, so the declared chain is divided out before the configuration's chain is
+        // applied — once each. A declared 2,0 ms delay with nothing else, at the configuration's own 0 ms, must put the
+        // upper way's peak where the de-embedded record's arrival is, not 2 ms after it.
+        double[] midImpulse = BandImpulse(peakIndex: 2_000, lowPassHz: 2_000.0, highPassHz: 60.0);
+        double[] subImpulse = BandImpulse(peakIndex: 2_000, lowPassHz: 200.0, highPassHz: 20.0);
+
+        var undeclared = new FineTuneImpulses(
+            new WayImpulse(Array.AsReadOnly(subImpulse), Rate, 2_000),
+            new WayImpulse(Array.AsReadOnly(midImpulse), Rate, 2_000));
+        var declared = new FineTuneImpulses(
+            new WayImpulse(Array.AsReadOnly(subImpulse), Rate, 2_000),
+            new WayImpulse(
+                Array.AsReadOnly(midImpulse), Rate, 2_000,
+                DeclaredChain.Transparent with { DelayMs = 2.0 }));
+
+        SubSolveRequest request = SyntheticJunction.Request(subLpHz: 80.0, midHpHz: 80.0);
+        double withoutDivision = PeakMs(FineTuneEvaluator.Evaluate(
+            Inputs(request, frontShiftTicks: 0, cursorHz: 80.0, impulses: undeclared)).UpperFilteredIr);
+        double withDivision = PeakMs(FineTuneEvaluator.Evaluate(
+            Inputs(request, frontShiftTicks: 0, cursorHz: 80.0, impulses: declared)).UpperFilteredIr);
+
+        // The undeclared way keeps the record as it is; the declared one has its 2 ms removed, so its peak comes EARLIER
+        // by exactly that delay. Applying the chain a second time would move it the other way.
+        Assert.Equal(2.0, withoutDivision - withDivision, 1);
+    }
+
     private static double PeakMs(IReadOnlyList<Resonalyze.Tuning.Curves.CurveValue> curve)
     {
         double best = double.NaN;
