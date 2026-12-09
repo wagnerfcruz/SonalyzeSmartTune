@@ -70,7 +70,10 @@ public static class DspSheetBuilder
             new SheetCondition(roundId, conditionPoint, null, "soma prevista na junção"),
             Metrics(preset, profile));
 
-        return new DspSheet(context, Array.AsReadOnly(rows.OrderBy(row => row.ChannelId, StringComparer.Ordinal).ToArray()));
+        IReadOnlyList<DspSheetRow> orderedRows =
+            Array.AsReadOnly(rows.OrderBy(row => row.ChannelId, StringComparer.Ordinal).ToArray());
+        return new DspSheet(context with { Metrics = WithPhaseReadings(context.Metrics, orderedRows, profile) },
+            orderedRows);
     }
 
     /// <summary>A stable id for the candidate a preset was built from: the solution id and the preset's kind, so the same
@@ -163,7 +166,12 @@ public static class DspSheetBuilder
             rows.Add(row with { DelayMs = profile.Grid.DelayMs(ticks), DelayCm = profile.Grid.DelayCm(ticks) });
         }
 
-        return new DspSheet(context, Array.AsReadOnly(rows.OrderBy(row => row.ChannelId, StringComparer.Ordinal).ToArray()));
+        IReadOnlyList<DspSheetRow> orderedRows =
+            Array.AsReadOnly(rows.OrderBy(row => row.ChannelId, StringComparer.Ordinal).ToArray());
+        // The applied candidate may have put a rotation or an all-pass on the subwoofer's line, so the metrics are
+        // re-derived from the rows the sheet actually carries rather than inherited from the preset's (Req. 21.5, 21.10).
+        return new DspSheet(context with { Metrics = WithPhaseReadings(context.Metrics, orderedRows, profile) },
+            orderedRows);
     }
 
     /// <summary>The stable id of the candidate at <paramref name="rank"/>, as the application route accepts it.</summary>
@@ -251,7 +259,9 @@ public static class DspSheetBuilder
         }
 
         // The phase controls are shown only when the profile's own laws are verified (Req. 21.5); the metric says why the
-        // sheet carries none instead of inventing a value.
+        // sheet carries none instead of inventing a value. The readings themselves are derived from the rows the sheet
+        // actually carries, so a rotation or all-pass an applied candidate put on the subwoofer's line is reported as a
+        // reading rather than as "nothing was proposed" — see WithPhaseReadings.
         metrics.Add(SheetMetric.Unavailable(
             RotationKey, "Rotação de fase", "graus",
             profile.CanProposeRotation
@@ -266,5 +276,83 @@ public static class DspSheetBuilder
             profile.CanProposeAllPass ? SheetMetric.NotProposedCode : SheetMetric.LawNotVerifiedCode));
 
         return Array.AsReadOnly(metrics.ToArray());
+    }
+
+    /// <summary>
+    /// The same metrics, with the phase readings taken from the sheet's own rows (Req. 21.5, 21.10). A sheet whose
+    /// subwoofer line carries a rotation or an all-pass must report that value: the files and the DTO would otherwise
+    /// tell the user that nothing was proposed while the line they dial asks for a rotation or an all-pass.
+    /// </summary>
+    /// <remarks>
+    /// The reading is the first row that carries the control, in the sheet's channel-id order, which is the order both
+    /// formats write. A law the profile does not verify keeps its "not verified" metric even if a row somehow carried a
+    /// value: <see cref="Build"/> never writes one, and a value that did reach the rows would be a defect to report, not
+    /// a reading to advertise. When no row carries the control the metric is left exactly as
+    /// <see cref="Metrics"/> wrote it, so "verified but nothing proposed" keeps its own code.
+    /// </remarks>
+    /// <param name="metrics">The preset's metrics, as <see cref="Metrics"/> returned them.</param>
+    /// <param name="rows">The rows of the sheet those metrics describe.</param>
+    /// <param name="profile">The device profile.</param>
+    public static IReadOnlyList<SheetMetric> WithPhaseReadings(
+        IReadOnlyList<SheetMetric> metrics, IReadOnlyList<DspSheetRow> rows, DeviceProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(metrics);
+        ArgumentNullException.ThrowIfNull(rows);
+        ArgumentNullException.ThrowIfNull(profile);
+
+        IReadOnlyList<SheetMetric> replaced = ReplaceRotation(metrics, rows, profile);
+        return ReplaceAllPass(replaced, rows, profile);
+    }
+
+    private static IReadOnlyList<SheetMetric> ReplaceRotation(
+        IReadOnlyList<SheetMetric> metrics, IReadOnlyList<DspSheetRow> rows, DeviceProfile profile)
+    {
+        if (!profile.CanProposeRotation)
+        {
+            return metrics;
+        }
+
+        DspSheetRow? carrier = rows.FirstOrDefault(row => row.RotationDegrees is { } rotation &&
+                                                          double.IsFinite(rotation));
+        if (carrier is null)
+        {
+            return metrics;
+        }
+
+        return Replace(metrics, SheetMetric.Read(
+            RotationKey, "Rotação de fase", "graus", carrier.RotationDegrees!.Value));
+    }
+
+    private static IReadOnlyList<SheetMetric> ReplaceAllPass(
+        IReadOnlyList<SheetMetric> metrics, IReadOnlyList<DspSheetRow> rows, DeviceProfile profile)
+    {
+        if (!profile.CanProposeAllPass)
+        {
+            return metrics;
+        }
+
+        DspSheetRow? carrier = rows.FirstOrDefault(row => row.AllPass is not null);
+        if (carrier is null)
+        {
+            return metrics;
+        }
+
+        // The all-pass is dimensionless, so its reading is the order the user dials; the frequency and the Q are on the
+        // row itself, where the sheet writes them.
+        return Replace(metrics, SheetMetric.Read(
+            AllPassKey, "All-pass", null, carrier.AllPass!.Order));
+    }
+
+    private static IReadOnlyList<SheetMetric> Replace(IReadOnlyList<SheetMetric> metrics, SheetMetric replacement)
+    {
+        var result = new SheetMetric[metrics.Count];
+        for (int i = 0; i < metrics.Count; i++)
+        {
+            result[i] = string.Equals(metrics[i].Key, replacement.Key, StringComparison.Ordinal)
+                ? replacement
+                : metrics[i];
+        }
+
+        return Array.AsReadOnly(result);
     }
 }

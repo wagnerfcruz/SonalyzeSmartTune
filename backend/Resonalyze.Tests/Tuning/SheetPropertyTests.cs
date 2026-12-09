@@ -1,6 +1,7 @@
 using FsCheck.Xunit;
 using Resonalyze.Tests.Generators;
 using Resonalyze.Tuning;
+using Resonalyze.Api.Endpoints;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
@@ -202,6 +203,120 @@ public sealed class SheetPropertyTests
     }
 
     [Fact]
+    public void AnAppliedCandidatesRotationIsReportedAsAReadingAndNotAsNothingProposed()
+    {
+        // Req. 21.5, 21.10: the metrics describe the sheet that is actually exported. An applied candidate that puts a
+        // rotation on the subwoofer's line must report that rotation; saying "nothing was proposed" while the line the
+        // user dials asks for a rotation is the inconsistency the audit found.
+        DeviceProfile profile = VerifiedPhaseProfile();
+        Preset preset = PresetWith(
+            new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0),
+            [new JunctionReport("sub-midbass", "Sub ↔ midbass", Score(), 80.0, 3, PowerSumDb: null)]);
+        WizardSolution solution = Solution(preset) with
+        {
+            SubCandidates = [Candidate(0, rotation: null, allPass: null), Candidate(276, rotation: 15.0, allPass: null)]
+        };
+
+        DspSheet sheet = DspSheetBuilder.Applied(
+            solution, PresetKind.Driver, profile, "r1", solution.SubCandidates[1], rank: 2, Car())!;
+
+        // The row really carries the rotation, and the metric reports the same value.
+        DspSheetRow sub = sheet.Rows.Single(row => row.ChannelId == "sub");
+        Assert.Equal(15.0, sub.RotationDegrees);
+
+        SheetMetric rotation = sheet.Context.Metric(DspSheetBuilder.RotationKey)!;
+        Assert.True(rotation.IsAvailable);
+        Assert.Equal(15.0, rotation.Value);
+        Assert.Null(rotation.ReasonCode);
+        Assert.Equal("15 graus", rotation.Display());
+
+        // The all-pass was not proposed, so its metric keeps saying so — the two controls are independent.
+        SheetMetric allPass = sheet.Context.Metric(DspSheetBuilder.AllPassKey)!;
+        Assert.False(allPass.IsAvailable);
+        Assert.Equal(SheetMetric.NotProposedCode, allPass.ReasonCode);
+
+        // Both files and the DTO carry the same state as the line.
+        Assert.Equal(15.0, DspSheetJson.Read(DspSheetJson.Write(sheet))
+            .Context.Metric(DspSheetBuilder.RotationKey)!.Value);
+        Assert.Equal(15.0, DspSheetCsv.Read(DspSheetCsv.Write(sheet))
+            .Context.Metric(DspSheetBuilder.RotationKey)!.Value);
+        Assert.Equal(15.0, WizardEndpoints.ToSheetDto(sheet)
+            .Context.Metrics.Single(metric => metric.Key == DspSheetBuilder.RotationKey).Value);
+    }
+
+    [Fact]
+    public void AnAppliedCandidatesAllPassIsReportedAsAReading()
+    {
+        DeviceProfile profile = VerifiedPhaseProfile();
+        Preset preset = PresetWith(
+            new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0),
+            [new JunctionReport("sub-midbass", "Sub ↔ midbass", Score(), 80.0, 3, PowerSumDb: null)]);
+        WizardSolution solution = Solution(preset) with
+        {
+            SubCandidates = [Candidate(0, rotation: null, allPass: null),
+                Candidate(276, rotation: null, allPass: new AllPassSetting(2, 80, 0.707))]
+        };
+
+        DspSheet sheet = DspSheetBuilder.Applied(
+            solution, PresetKind.Driver, profile, "r1", solution.SubCandidates[1], rank: 2, Car())!;
+
+        Assert.NotNull(sheet.Rows.Single(row => row.ChannelId == "sub").AllPass);
+        SheetMetric allPass = sheet.Context.Metric(DspSheetBuilder.AllPassKey)!;
+        Assert.True(allPass.IsAvailable);
+        Assert.Equal(2.0, allPass.Value);
+        Assert.Null(allPass.ReasonCode);
+
+        // The rotation was not proposed, so it keeps its own code.
+        Assert.Equal(SheetMetric.NotProposedCode, sheet.Context.Metric(DspSheetBuilder.RotationKey)!.ReasonCode);
+    }
+
+    [Fact]
+    public void TheAmbosPresetReportsThePhaseControlsItsOwnRowsCarry()
+    {
+        // The "Ambos" preset is built from the same candidate, so its sheet must report the same phase readings as the
+        // driver's — the metrics follow the rows of the preset being exported, not the driver's.
+        DeviceProfile profile = VerifiedPhaseProfile();
+        Preset driver = PresetWith(
+            new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0),
+            [new JunctionReport("sub-midbass", "Sub ↔ midbass", Score(), 80.0, 3, PowerSumDb: null)]);
+        Preset both = new(
+            PresetKind.Both,
+            [new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0)],
+            [new JunctionReport("sub-midbass", "Sub ↔ midbass", Score(), 80.0, 3, PowerSumDb: null)],
+            null);
+        WizardSolution solution = Solution(driver) with
+        {
+            Presets = [driver, both],
+            SubCandidates = [Candidate(0, rotation: null, allPass: null), Candidate(276, rotation: 15.0, allPass: null)]
+        };
+
+        DspSheet sheet = DspSheetBuilder.Applied(
+            solution, PresetKind.Both, profile, "r1", solution.SubCandidates[1], rank: 2, Car())!;
+
+        Assert.Equal(PresetKind.Both, solution.PresetOf(PresetKind.Both)!.Kind);
+        Assert.Equal(15.0, sheet.Rows.Single(row => row.ChannelId == "sub").RotationDegrees);
+        Assert.Equal(15.0, sheet.Context.Metric(DspSheetBuilder.RotationKey)!.Value);
+    }
+
+    [Fact]
+    public void AnUnverifiedLawKeepsItsOwnCodeEvenWhenTheRowCarriesAValue()
+    {
+        // The STEG's rotation law is unverified, so Build never writes a rotation into the sheet. A row that somehow
+        // carried one would be a defect to report, not a reading to advertise: the metric keeps saying the law is not
+        // verified, which is what the user must see before dialling anything.
+        var profile = DeviceProfile.FromPreset("steg-ss-dsp12");
+        Assert.False(profile.CanProposeRotation);
+
+        Preset preset = PresetWith(new SheetRow("sub", "Sub", 0.0, 0.0, false, 15.0, null, null, null, 0.0));
+        DspSheet sheet = DspSheetBuilder.Build(Solution(preset), PresetKind.Driver, profile, "r1")!;
+
+        Assert.Null(sheet.Rows.Single(row => row.ChannelId == "sub").RotationDegrees);
+        SheetMetric rotation = sheet.Context.Metric(DspSheetBuilder.RotationKey)!;
+        Assert.False(rotation.IsAvailable);
+        Assert.Equal(SheetMetric.LawNotVerifiedCode, rotation.ReasonCode);
+    }
+
+    [Fact]
     public void AVerifiedLawThatProposedNothingIsNotReportedAsUnverified()
     {
         // Req. 21.5: the "não verificada" mark means the PROFILE's law is unverified. A profile whose law IS verified but
@@ -295,4 +410,61 @@ public sealed class SheetPropertyTests
             PresetIntent.NewTuning,
             null,
             "v0");
+
+    /// <summary>The STEG with both phase laws verified, so the sheet may carry the controls.</summary>
+    private static DeviceProfile VerifiedPhaseProfile() => DeviceProfile.FromPreset("steg-ss-dsp12")
+        .WithFingerprint(
+            DeviceFactKeys.RotationLaw,
+            new RotationLawFact(RotationLawKind.AllPassAtReference, 2, 1.0, RotationReference.ChannelCrossover, null),
+            new FitError(MagnitudeRmsDb: 0.4, MagnitudeMaxDb: 1.2, PhaseRmsDeg: 4.0, PhaseMaxDeg: 9.0))
+        .WithFingerprint(
+            DeviceFactKeys.AllPassLaw,
+            new AllPassLawFact(2, 0.707, 1.0),
+            new FitError(MagnitudeRmsDb: 0.4, MagnitudeMaxDb: 1.2, PhaseRmsDeg: 4.0, PhaseMaxDeg: 9.0));
+
+    /// <summary>A car with one subwoofer, so the applied candidate's controls land on its row.</summary>
+    private static CarSetup Car() => new(
+        ListeningPosition.Driver,
+        SteeringSide.Lhd,
+        Array.AsReadOnly(new[]
+        {
+            new ChannelSetup("sub", "Sub", 4, ChannelRole.Subwoofer, ChannelSide.Mono, 250.0),
+            new ChannelSetup("mb-l", "MB L", 2, ChannelRole.Midbass, ChannelSide.Left, 95.0)
+        }));
+
+    private static JunctionScore Score() => new(0.25, 0.8, 0.9, -2.5, -1.5, -1.0, true, -20.0, 80.0, []);
+
+    /// <summary>A subwoofer candidate with the phase controls the test wants on the sub's row.</summary>
+    private static SubCandidate Candidate(int shiftTicks, double? rotation, AllPassSetting? allPass) => new(
+        shiftTicks,
+        shiftTicks * 0.01,
+        shiftTicks * 0.01 * 34.32,
+        false,
+        0.0,
+        -3.0,
+        -1.5,
+        0.25,
+        0.8,
+        0.9,
+        -2.5,
+        -1.5,
+        -1.0,
+        true,
+        -20.0,
+        80.0,
+        0.05,
+        0.01,
+        0.08,
+        null,
+        [],
+        0.0,
+        null,
+        [],
+        0.0,
+        0.0,
+        rotation,
+        0.0,
+        allPass,
+        0.0,
+        []);
 }
