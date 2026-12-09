@@ -1,0 +1,512 @@
+{
+  "formatVersion": 1,
+  "subject": "Carro sintético da auditoria — rodada round-solve",
+  "status": "Failed",
+  "profileRevision": "preset:steg-ss-dsp12",
+  "baseConfigVersionId": "v0",
+  "candidateId": null,
+  "condition": {
+    "roundId": "round-solve",
+    "pointId": "p1–p9",
+    "channelOrGroupId": null,
+    "quantity": "auditoria da configuração atual"
+  },
+  "sections": [
+    {
+      "key": "summability",
+      "title": "Regra de somabilidade das capturas",
+      "status": "Passed",
+      "items": [
+        {
+          "key": "sub-midbass.left",
+          "label": "Sub e MB L",
+          "unit": "pontos",
+          "value": 9,
+          "reason": null,
+          "reasonCode": null,
+          "display": "9 pontos",
+          "detail": "Capturas da mesma rodada, da mesma versão, na taxa de 48000 Hz e com referência de loopback, em 9 ponto(s): a soma é permitida.",
+          "action": null
+        },
+        {
+          "key": "sub-midbass.right",
+          "label": "Sub e MB R",
+          "unit": "pontos",
+          "value": 9,
+          "reason": null,
+          "reasonCode": null,
+          "display": "9 pontos",
+          "detail": "Capturas da mesma rodada, da mesma versão, na taxa de 48000 Hz e com referência de loopback, em 9 ponto(s): a soma é permitida.",
+          "action": null
+        },
+        {
+          "key": "midbass-midrange.left",
+          "label": "MB L e MID L",
+          "unit": "pontos",
+          "value": 9,
+          "reason": null,
+          "reasonCode": null,
+          "display": "9 pontos",
+          "detail": "Capturas da mesma rodada, da mesma versão, na taxa de 48000 Hz e com referência de loopback, em 9 ponto(s): a soma é permitida.",
+          "action": null
+        },
+        {
+          "key": "midbass-midrange.right",
+          "label": "MB R e MID R",
+          "unit": "pontos",
+          "value": 9,
+          "reason": null,
+          "reasonCode": null,
+          "display": "9 pontos",
+          "detail": "Capturas da mesma rodada, da mesma versão, na taxa de 48000 Hz e com referência de loopback, em 9 ponto(s): a soma é permitida.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.left",
+          "label": "MID L e TW L",
+          "unit": "pontos",
+          "value": 9,
+          "reason": null,
+          "reasonCode": null,
+          "display": "9 pontos",
+          "detail": "Capturas da mesma rodada, da mesma versão, na taxa de 48000 Hz e com referência de loopback, em 9 ponto(s): a soma é permitida.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.right",
+          "label": "MID R e TW R",
+          "unit": "pontos",
+          "value": 9,
+          "reason": null,
+          "reasonCode": null,
+          "display": "9 pontos",
+          "detail": "Capturas da mesma rodada, da mesma versão, na taxa de 48000 Hz e com referência de loopback, em 9 ponto(s): a soma é permitida.",
+          "action": null
+        }
+      ]
+    },
+    {
+      "key": "junction-loss",
+      "title": "Perda de soma e vale por junção",
+      "status": "Failed",
+      "items": [
+        {
+          "key": "sub-midbass.loss",
+          "label": "Subwoofer e midbass — perda de soma",
+          "unit": "dB",
+          "value": -9.861567021121877,
+          "reason": null,
+          "reasonCode": null,
+          "display": "-9.86 dB",
+          "detail": "Pior caso nas duas laterais e em todos os pontos, no cruzamento de 85 Hz.",
+          "action": null
+        },
+        {
+          "key": "sub-midbass.dip",
+          "label": "Subwoofer e midbass — vale",
+          "unit": "dB",
+          "value": -8.267068125535598,
+          "reason": null,
+          "reasonCode": null,
+          "display": "-8.27 dB",
+          "detail": "Vale mediano contra o limite de -3,5 dB.",
+          "action": "Ajuste o atraso e o cruzamento da junção até o vale voltar acima do limite."
+        },
+        {
+          "key": "midbass-midrange.loss",
+          "label": "Midbass e midrange — perda de soma",
+          "unit": "dB",
+          "value": -6.4095492620079,
+          "reason": null,
+          "reasonCode": null,
+          "display": "-6.41 dB",
+          "detail": "Pior caso nas duas laterais e em todos os pontos, no cruzamento de 395 Hz.",
+          "action": null
+        },
+        {
+          "key": "midbass-midrange.dip",
+          "label": "Midbass e midrange — vale",
+          "unit": "dB",
+          "value": 0.312055055693925,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.31 dB",
+          "detail": "Vale mediano contra o limite de -3,5 dB.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.loss",
+          "label": "Midrange e tweeter — perda de soma",
+          "unit": "dB",
+          "value": -2.948040326274383,
+          "reason": null,
+          "reasonCode": null,
+          "display": "-2.95 dB",
+          "detail": "Pior caso nas duas laterais e em todos os pontos, no cruzamento de 2956 Hz.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.dip",
+          "label": "Midrange e tweeter — vale",
+          "unit": "dB",
+          "value": -36.39536293466222,
+          "reason": null,
+          "reasonCode": null,
+          "display": "-36.40 dB",
+          "detail": "Vale mediano contra o limite de -3,5 dB.",
+          "action": "Ajuste o atraso e o cruzamento da junção até o vale voltar acima do limite."
+        }
+      ]
+    },
+    {
+      "key": "junction-polarity",
+      "title": "Polaridade por junção",
+      "status": "Passed",
+      "items": [
+        {
+          "key": "sub-midbass.polarity.midbass",
+          "label": "Subwoofer e midbass — polaridade de midbass",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de midbass usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
+          "key": "sub-midbass.polarity",
+          "label": "Subwoofer e midbass — polaridade",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas vias somam em fase na junção, com 0° entre as polaridades ajustadas.",
+          "action": null
+        },
+        {
+          "key": "midbass-midrange.polarity.midbass",
+          "label": "Midbass e midrange — polaridade de midbass",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de midbass usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
+          "key": "midbass-midrange.polarity.midrange",
+          "label": "Midbass e midrange — polaridade de midrange",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de midrange usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
+          "key": "midbass-midrange.polarity",
+          "label": "Midbass e midrange — polaridade",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas vias somam em fase na junção, com 0° entre as polaridades ajustadas.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.polarity.midrange",
+          "label": "Midrange e tweeter — polaridade de midrange",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de midrange usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.polarity.tweeter",
+          "label": "Midrange e tweeter — polaridade de tweeter",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas laterais de tweeter usam a mesma polaridade, de 0°.",
+          "action": null
+        },
+        {
+          "key": "midrange-tweeter.polarity",
+          "label": "Midrange e tweeter — polaridade",
+          "unit": "graus",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 graus",
+          "detail": "As duas vias somam em fase na junção, com 0° entre as polaridades ajustadas.",
+          "action": null
+        }
+      ]
+    },
+    {
+      "key": "cycle-skip",
+      "title": "Salto de ciclo do subwoofer",
+      "status": "Passed",
+      "items": [
+        {
+          "key": "sub.cycleSkip",
+          "label": "Subwoofer — salto de ciclo",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "O atraso ajustado difere do melhor candidato em 0,00 ms, fora de um salto de ciclo inteiro, no cruzamento de 85 Hz.",
+          "action": null
+        }
+      ]
+    },
+    {
+      "key": "lr-symmetry",
+      "title": "Simetria esquerda/direita",
+      "status": "Failed",
+      "items": [
+        {
+          "key": "lr.midbass.crossover",
+          "label": "MB L e MB R — crossover",
+          "unit": "divergências",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 divergências",
+          "detail": "As duas laterais usam o mesmo crossover: passa-altas Butterworth 24 dB/oct a 80 Hz e passa-baixas Linkwitz-Riley 24 dB/oct a 400 Hz.",
+          "action": null
+        },
+        {
+          "key": "lr.midbass",
+          "label": "MB L e MB R",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "A regra pede delay_L − delay_R = −(chegada_L − chegada_R) = 1,94 ms, com tolerância de 0,10 ms; a folha ajusta 0,00 ms, uma diferença de -1,94 ms.",
+          "action": "Ajuste o atraso da lateral até a diferença L−R ficar em 1,94 ms."
+        },
+        {
+          "key": "lr.midrange.crossover",
+          "label": "MID L e MID R — crossover",
+          "unit": "divergências",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 divergências",
+          "detail": "As duas laterais usam o mesmo crossover: passa-altas Linkwitz-Riley 24 dB/oct a 400 Hz e passa-baixas Linkwitz-Riley 24 dB/oct a 3000 Hz.",
+          "action": null
+        },
+        {
+          "key": "lr.midrange",
+          "label": "MID L e MID R",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "A regra pede delay_L − delay_R = −(chegada_L − chegada_R) = 1,48 ms, com tolerância de 0,10 ms; a folha ajusta 0,00 ms, uma diferença de -1,48 ms.",
+          "action": "Ajuste o atraso da lateral até a diferença L−R ficar em 1,48 ms."
+        },
+        {
+          "key": "lr.tweeter.crossover",
+          "label": "TW L e TW R — crossover",
+          "unit": "divergências",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0 divergências",
+          "detail": "As duas laterais usam o mesmo crossover: passa-altas Linkwitz-Riley 24 dB/oct a 3000 Hz e passa-baixas sem filtro.",
+          "action": null
+        },
+        {
+          "key": "lr.tweeter",
+          "label": "TW L e TW R",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "A regra pede delay_L − delay_R = −(chegada_L − chegada_R) = 1,40 ms, com tolerância de 0,10 ms; a folha ajusta 0,00 ms, uma diferença de -1,40 ms.",
+          "action": "Ajuste o atraso da lateral até a diferença L−R ficar em 1,40 ms."
+        }
+      ]
+    },
+    {
+      "key": "delay-ceiling",
+      "title": "Delays no teto do perfil",
+      "status": "Passed",
+      "items": [
+        {
+          "key": "delay.mb-l",
+          "label": "MB L",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        },
+        {
+          "key": "delay.mb-r",
+          "label": "MB R",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        },
+        {
+          "key": "delay.mid-l",
+          "label": "MID L",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        },
+        {
+          "key": "delay.mid-r",
+          "label": "MID R",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        },
+        {
+          "key": "delay.rear-l",
+          "label": "REAR L",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        },
+        {
+          "key": "delay.rear-r",
+          "label": "REAR R",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        },
+        {
+          "key": "delay.sub",
+          "label": "Sub",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        },
+        {
+          "key": "delay.tw-l",
+          "label": "TW L",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        },
+        {
+          "key": "delay.tw-r",
+          "label": "TW R",
+          "unit": "ms",
+          "value": 0,
+          "reason": null,
+          "reasonCode": null,
+          "display": "0.00 ms",
+          "detail": "Dentro do teto de 20,00 ms, no passo de 0,01 ms.",
+          "action": null
+        }
+      ]
+    },
+    {
+      "key": "rear-stage",
+      "title": "Traseiros no palco",
+      "status": "Warning",
+      "items": [
+        {
+          "key": "rear.rear-l",
+          "label": "REAR L",
+          "unit": "ms",
+          "value": 2.395833333333333,
+          "reason": null,
+          "reasonCode": null,
+          "display": "2.40 ms",
+          "detail": "Chega 2,40 ms depois da frente, com 0,0 dB em relação a ela. O preenchimento precisa chegar pelo menos 10 ms depois e ficar no máximo em -10 dB.",
+          "action": "O traseiro pode invadir o palco: reduza o nível ou desligue o preenchimento."
+        },
+        {
+          "key": "rear.rear-r",
+          "label": "REAR R",
+          "unit": "ms",
+          "value": 3.4375,
+          "reason": null,
+          "reasonCode": null,
+          "display": "3.44 ms",
+          "detail": "Chega 3,44 ms depois da frente, com 0,0 dB em relação a ela. O preenchimento precisa chegar pelo menos 10 ms depois e ficar no máximo em -10 dB.",
+          "action": "O traseiro pode invadir o palco: reduza o nível ou desligue o preenchimento."
+        }
+      ]
+    },
+    {
+      "key": "midbass-cut",
+      "title": "Corte do midbass entre 130 e 250 Hz",
+      "status": "Passed",
+      "items": [
+        {
+          "key": "midbass.mb-l",
+          "label": "MB L",
+          "unit": "dB",
+          "value": -1.023292709336843,
+          "reason": null,
+          "reasonCode": null,
+          "display": "-1.02 dB",
+          "detail": "O midbass não cai abaixo da própria média em nenhuma banda de terça de oitava entre 130 e 250 Hz.",
+          "action": null
+        },
+        {
+          "key": "midbass.mb-r",
+          "label": "MB R",
+          "unit": "dB",
+          "value": -1.023292709336843,
+          "reason": null,
+          "reasonCode": null,
+          "display": "-1.02 dB",
+          "detail": "O midbass não cai abaixo da própria média em nenhuma banda de terça de oitava entre 130 e 250 Hz.",
+          "action": null
+        }
+      ]
+    }
+  ]
+}
