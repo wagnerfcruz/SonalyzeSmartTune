@@ -166,12 +166,17 @@ public sealed class DisplayCurveBuilder
         double detrendMs = DataHelper.ResolvePhaseDetrendMilliseconds(measurement, phaseSettings);
 
         // The magnitude reader resamples onto its own copy of this grid; sampling it onto the builder's grid keeps every
-        // curve on exactly the same frequencies (Req. 5.1, 5.8).
+        // curve on exactly the same frequencies (Req. 5.1, 5.8). A band the capture did not cover carries no reading on
+        // any frequency curve, so the coverage mask applies to all of them (Req. 5.7).
         IReadOnlyList<CurveValue> magnitudeGrid = MaskUnmeasured(
             Smooth(ResampleLogCurve(magnitude.Points), resolved.SmoothingOctaves),
             measurement);
-        IReadOnlyList<CurveValue> phaseGrid = Smooth(ResampleLogCurve(unwrapped.Points), resolved.SmoothingOctaves);
-        IReadOnlyList<CurveValue> coherenceGrid = SmoothCoherence(coherence, measurement, resolved);
+        IReadOnlyList<CurveValue> phaseGrid = MaskUnmeasured(
+            Smooth(ResampleLogCurve(unwrapped.Points), resolved.SmoothingOctaves),
+            measurement);
+        IReadOnlyList<CurveValue> coherenceGrid = MaskUnmeasured(
+            SmoothCoherence(coherence, measurement, resolved),
+            measurement);
 
         (IReadOnlyList<CurveValue> impulse, double peakValue, double peakMs) =
             BuildImpulse(measurement, resolved);
@@ -180,14 +185,24 @@ public sealed class DisplayCurveBuilder
             Magnitude: magnitudeGrid,
             Phase: phaseGrid,
             PhaseWrapped: WrapWithBreaks(phaseGrid),
-            MinimumPhase: Smooth(ResampleLogCurve(minimumPhase.Points), resolved.SmoothingOctaves),
-            ExcessPhase: Smooth(ResampleLogCurve(excessPhase.Points), resolved.SmoothingOctaves),
-            GroupDelay: Smooth(ResampleLogCurve(groupDelay.Measured.Points), resolved.SmoothingOctaves),
+            MinimumPhase: MaskUnmeasured(
+                Smooth(ResampleLogCurve(minimumPhase.Points), resolved.SmoothingOctaves),
+                measurement),
+            ExcessPhase: MaskUnmeasured(
+                Smooth(ResampleLogCurve(excessPhase.Points), resolved.SmoothingOctaves),
+                measurement),
+            GroupDelay: MaskUnmeasured(
+                Smooth(ResampleLogCurve(groupDelay.Measured.Points), resolved.SmoothingOctaves),
+                measurement),
             MinimumGroupDelay: groupDelay.Minimum is { } minimum
-                ? Smooth(ResampleLogCurve(minimum.Points), resolved.SmoothingOctaves)
+                ? MaskUnmeasured(
+                    Smooth(ResampleLogCurve(minimum.Points), resolved.SmoothingOctaves),
+                    measurement)
                 : [],
             ExcessGroupDelay: groupDelay.Excess is { } excess
-                ? Smooth(ResampleLogCurve(excess.Points), resolved.SmoothingOctaves)
+                ? MaskUnmeasured(
+                    Smooth(ResampleLogCurve(excess.Points), resolved.SmoothingOctaves),
+                    measurement)
                 : [],
             Coherence: coherenceGrid,
             Impulse: impulse,
@@ -417,7 +432,11 @@ public sealed class DisplayCurveBuilder
 
     /// <summary>Nulls every band outside what the capture measured (Req. 5.7): a band below
     /// <see cref="IImpulseMeasurement.LowestMeasuredFrequencyHz"/> or above
-    /// <see cref="IImpulseMeasurement.HighestMeasuredFrequencyHz"/> carries no data, however far the smoothing spreads.</summary>
+    /// <see cref="IImpulseMeasurement.HighestMeasuredFrequencyHz"/> carries no data, however far the smoothing spreads.
+    /// The edge is honoured with a relative tolerance: the Grade_Log's first and last frequencies come out as
+    /// 20.000000000000004 and 20000.000000000004 Hz, so a capture declaring 20 Hz to 20 kHz would otherwise lose its own
+    /// edge points to IEEE-754 rounding. The tolerance is 1e-9 relative, about 2e-5 Hz at 20 kHz — far below a grid step
+    /// (about 0.13 Hz there), so it forgives rounding and nothing else.</summary>
     private static IReadOnlyList<CurveValue> MaskUnmeasured(
         IReadOnlyList<CurveValue> curve,
         IImpulseMeasurement measurement)
@@ -431,10 +450,13 @@ public sealed class DisplayCurveBuilder
             return curve;
         }
 
+        const double RelativeTolerance = 1e-9;
+
         var masked = new List<CurveValue>(curve.Count);
         foreach (CurveValue point in curve)
         {
-            masked.Add(maskBelow && point.X < lowest || maskAbove && point.X > highest
+            masked.Add(maskBelow && point.X < lowest * (1.0 - RelativeTolerance) ||
+                       maskAbove && point.X > highest * (1.0 + RelativeTolerance)
                 ? new CurveValue(point.X, null)
                 : point);
         }
