@@ -251,6 +251,16 @@
         "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
         "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
         "timestamp": 1795544027992
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818233450
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818246203
       }
     ],
     "3.6 Escrever o teste de propriedade da grade e dos nulos": [
@@ -258,6 +268,16 @@
         "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
         "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
         "timestamp": 1795544028052
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818233702
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818246336
       }
     ],
     "3.7 Escrever o teste de propriedade da fase desembrulhada": [
@@ -265,6 +285,16 @@
         "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
         "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
         "timestamp": 1795544028131
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818233869
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818246435
       }
     ],
     "3.8 Escrever o teste de propriedade das quebras de embrulho no backend": [
@@ -272,6 +302,16 @@
         "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
         "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
         "timestamp": 1795544028188
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818234016
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818246567
       }
     ],
     "3.9 Escrever o teste de propriedade do group delay de atraso puro": [
@@ -279,6 +319,16 @@
         "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
         "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
         "timestamp": 1795544028252
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818234074
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818246678
       }
     ],
     "3.10 Escrever o teste de propriedade da decimação do impulso": [
@@ -286,6 +336,16 @@
         "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
         "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
         "timestamp": 1795544028308
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818234147
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818246801
       }
     ],
     "3.11 Escrever o teste de propriedade das médias de pontos": [
@@ -293,6 +353,16 @@
         "executionId": "21742565-c401-48d5-9541-be8836fc86bf",
         "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
         "timestamp": 1795544028377
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818240057
+      },
+      {
+        "executionId": "f1518e90-74ef-47d7-af79-1058b3a01f6d",
+        "chatSessionId": "sess_96a525c8-80ec-44ec-a636-a72653648c96",
+        "timestamp": 1796818246886
       }
     ],
     "4.1 Configurar o Vitest, o fast-check e a verificação de tipos": [
