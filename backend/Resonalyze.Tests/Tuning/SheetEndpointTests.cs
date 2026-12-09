@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
+using Resonalyze.Dsp;
 using Resonalyze.Tuning;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
@@ -113,6 +114,112 @@ public sealed class SheetEndpointTests
         ProblemHttpResult problem = Assert.IsType<ProblemHttpResult>(result.Result);
         Assert.Equal(400, problem.StatusCode);
         Assert.Equal(WizardEndpoints.SolveNoRoundCode, problem.ProblemDetails.Extensions["codigo"]);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // The applied candidate's phase controls, through the real flow: the route applies the candidate, the export writes
+    // both files, and the DTO, the JSON and the CSV must all agree with the line the user dials (Req. 21.5, 21.10).
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ApplyingACandidateWithPhaseControlsReportsThemAsReadings()
+    {
+        WizardSessionState state = VerifiedPhaseSession();
+
+        JsonHttpResult<ApplyCandidateDto> success = Assert.IsType<JsonHttpResult<ApplyCandidateDto>>(
+            WizardEndpoints.ApplyCandidate(
+                new ApplyCandidateRequest(CandidateId: "2", ConfirmCycleSkip: true), state, ports: null, solve: CannedWithPhase)
+                .Result);
+        DspSheetDto sheet = success.Value!.Sheet!;
+
+        DspSheetRowDto sub = sheet.Rows.Single(row => row.ChannelId == "sub");
+        Assert.Equal(15.0, sub.RotationDegrees);
+        Assert.NotNull(sub.AllPass);
+
+        SheetMetricDto rotation = sheet.Context.Metrics.Single(metric => metric.Key == DspSheetBuilder.RotationKey);
+        Assert.Equal(15.0, rotation.Value);
+        Assert.Null(rotation.ReasonCode);
+        Assert.NotEqual(SheetMetric.NotProposedCode, rotation.ReasonCode);
+
+        SheetMetricDto allPass = sheet.Context.Metrics.Single(metric => metric.Key == DspSheetBuilder.AllPassKey);
+        Assert.Equal(2.0, allPass.Value);
+        Assert.Null(allPass.ReasonCode);
+        Assert.NotEqual(SheetMetric.NotProposedCode, allPass.ReasonCode);
+    }
+
+    [Fact]
+    public void ExportingTheAppliedCandidateWritesItsPhaseControlsIntoBothFiles()
+    {
+        WizardSessionState state = VerifiedPhaseSession();
+
+        ExportSheetDto exported = Export(
+            new ExportSheetRequest(CandidateId: "2", ConfirmCycleSkip: true), state, solve: CannedWithPhase);
+
+        DspSheetRowDto row = exported.Sheet.Rows.Single(candidate => candidate.ChannelId == "sub");
+        Assert.Equal(15.0, row.RotationDegrees);
+        Assert.NotNull(row.AllPass);
+
+        // The JSON and the CSV read back to the same readings the DTO carries, so no file tells the user that nothing was
+        // proposed while the line asks for a rotation or an all-pass.
+        AssertPhaseReading(DspSheetJson.Read(exported.Json));
+        AssertPhaseReading(DspSheetCsv.Read(exported.Csv));
+        AssertPhaseReadingDto(exported.Sheet);
+
+        // The recorded version carries the same controls, so a round measured under it reads back against the sheet.
+        ConfigVersion recorded = state.GetSnapshot().ConfigVersions[^1];
+        ChannelConfig sub = recorded.Channels.Single(channel => channel.ChannelId == "sub");
+        Assert.Equal(15.0, sub.RotationDegrees);
+        Assert.NotNull(sub.AllPass);
+    }
+
+    [Fact]
+    public void ExportingTheDriverAndTheAmbosPresetsCarryTheSamePhaseReadings()
+    {
+        WizardSessionState state = VerifiedPhaseSession();
+
+        ExportSheetDto driver = Export(
+            new ExportSheetRequest(CandidateId: "2", ConfirmCycleSkip: true, PresetKind: nameof(PresetKind.Driver)),
+            state, solve: CannedWithPhase);
+        ExportSheetDto both = Export(
+            new ExportSheetRequest(CandidateId: "2", ConfirmCycleSkip: true, PresetKind: nameof(PresetKind.Both)),
+            state, solve: CannedWithPhase);
+
+        AssertPhaseReadingDto(driver.Sheet);
+        AssertPhaseReadingDto(both.Sheet);
+        AssertPhaseReading(DspSheetJson.Read(both.Json));
+        AssertPhaseReading(DspSheetCsv.Read(both.Csv));
+    }
+
+    /// <summary>The phase readings the applied candidate's sheet must carry, read back from a file.</summary>
+    private static void AssertPhaseReading(DspSheet sheet)
+    {
+        Assert.Equal(15.0, sheet.Rows.Single(row => row.ChannelId == "sub").RotationDegrees);
+        Assert.NotNull(sheet.Rows.Single(row => row.ChannelId == "sub").AllPass);
+
+        SheetMetric rotation = sheet.Context.Metric(DspSheetBuilder.RotationKey)!;
+        Assert.True(rotation.IsAvailable);
+        Assert.Equal(15.0, rotation.Value);
+        Assert.NotEqual(SheetMetric.NotProposedCode, rotation.ReasonCode);
+
+        SheetMetric allPass = sheet.Context.Metric(DspSheetBuilder.AllPassKey)!;
+        Assert.True(allPass.IsAvailable);
+        Assert.Equal(2.0, allPass.Value);
+        Assert.NotEqual(SheetMetric.NotProposedCode, allPass.ReasonCode);
+    }
+
+    /// <summary>The same readings as the API's own DTO carries.</summary>
+    private static void AssertPhaseReadingDto(DspSheetDto sheet)
+    {
+        Assert.Equal(15.0, sheet.Rows.Single(row => row.ChannelId == "sub").RotationDegrees);
+        Assert.NotNull(sheet.Rows.Single(row => row.ChannelId == "sub").AllPass);
+
+        SheetMetricDto rotation = sheet.Context.Metrics.Single(metric => metric.Key == DspSheetBuilder.RotationKey);
+        Assert.Equal(15.0, rotation.Value);
+        Assert.NotEqual(SheetMetric.NotProposedCode, rotation.ReasonCode);
+
+        SheetMetricDto allPass = sheet.Context.Metrics.Single(metric => metric.Key == DspSheetBuilder.AllPassKey);
+        Assert.Equal(2.0, allPass.Value);
+        Assert.NotEqual(SheetMetric.NotProposedCode, allPass.ReasonCode);
     }
 
     [Fact]
@@ -274,15 +381,33 @@ public sealed class SheetEndpointTests
     // The fixture: a project with one round, and a canned solution the routes never search for.
     // ---------------------------------------------------------------------------------------------------------------
 
-    private static ExportSheetDto Export(ExportSheetRequest request, WizardSessionState state)
+    private static ExportSheetDto Export(ExportSheetRequest request, WizardSessionState state) =>
+        Export(request, state, Canned);
+
+    private static ExportSheetDto Export(
+        ExportSheetRequest request, WizardSessionState state, WizardEndpoints.Solver solve)
     {
-        var result = WizardEndpoints.ExportSheet(request, state, ports: null, solve: Canned);
+        var result = WizardEndpoints.ExportSheet(request, state, ports: null, solve: solve);
         return Assert.IsType<JsonHttpResult<ExportSheetDto>>(result.Result).Value!;
     }
 
     private static WizardSessionState Session() => SessionWith(car: null);
 
-    private static WizardSessionState SessionWith(CarSetup? car)
+    /// <summary>A session whose profile verifies both phase laws, so the sheet may carry the controls (Req. 21.5).</summary>
+    private static WizardSessionState VerifiedPhaseSession() => SessionWith(car: null, profile: VerifiedPhaseProfile());
+
+    /// <summary>The STEG with both phase laws verified.</summary>
+    private static DeviceProfile VerifiedPhaseProfile() => Steg
+        .WithFingerprint(
+            DeviceFactKeys.RotationLaw,
+            new RotationLawFact(RotationLawKind.AllPassAtReference, 2, 1.0, RotationReference.ChannelCrossover, null),
+            new FitError(MagnitudeRmsDb: 0.4, MagnitudeMaxDb: 1.2, PhaseRmsDeg: 4.0, PhaseMaxDeg: 9.0))
+        .WithFingerprint(
+            DeviceFactKeys.AllPassLaw,
+            new AllPassLawFact(2, 0.707, 1.0),
+            new FitError(MagnitudeRmsDb: 0.4, MagnitudeMaxDb: 1.2, PhaseRmsDeg: 4.0, PhaseMaxDeg: 9.0));
+
+    private static WizardSessionState SessionWith(CarSetup? car, DeviceProfile? profile = null)
     {
         var carSetup = car ?? new CarSetup(
             ListeningPosition.Driver,
@@ -309,7 +434,7 @@ public sealed class SheetEndpointTests
             DateTimeOffset.UtcNow,
             DateTimeOffset.UtcNow,
             carSetup,
-            ProjectMapper.ToProfileState(Steg),
+            ProjectMapper.ToProfileState(profile ?? Steg),
             Target: null,
             ConfigVersions: Array.AsReadOnly(new[] { version }),
             Rounds: Array.AsReadOnly(new[] { round }),
@@ -358,7 +483,44 @@ public sealed class SheetEndpointTests
             inputs.RoundConfigVersionId);
     }
 
-    private static SubCandidate Candidate(int shiftTicks, CycleSkip skip) => new(
+    /// <summary>The same canned solve, with the second candidate carrying a rotation and an all-pass. The session that runs
+    /// it verifies both laws, so the applied sheet may carry the controls (Req. 21.5). Both presets are present so the
+    /// "Ambos" export test can run without a full solver.</summary>
+    private static WizardSolution CannedWithPhase(
+        WizardInputs inputs, IReadOnlyList<CaptureDocument> documents, PresetIntent intent,
+        string? presetConfigVersionId, PlannerPorts? ports)
+    {
+        WizardSolution plain = Canned(inputs, documents, intent, presetConfigVersionId, ports);
+        var bothPreset = new Preset(
+            PresetKind.Both,
+            Array.AsReadOnly(new[]
+            {
+                new SheetRow("sub", "Sub", 0.0, 0.0, true, null, null, null, null, -3.0),
+                new SheetRow("mb-l", "MB L", 1.38, 47.36, false, null,
+                    null, new FilterSetting(Resonalyze.Dsp.CrossoverFilterFamily.Butterworth, 24, 80), null, -1.5),
+                new SheetRow("tw-l", "TW L", 2.05, 70.36, false, null, null,
+                    new FilterSetting(Resonalyze.Dsp.CrossoverFilterFamily.LinkwitzRiley, 24, 3_150), null, -2.0),
+                new SheetRow("rear-l", "Rear L", 3.0, 102.96, false, null, null, null, null, -6.0)
+            }),
+            [new JunctionReport("sub-midbass", "Sub ↔ midbass",
+                new JunctionScore(0.25, 0.8, 0.9, -2.5, -1.5, -1.0, true, -20.0, 80.0, []), 80.0, 3, PowerSumDb: null)],
+            null);
+
+        return plain with
+        {
+            Presets = [plain.Presets[0], bothPreset],
+            SubCandidates =
+            [
+                Candidate(0, CycleSkip.None),
+                Candidate(276, new CycleSkip(true, 2, true,
+                    "Salto de ciclo: 2 ciclo(s), sub atrasado em relação ao candidato melhor. Confirme antes de aplicar."),
+                    rotation: 15.0, allPass: new AllPassSetting(2, 80, 0.707))
+            ]
+        };
+    }
+
+    private static SubCandidate Candidate(int shiftTicks, CycleSkip skip, double? rotation = null,
+        AllPassSetting? allPass = null) => new(
         shiftTicks,
         shiftTicks * 0.01,
         shiftTicks * 0.01 * 34.32,
@@ -385,9 +547,9 @@ public sealed class SheetEndpointTests
         skip.IsCycleSkip ? [skip] : [],
         0.0,
         0.0,
-        null,
+        rotation,
         0.0,
-        null,
+        allPass,
         0.0,
         []);
 }

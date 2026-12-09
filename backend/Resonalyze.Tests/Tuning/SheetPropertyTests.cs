@@ -314,6 +314,21 @@ public sealed class SheetPropertyTests
         SheetMetric rotation = sheet.Context.Metric(DspSheetBuilder.RotationKey)!;
         Assert.False(rotation.IsAvailable);
         Assert.Equal(SheetMetric.LawNotVerifiedCode, rotation.ReasonCode);
+
+        // WithPhaseReadings called directly with a row that carries a control, under a law that is NOT verified: the
+        // metric keeps LAW_NOT_VERIFIED rather than advertising a reading the profile cannot realize (Req. 21.5).
+        var carryingRow = new DspSheetRow(
+            "sub", "Sub", 0.0, 0.0, false, 15.0, new AllPassSetting(2, 80, 0.707), null, null, 0.0);
+        IReadOnlyList<SheetMetric> kept = DspSheetBuilder.WithPhaseReadings(
+            DspSheetBuilder.Metrics(PresetWith(new SheetRow("sub", "Sub", 0.0, 0.0, false, null, null, null, null, 0.0)),
+                profile),
+            [carryingRow],
+            profile);
+
+        Assert.Equal(SheetMetric.LawNotVerifiedCode, kept.Single(metric => metric.Key == DspSheetBuilder.RotationKey).ReasonCode);
+        Assert.Equal(SheetMetric.LawNotVerifiedCode, kept.Single(metric => metric.Key == DspSheetBuilder.AllPassKey).ReasonCode);
+        Assert.False(kept.Single(metric => metric.Key == DspSheetBuilder.RotationKey).IsAvailable);
+        Assert.False(kept.Single(metric => metric.Key == DspSheetBuilder.AllPassKey).IsAvailable);
     }
 
     [Fact]
