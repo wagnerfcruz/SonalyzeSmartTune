@@ -1,5 +1,6 @@
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -61,7 +62,7 @@ public static class WizardPlannerInputs
             MidTweeter: midTweeter,
             Arrivals: ArrivalsOf(leftMidbass, rightMidbass, leftMidrange, rightMidrange, leftTweeter, rightTweeter),
             Thd: DistortionOf(documents, inputs.RoundId, roleWays),
-            TargetDb: null,
+            TargetDb: TargetOnBassGrid(inputs.Target, bassLeft, bassRight),
             FrontLargestInternalDelayMs: LargestInternalDelayMs(front),
             SubChannelIds: subWay is null ? null : Array.AsReadOnly(new[] { subWay.ChannelId }),
             MidbassChannelIds: leftMidbass is null || rightMidbass is null
@@ -311,6 +312,31 @@ public static class WizardPlannerInputs
         }
 
         return largest;
+    }
+
+    private static IReadOnlyList<double?>? TargetOnBassGrid(
+        TargetSpec? spec,
+        JunctionSide bassLeft,
+        JunctionSide bassRight)
+    {
+        if (spec is null)
+        {
+            return null;
+        }
+
+        JunctionPoint? firstPoint = bassLeft.Points.FirstOrDefault() ?? bassRight.Points.FirstOrDefault();
+        if (firstPoint is null)
+        {
+            return null;
+        }
+
+        TargetCurveResult read = TargetCurve.FromSpec(spec);
+        if (!read.IsSuccess || read.Curve is null)
+        {
+            return null;
+        }
+
+        return read.Curve.Sample(firstPoint.Sub.Spectrum.FrequenciesHz);
     }
 
     private static WizardWay? WayOf(IReadOnlyList<WizardWay> ways, ChannelRole role, ChannelSide side) =>

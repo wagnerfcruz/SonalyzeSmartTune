@@ -268,7 +268,7 @@ export function AutomatedAlignmentStudio({
     }
 
     const mdLines = [
-      `# Folha de Ajuste para o DSP Físico — Resonalyze Car Audio Edition`,
+      `# Folha de Ajuste para o DSP Físico — Sonalyze SmartTune`,
       `- **Origem dos Dados:** ${modeLabel}`,
       `- **Clock do Processador DSP:** ${processorSampleRate / 1000} kHz (${quantizeToDspClock ? 'Quantizado por Sample' : 'Contínuo'})`,
       `- **Posição do Motorista:** ${driverSide} | **Offset de Palco:** ${stereoSceneOffsetMs} ms | **Haas Rear Fill:** ${rearFillHaasDelayMs} ms`,
@@ -289,22 +289,23 @@ export function AutomatedAlignmentStudio({
   const applyBackendChannels = (data: any) => {
     setStudioResult(data);
     if (data?.channels && Array.isArray(data.channels)) {
-      setChannels((prev) =>
-        prev.map((ch) => {
-          const updated = data.channels.find((u: any) => u.id === ch.id || u.name === ch.name);
-          if (!updated) return ch;
-          const nextDelay = updated.newDelayMs ?? updated.delayMs ?? ch.delayMs;
-          const nextInvert = updated.newInvertPolarity ?? updated.invertPolarity ?? ch.invertPolarity;
-          const nextGain = updated.newGainDb ?? updated.gainDb ?? ch.gainDb;
-          onApplyDelay(ch.traceId, nextDelay || 0);
-          return {
-            ...ch,
-            delayMs: nextDelay,
-            invertPolarity: nextInvert,
-            gainDb: nextGain
-          };
-        })
-      );
+      const updates: { traceId: number; delayMs: number }[] = [];
+      const nextChannels = channels.map((ch) => {
+        const updated = data.channels.find((u: any) => u.id === ch.id || u.name === ch.name);
+        if (!updated) return ch;
+        const nextDelay = updated.newDelayMs ?? updated.delayMs ?? ch.delayMs;
+        const nextInvert = updated.newInvertPolarity ?? updated.invertPolarity ?? ch.invertPolarity;
+        const nextGain = updated.newGainDb ?? updated.gainDb ?? ch.gainDb;
+        updates.push({ traceId: ch.traceId, delayMs: nextDelay || 0 });
+        return {
+          ...ch,
+          delayMs: nextDelay,
+          invertPolarity: nextInvert,
+          gainDb: nextGain
+        };
+      });
+      setChannels(nextChannels);
+      updates.forEach((u) => onApplyDelay(u.traceId, u.delayMs));
     }
   };
 
@@ -451,16 +452,11 @@ export function AutomatedAlignmentStudio({
   };
 
   const updateChannel = (id: string, patch: Partial<VirtualChannelConfig>) => {
-    setChannels((prev) =>
-      prev.map((c) => {
-        if (c.id !== id) return c;
-        const updated = { ...c, ...patch };
-        if (patch.delayMs !== undefined) {
-          onApplyDelay(c.traceId, patch.delayMs);
-        }
-        return updated;
-      })
-    );
+    const target = channels.find((c) => c.id === id);
+    setChannels((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+    if (target && patch.delayMs !== undefined) {
+      onApplyDelay(target.traceId, patch.delayMs);
+    }
   };
 
   // The studio's chart tabs are AcousticChart specs; only the main plot uses the shared chart (Req. 6.10).

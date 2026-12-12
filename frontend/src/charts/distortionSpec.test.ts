@@ -90,6 +90,18 @@ describe('distortion view', () => {
     expect(distortionUnavailableReason({ code: 'DISTORTION_MISSING' })).toContain('meça o canal de novo');
     expect(distortionUnavailableReason(null)).toBeNull();
   });
+
+  it('plots REW-style SPL mode on a shared dB axis and respects hiddenIds legend toggles', () => {
+    const fixture = distortionFixture();
+    fixture.fundamentalDb = [point(100, 80), point(200, 75), point(400, 70)];
+    const spl = buildDistortionChartSpec({ distortion: fixture, units: 'spl', hiddenIds: new Set(['hd3']) });
+
+    const fund = spl.series.find((s) => s.id === 'fundamental');
+    const hd2 = spl.series.find((s) => s.id === 'hd2');
+    expect(fund?.yAxis).toBeUndefined();
+    expect(hd2?.data[0]).toEqual([100, 40]); // 80 dB fundamental + (-40 dBr) = 40 dB SPL
+    expect(spl.series.some((s) => s.id.startsWith('hd3'))).toBe(false);
+  });
 });
 
 describe('filtered IR view', () => {

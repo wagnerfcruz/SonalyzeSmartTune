@@ -1,3 +1,4 @@
+import { AudioInterfaceGuideCard } from '../../components/AudioInterfaceGuideCard';
 import { passengerPoints, pointDescriptions } from './pointDescriptions';
 import type { PointId } from './pointDescriptions';
 
@@ -24,6 +25,7 @@ export function MicrophoneGuide({ point, busy }: { point: PointId; busy: boolean
           a este ponto. Ao medir cada via nas mesmas posições, o SmartTune pode prever como
           elas vão soar juntas ao redor da cabeça.</p>
       </details>
+      <AudioInterfaceGuideCard />
     </div>
   </div>;
 }

@@ -8,7 +8,7 @@ export const steps = [
   { id: 'baseline', label: 'Configuração v0' },
   { id: 'capture', label: 'Captura' },
   { id: 'results', label: 'Resultados' },
-  { id: 'sheet', label: 'Folha do STEG' },
+  { id: 'sheet', label: 'Folha do DSP' },
 ] as const;
 export const flat: Target = { kind: 'Parametric', name: 'Paramétrica', points: [], parametric: { lfBoostDb: 0, lfCornerHz: 100, tiltDbPerDecade: 0 } };
 export const emptyConfig = (channelId: string): ChannelConfig => ({

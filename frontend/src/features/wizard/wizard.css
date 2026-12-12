@@ -46,6 +46,33 @@
 .mic-guide-copy { flex: 1 1 20ch; display: grid; gap: var(--space-2); max-width: 48ch; }
 .mic-guide-copy summary { cursor: pointer; color: var(--color-accent); }
 .mic-guide-copy details p { margin-top: var(--space-2); }
+.mic-interface-card {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-2);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm);
+}
+.mic-interface-card ul { margin: var(--space-1) 0 0; padding-left: 1.2em; display: grid; gap: 4px; }
+
+.capture-actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-2); }
+.capture-shortcut-hint { font-size: var(--font-size-xs); color: var(--color-text-dim); }
+.polarity-quick-widget {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-2);
+  background: var(--color-surface-sunken);
+  display: grid;
+  gap: var(--space-2);
+}
+.polarity-quick-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); }
+.polarity-invert-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-size-xs); color: var(--color-text-dim); cursor: pointer; }
+.polarity-quick-hint { margin: 0; font-size: var(--font-size-xs); color: var(--color-text-dim); }
+.polarity-verdict { padding: var(--space-1) var(--space-2); border-radius: var(--radius-1); font-size: var(--font-size-sm); font-weight: 600; }
+.polarity-verdict-same { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
+.polarity-verdict-opposite { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
 .mic-guide-map { display: grid; justify-items: center; gap: var(--space-1); color: var(--color-text-dim); }
 .mic-guide-head {
   display: grid;

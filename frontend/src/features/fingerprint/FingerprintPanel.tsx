@@ -105,7 +105,7 @@ export function FingerprintPanel({
 
   return (
     <Card
-      title="Impressão elétrica do STEG"
+      title="Impressão elétrica do DSP"
       collapsible
       defaultCollapsed
       actions={

@@ -45,6 +45,20 @@ export function delayMsOf(ticks: number, grid: DelayGrid): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+/** Speed of sound in air at ~20 °C used for acoustic distance readouts (34,3 cm/ms). */
+export const SPEED_OF_SOUND_CM_PER_MS = 34.3;
+
+/** Acoustic distance equivalent of a delay in ms, rounded to 1 decimal place in cm. */
+export function delayCmOfMs(ms: number): number {
+  const cm = ms * SPEED_OF_SOUND_CM_PER_MS;
+  return cm === 0 ? 0 : Number(cm.toFixed(1));
+}
+
+/** Formats an acoustic distance in Brazilian decimal style: "85,1 cm". */
+export function formatDistanceCm(ms: number): string {
+  return `${delayCmOfMs(ms).toFixed(1).replace('.', ',')} cm`;
+}
+
 /** The delay with the decimals the step shows: "1,38" for 138 ticks of 0,01 ms (Brazilian comma). */
 export function formatDelayMs(ticks: number, grid: DelayGrid): string {
   const places = stepDecimals(grid.delayStepMs) ?? 3;
