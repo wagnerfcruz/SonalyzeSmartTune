@@ -42,8 +42,10 @@ public static class RewImportMessages
     internal static RewImportFailure ArrivalBeforeReference(double maxDisplacementSeconds) =>
         new("REW_ARRIVAL_BEFORE_REFERENCE",
             "O deslocamento coloca a chegada antes da referência. " +
-            $"O deslocamento máximo em direção à referência é {PtBr.Number(maxDisplacementSeconds * 1000)} ms. " +
-            $"Use um deslocamento de tempo do REW de pelo menos {PtBr.Number(-maxDisplacementSeconds * 1000)} ms.");
+            // The magnitude of the displacement, in the direction of the reference: the sentence already says "em direção à
+            // referência", so a leading minus sign would read as a second, contradictory direction.
+            $"O deslocamento máximo em direção à referência é {PtBr.Number(Math.Abs(maxDisplacementSeconds) * 1000)} ms. " +
+            $"Use um deslocamento de tempo do REW de pelo menos {PtBr.Number(-Math.Abs(maxDisplacementSeconds) * 1000)} ms.");
 
     internal static RewImportFailure InvalidTimingOffset { get; } =
         new("REW_INVALID_TIMING_OFFSET", "Informe um deslocamento de tempo finito em segundos.");

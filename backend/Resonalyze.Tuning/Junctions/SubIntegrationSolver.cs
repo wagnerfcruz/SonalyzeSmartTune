@@ -247,7 +247,8 @@ public sealed record SubSolveRequest(
     IReadOnlyList<double?>? TargetDb = null,
     int TopN = 3,
     ArrivalReading? SubArrival = null,
-    string? SubsonicWarning = null);
+    string? SubsonicWarning = null,
+    IReadOnlyList<double>? TargetFrequenciesHz = null);
 
 /// <summary>The subwoofer junction's solution (Req. 14.11).</summary>
 /// <param name="Top">The distinct candidates, best first, at most the request's <paramref name="TopN"/>.</param>
@@ -328,7 +329,7 @@ public static class SubIntegrationSolver
         int maxShiftTicks = maxTicks - largestInternalTicks;
         int coarseTicks = Math.Max(1, grid.ToDelayTicks(CoarseStepMs));
         int fineTicks = Math.Max(1, grid.ToDelayTicks(FineStepMs));
-        int reachTicks = Math.Max(1, grid.ToDelayTicks(junction.ReachMs));
+        int reachTicks = Math.Max(1, CrossoverPlanner.ReachTicks(junction.ReachMs, grid.DelayStepMs));
 
         IReadOnlyList<double> levels = Levels(request.Filters, grid);
 
@@ -701,29 +702,44 @@ public static class SubIntegrationSolver
             Evaluation evaluation = chosen[i];
             var labels = new List<CycleSkip>();
 
-            // The labels compare the candidate against the BETTER ones of its own polarity. A candidate the plateau
-            // recentred is not an object of `ordered`; its place is the leader's — the top of the order — so nothing can
-            // be better than it and it carries no label. Comparing it against the whole order instead would label it
-            // against candidates it already outranks, inventing a cycle skip on the recommendation itself (Req. 14.5).
-            int anchor = ordered.FindIndex(other => ReferenceEquals(other, evaluation));
-            if (anchor < 0)
+            // The labels compare the candidate against the candidates ALREADY SELECTED above it in the delivered list — the
+            // distinct ones, `chosen[0..i-1]` — never against the raw `ordered` list. `ordered` still holds the ticks a
+            // plateau collapsed, the near-reach discards and the candidates below the Top-N, so labelling against it would
+            // count a skip against a candidate the user never sees, and would repeat the same (cycles, direction) once for
+            // each such entry. A candidate that leads the list carries no label at all (Req. 14.5).
+            for (int betterIndex = 0; betterIndex < i; betterIndex++)
             {
-                anchor = 0;
-            }
+                Evaluation better = chosen[betterIndex];
 
-            for (int betterIndex = 0; betterIndex < anchor; betterIndex++)
-            {
-                Evaluation better = ordered[betterIndex];
-
-                // Each better candidate of the SAME polarity, against this one (Req. 14.5). The period is the measured
-                // acoustic crossing, not a fixed centre of the class's window.
-                if (better.Invert == evaluation.Invert)
+                // Each better candidate of the SAME polarity, against this one (Req. 14.5). The period is the MEASURED
+                // acoustic crossing of the candidate being compared (the leader of the pair), not a fixed centre of the
+                // class's window: a real cycle at 70 Hz lasts 14.29 ms, not the 8.5 ms the window's centre would give.
+                if (better.Invert != evaluation.Invert)
                 {
-                    CycleSkip label = CycleSkipBetween(evaluation, better, evaluation.CrossingHz);
-                    if (label.IsCycleSkip)
+                    continue;
+                }
+
+                CycleSkip label = LabelCycleSkipAt(evaluation.ShiftMs - better.ShiftMs, better.CrossingHz);
+                if (!label.IsCycleSkip)
+                {
+                    continue;
+                }
+
+                // One label per (number of cycles, direction): several better candidates a whole cycle away, or the same
+                // candidate read twice through rounding, must not repeat the same sentence on the recommendation.
+                bool duplicate = false;
+                foreach (CycleSkip existing in labels)
+                {
+                    if (existing.Cycles == label.Cycles && existing.SubLate == label.SubLate)
                     {
-                        labels.Add(label);
+                        duplicate = true;
+                        break;
                     }
+                }
+
+                if (!duplicate)
+                {
+                    labels.Add(label);
                 }
             }
 
@@ -833,14 +849,40 @@ public static class SubIntegrationSolver
     /// so the fine-tune view reports the same Margin the solver's ranking used (Req. 13.3). The fine-tune tool calls this,
     /// so the two views cannot disagree.
     /// </summary>
+    /// <param name="request">The junction's request.</param>
+    /// <param name="frontShiftTicks">The front's delay, in device ticks.</param>
+    /// <param name="subInvert">The subwoofer's polarity is inverted.</param>
+    /// <param name="subLevelDb">The subwoofer's level relative to the front, in dB.</param>
+    /// <param name="rotation">The rotation dialled on the subwoofer; null for none.</param>
+    /// <param name="allPass">The all-pass dialled on the subwoofer; null for none. A delivered candidate that carries one must
+    /// be re-read WITH it, or the re-read describes a different chain than the one being delivered (Req. 15.4).</param>
     /// <exception cref="ArgumentNullException">The request or one of its parts is null.</exception>
+    /// <exception cref="ArgumentException">The request dials a rotation without a verified law, or an all-pass the profile
+    /// does not offer (Req. 12.7).</exception>
     public static JunctionScore EvaluateAt(
-        SubSolveRequest request, int frontShiftTicks, bool subInvert, double subLevelDb, RotationChoice? rotation)
+        SubSolveRequest request, int frontShiftTicks, bool subInvert, double subLevelDb, RotationChoice? rotation,
+        AllPassChoice? allPass = null)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // A rotation or an all-pass is only simulated when the profile's lane is verified: the search refuses an unverified
+        // rotation, and the exact evaluation must refuse the same thing instead of predicting it at an assumed angle
+        // (Req. 12.7).
+        if (rotation is not null && !PhaseControlPolicy.CanProposeRotation(request.Profile))
+        {
+            throw new ArgumentException(
+                "A rotação de fase exige uma lei de rotação verificada no perfil (Req. 12.7).", nameof(rotation));
+        }
+
+        if (allPass is not null && !PhaseControlPolicy.CanProposeAllPass(request.Profile))
+        {
+            throw new ArgumentException(
+                "O all-pass exige uma lei de all-pass verificada no perfil (Req. 12.7).", nameof(allPass));
+        }
+
         JunctionClass junction = request.JunctionClass ?? JunctionClass.Bass;
         DeviceGrid grid = request.Profile.Grid;
-        int reachTicks = Math.Max(1, grid.ToDelayTicks(junction.ReachMs));
+        int reachTicks = Math.Max(1, CrossoverPlanner.ReachTicks(junction.ReachMs, grid.DelayStepMs));
 
         // The neighbourhood the Margin needs: every tick within the reach, evaluated, so the reported Margin is the
         // smallest width among the candidates that actually compete with this one (Req. 13.3). Without it a coarse
@@ -857,11 +899,11 @@ public static class SubIntegrationSolver
         for (int shift = low; shift <= high; shift++)
         {
             neighbourhood.Add(EvaluateCore(
-                request, junction, shift, subLevelDb, subInvert, rotation, allPass: null));
+                request, junction, shift, subLevelDb, subInvert, rotation, allPass));
         }
 
         Evaluation centre = EvaluateCore(
-            request, junction, frontShiftTicks, subLevelDb, subInvert, rotation, allPass: null);
+            request, junction, frontShiftTicks, subLevelDb, subInvert, rotation, allPass);
         double margin = centre.WorstWidthOct;
         foreach (Evaluation other in neighbourhood)
         {
@@ -979,16 +1021,24 @@ public static class SubIntegrationSolver
                 double fx = point.Sub.FrequenciesHz[commonColumn];
                 Complex[] a = ToArray(point.Sub);
                 Complex[] b = ToArray(point.Mid);
+
+                // The nullable pair, so the metrics see a bin the capture has nothing at as "no reading" instead of a zero
+                // that sums and divides like a real one. The width keeps the dense pair, because a zero has no phase and the
+                // walk stops there anyway.
+                Complex?[] nullableA = ToNullableValues(point.Sub);
+                Complex?[] nullableB = ToNullableValues(point.Mid);
+
                 double width = JunctionMetrics.Width30Oct(a, b, commonColumn);
-                double loss = JunctionMetrics.SumLossDb(a, b, point.Sub.FrequenciesHz, fx);
+                double loss = JunctionMetrics.SumLossDb(nullableA, nullableB, point.Sub.FrequenciesHz, fx);
 
                 PointSpectrum sum = JunctionReader.Sum(point.Sub, point.Mid);
                 double dip = JunctionMetrics.DipDb(
-                    ToNullableValues(sum), sum.FrequenciesHz, TargetOn(sum, request.TargetDb), junction);
+                    ToNullableValues(sum), sum.FrequenciesHz,
+                    TargetOn(sum, request.TargetDb, request.TargetFrequenciesHz), junction);
 
                 // The robust null is measured for every point, on the same pair the width and the loss read (Req. 13.10).
                 double robust = JunctionMetrics.RobustWorstNullDb(
-                    a, b, point.Sub.FrequenciesHz, (junction.CrossingWindow.Lo, junction.CrossingWindow.Hi));
+                    nullableA, nullableB, point.Sub.FrequenciesHz, (junction.CrossingWindow.Lo, junction.CrossingWindow.Hi));
 
                 widths.Add(width);
                 losses.Add(loss);
@@ -1320,8 +1370,8 @@ public static class SubIntegrationSolver
         return levels;
     }
 
-    private static double RotationReferenceOf(SubSolveRequest request, JunctionClass junction) =>
-        request.Filters.SubLowPass?.FrequencyHz ?? junction.CrossingWindow.Lo;
+    internal static double RotationReferenceOf(SubSolveRequest request, JunctionClass junction) =>
+        request.Filters.SubLowPass?.FrequencyHz ?? request.Filters.SubHighPass?.FrequencyHz ?? junction.CrossingWindow.Lo;
 
     private static bool IsDistinct(Evaluation candidate, List<Evaluation> chosen, int reachTicks)
     {
@@ -1389,13 +1439,6 @@ public static class SubIntegrationSolver
                      "Confirme antes de aplicar.");
     }
 
-    private static CycleSkip CycleSkipBetween(Evaluation candidate, Evaluation better, double crossingHz)
-    {
-        // Δτ = τ_candidato − τ_melhor, as the design states it.
-        double deltaMs = candidate.ShiftMs - better.ShiftMs;
-        return LabelCycleSkipAt(deltaMs, crossingHz);
-    }
-
     private static double[] GridOf(JunctionClass junction) => JunctionReader.GridOf(junction);
 
     private static IReadOnlyList<CurveValue> PredictedSumOf(PointSpectrum sum)
@@ -1409,14 +1452,39 @@ public static class SubIntegrationSolver
         return Array.AsReadOnly(values);
     }
 
-    private static IReadOnlyList<double?> TargetOn(PointSpectrum spectrum, IReadOnlyList<double?>? target)
+    private static IReadOnlyList<double?> TargetOn(
+        PointSpectrum spectrum, IReadOnlyList<double?>? target, IReadOnlyList<double>? targetFrequencies = null)
     {
         // Without a user target the dip is read against a flat 0 dB one, levelled by the fit over the dip's own fitting
         // band: the design's target is a level-aligned curve, and a flat one is the neutral choice when none was given.
+        //
+        // A user target is documented on the junction's decision grid, so it is read by INDEX only when it has one entry per
+        // bin. A target of another length belongs to another grid and is NOT indexed blindly: a bin would then read the
+        // level of a different frequency. Those bins read null ("no target here"), and the dip is reported unavailable
+        // rather than measured against the wrong curve (Req. 13.8). A null entry of a correctly sized target is preserved
+        // as null too — it means "no target here", never 0 dB.
         var values = new double?[spectrum.Count];
+        if (target is not { Count: > 0 })
+        {
+            // No user target: a flat 0 dB one, which the dip's own fit levels.
+            Array.Fill(values, 0.0);
+            return Array.AsReadOnly(values);
+        }
+
+        // A target of another length than the decision grid is not indexed by raw position: its bins read null, and the
+        // dip is then unavailable rather than measured against the wrong curve (Req. 13.8). A null entry of a correctly
+        // sized target is preserved as null too — it means "no target here", never 0 dB.
+        //
+        // The caller states the grid the target was sampled at when it knows it, and then LENGTH IS NOT ENOUGH: two grids
+        // of the same size at different frequencies are different grids, and reading one by the other's position compares a
+        // level at one frequency against a reading at another. The frequencies are checked bin by bin here, where the grid
+        // is still known; a mismatch makes the whole comparison unavailable.
+        bool aligned = target.Count == spectrum.Count &&
+            (targetFrequencies is not { Count: > 0 } || JunctionMetrics.TargetGridMatches(targetFrequencies, spectrum.FrequenciesHz));
+
         for (int i = 0; i < spectrum.Count; i++)
         {
-            values[i] = target is { Count: > 0 } ? target[Math.Min(target.Count - 1, i)] ?? 0.0 : 0.0;
+            values[i] = aligned ? target[i] : null;
         }
 
         return Array.AsReadOnly(values);

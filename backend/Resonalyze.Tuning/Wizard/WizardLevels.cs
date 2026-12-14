@@ -192,11 +192,20 @@ public static class WizardLevels
     public static ChannelChain ChainOf(SheetRow row, ChannelRole role)
     {
         ArgumentNullException.ThrowIfNull(row);
-        double reference = (role == ChannelRole.Subwoofer ? row.LowPass : row.HighPass ?? row.LowPass)?.FrequencyHz ?? 0.0;
+        // One rule for every path that states a rotation: DeclaredChain.RotationReferenceOf. A subwoofer with only a
+        // high-pass is then stated at that high-pass, and one with both at its low-pass (Req. 12.7).
+        double reference = RotationReferenceOf(row.HighPass, row.LowPass, role);
         return new ChannelChain(
             row.HighPass, row.LowPass, row.PeqBank, row.Invert, row.GainDb, row.DelayMs, row.RotationDegrees, reference,
             row.AllPass);
     }
+
+    // The rotation's reference from a row's own edges, by the one rule the declared chain states: a subwoofer reads its
+    // LOW-pass first, every other way its high-pass, each falling back to the other edge (Req. 12.7).
+    internal static double RotationReferenceOf(FilterSetting? highPass, FilterSetting? lowPass, ChannelRole role) =>
+        role == ChannelRole.Subwoofer
+            ? lowPass?.FrequencyHz ?? highPass?.FrequencyHz ?? 0.0
+            : highPass?.FrequencyHz ?? lowPass?.FrequencyHz ?? 0.0;
 
     /// <summary>The sheet with <paramref name="gainsDb"/> dialled on the rows they name; every other row as it was.</summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>

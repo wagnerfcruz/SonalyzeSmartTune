@@ -106,7 +106,10 @@ public sealed class FineTunePropertyTests
             RotationReferenceHz: referenceHz);
         var midChain = new ChannelChain(GainDb: frontGainDb, DelayMs: shiftMs + request.Left.SideDelayMs);
 
-        // Every point of both sides, simulated here with the same public functions and nothing else.
+        // Every point of both sides, simulated here with the same public functions and nothing else. The chain that dials a
+        // rotation must be simulated with the profile's VERIFIED law: passing none is refused by the simulator instead of
+        // being predicted at an assumed angle (Req. 12.7).
+        IPhaseRotationLaw? law = ChainSimulator.VerifiedLawFor(request.Profile);
         var points = new List<(PointSpectrum Sub, PointSpectrum Mid)>();
         foreach (JunctionSide side in new[] { request.Left, request.Right })
         {
@@ -114,9 +117,9 @@ public sealed class FineTunePropertyTests
             {
                 points.Add((
                     ChainSimulator.Simulate(
-                        point.Sub.Spectrum, subChain, request.Profile.Grid.ProcessorSampleRateHz),
+                        point.Sub.Spectrum, subChain, request.Profile.Grid.ProcessorSampleRateHz, law),
                     ChainSimulator.Simulate(
-                        point.Midbass.Spectrum, midChain, request.Profile.Grid.ProcessorSampleRateHz)));
+                        point.Midbass.Spectrum, midChain, request.Profile.Grid.ProcessorSampleRateHz, law)));
             }
         }
 

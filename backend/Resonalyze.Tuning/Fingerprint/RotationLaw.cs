@@ -164,6 +164,21 @@ public sealed class ConstantLaw : IPhaseRotationLaw
             : Complex.One;
 }
 
+/// <summary>
+/// The law an UNVERIFIED profile yields: it realizes no angle and applies no phasor, so a chain that dials a rotation cannot
+/// be simulated with it (Req. 12.7). It is not the Helix model — an assumed law would predict a filter the unit may not run,
+/// which is exactly what an unverified fact forbids.
+/// </summary>
+public sealed class UnverifiedLaw : IPhaseRotationLaw
+{
+    public static UnverifiedLaw Instance { get; } = new();
+
+    public RotationLawFact Fact { get; } = new(
+        RotationLawKind.Constant, AllPassOrder: 1, Q: 1.0, RotationReference.ChannelCrossover, FixedReferenceHz: null);
+
+    public AllPassSpec? Realize(double degrees, double referenceHz, int processorSampleRateHz) => null;
+}
+
 /// <summary>Builds the law a profile states (Req. 12.7): a verified <see cref="RotationLawFact"/> becomes the
 /// <see cref="IPhaseRotationLaw"/> the simulator drives; a null fact falls back to <see cref="HelixLaw"/>, which is what
 /// an unverified unit is assumed to do.</summary>

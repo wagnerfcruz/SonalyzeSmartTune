@@ -68,15 +68,18 @@ public sealed record SumTarget(
     }
 
     /// <summary>
-    /// The side group's channels: every car channel on <paramref name="side"/>, ordered by id. A mono channel belongs to
-    /// neither side group; the system's own sum is the one that carries it.
+    /// The side group's channels: every car channel on <paramref name="side"/> EXCEPT the rear fill, ordered by id. A mono
+    /// channel belongs to neither side group; the system's own sum is the one that carries it. The rear fill is left out for
+    /// the same reason <see cref="MembersOf"/> leaves it out of every predefined sum — it is ambience, not part of the stage
+    /// the user is comparing (Req. 16.5, 23.5) — and leaving it in here made the "L" and "R" groups disagree with
+    /// <see cref="MembersOf"/> about what a side is.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="car"/> is null.</exception>
     public static IReadOnlyList<string> SideMembers(ChannelSide side, CarSetup car)
     {
         ArgumentNullException.ThrowIfNull(car);
         return Array.AsReadOnly(car.Channels
-            .Where(channel => channel.Side == side)
+            .Where(channel => channel.Side == side && channel.Role != ChannelRole.Rear)
             .OrderBy(channel => channel.ChannelId, StringComparer.Ordinal)
             .Select(channel => channel.ChannelId)
             .ToArray());

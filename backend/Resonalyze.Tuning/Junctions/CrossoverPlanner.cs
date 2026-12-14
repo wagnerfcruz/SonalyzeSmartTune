@@ -73,6 +73,9 @@ public sealed record UpperJunctionInputs(
 /// <param name="Thd">Each channel's measured distortion, for the demotion of Req. 15.10; null skips it.</param>
 /// <param name="TargetDb">The target curve on the bass decision grid; null reads a flat one. It only feeds the 130–250 Hz
 /// warning (Req. 15.9).</param>
+/// <param name="TargetFrequenciesHz">The frequencies <paramref name="TargetDb"/> was sampled at, in Hz; null leaves the
+/// curve trusted by length alone. When supplied, a target whose grid does not match the response's is refused rather than
+/// read by raw index — two grids of the same length are not the same grid (Req. 13.8).</param>
 /// <param name="FrontLargestInternalDelayMs">The largest delay already dialled on the front block, in ms.</param>
 /// <param name="SubChannelIds">The subwoofer's channel ids, so the bass junction's THD lookup reads only its own drivers
 /// (Req. 15.10).</param>
@@ -87,7 +90,8 @@ public sealed record PlannerInputs(
     IReadOnlyList<double?>? TargetDb = null,
     double FrontLargestInternalDelayMs = 0.0,
     IReadOnlyList<string>? SubChannelIds = null,
-    IReadOnlyList<string>? MidbassChannelIds = null);
+    IReadOnlyList<string>? MidbassChannelIds = null,
+    IReadOnlyList<double>? TargetFrequenciesHz = null);
 
 /// <summary>The planner's knobs, all of them the design's numbers (Req. 15).</summary>
 /// <param name="TopN">How many candidates each junction delivers (Req. 15.11).</param>
@@ -128,11 +132,15 @@ public sealed record PlannerOptions(
 /// <param name="BassEvaluate">The sub solver's exact evaluation of one candidate (Req. 15.4).</param>
 /// <param name="UpperTune">The junction tuner, for an upper junction's candidate set.</param>
 /// <param name="ResolveWindow">The auto-setup's window resolution.</param>
+/// <param name="BassEvaluateAllPass">The exact evaluation of a candidate that also dials an ALL-PASS. When null, a delivered
+/// bass candidate carrying an all-pass cannot be re-read for the 0.1-octave protection and the protection is reported
+/// uncertified instead of measured on a chain that omits it (Req. 15.4).</param>
 public sealed record PlannerPorts(
     Func<SubSolveRequest, SubSolveResult> BassSolve,
     Func<SubSolveRequest, int, bool, double, RotationChoice?, JunctionScore> BassEvaluate,
     Func<IReadOnlyList<JunctionTuneSide>, JunctionTuneOptions, JunctionTuneResult> UpperTune,
-    Func<IReadOnlyList<AutoSetupSource>, int, CrossoverAutoSetupOptions, JunctionWindowResolution> ResolveWindow)
+    Func<IReadOnlyList<AutoSetupSource>, int, CrossoverAutoSetupOptions, JunctionWindowResolution> ResolveWindow,
+    Func<SubSolveRequest, int, bool, double, RotationChoice?, AllPassChoice?, JunctionScore>? BassEvaluateAllPass = null)
 {
     /// <summary>The real engines.</summary>
     public static PlannerPorts Default { get; } = new(
@@ -140,7 +148,9 @@ public sealed record PlannerPorts(
         BassEvaluate: (request, ticks, invert, level, rotation) =>
             SubIntegrationSolver.EvaluateAt(request, ticks, invert, level, rotation),
         UpperTune: CrossoverJunctionTuner.Tune,
-        ResolveWindow: CrossoverAutoSetup.ResolveJunctionWindow);
+        ResolveWindow: CrossoverAutoSetup.ResolveJunctionWindow,
+        BassEvaluateAllPass: (request, ticks, invert, level, rotation, allPass) =>
+            SubIntegrationSolver.EvaluateAt(request, ticks, invert, level, rotation, allPass));
 }
 
 /// <summary>One candidate of one junction as the planner delivers it (Req. 15.11).</summary>
@@ -818,9 +828,18 @@ public static class CrossoverPlanner
         // EVERY pair is read at p5 with the real plants — no electrical pre-cut, no heuristic short cut. What makes that
         // affordable is the edge cache below: the plant times one edge is one vector that every pair sharing that edge
         // reuses, so the p5 read of a pair costs the alignment ladder's phasors and the loss sums, not a re-simulation.
-        IReadOnlyList<JunctionPoint> shortlistPoints = ShortlistPointsOf(inputs).ToArray();
+        //
+        // The plants are read through the sides the solver will actually see — after the pair's left/right offset — so the
+        // short list's crossing, ranking and refinement all belong to the chain the full evaluation re-reads (Req. 15.6).
+        (JunctionSide alignedLeft, JunctionSide alignedRight) =
+            AlignSides(inputs.BassLeft, inputs.BassRight, offset, profile.Grid);
+        IReadOnlyList<(JunctionPoint Point, double DelayMs)> shortlistEntries =
+            ShortlistPointsOf(alignedLeft, alignedRight);
+        IReadOnlyList<JunctionPoint> shortlistPoints = shortlistEntries.Select(entry => entry.Point).ToArray();
+        IReadOnlyList<double> shortlistDelays = shortlistEntries.Select(entry => entry.DelayMs).ToArray();
         int rate = profile.Grid.ProcessorSampleRateHz;
-        var plantCache = new PlantCache(shortlistPoints, rate, ChainSimulator.BesselCornerScaleOf(profile));
+        var plantCache = new PlantCache(
+            shortlistPoints, shortlistDelays, rate, ChainSimulator.BesselCornerScaleOf(profile));
 
         // Per band of 0.25 octave, the best ShortlistPerBand pairs by their p5 reading; the bands are then walked in order
         // of their own best reading, so a strong band contributes before a weaker one (Req. 15.2). A pair whose filtered
@@ -990,7 +1009,7 @@ public static class CrossoverPlanner
                 }
 
                 evaluated++;
-                var request = BassRequest(pair, inputs, profile, options);
+                var request = BassRequest(pair, inputs, profile, options, offset);
 
                 SubSolveResult solved = ports.BassSolve(request);
                 foreach (SubCandidate candidate in solved.Top)
@@ -1021,11 +1040,18 @@ public static class CrossoverPlanner
 
                     // The candidate's identity carries its PHASE control as well as its delay, polarity and level: two
                     // candidates that differ only by a rotation or an all-pass are different chains, and collapsing them into
-                    // one key would silently drop one of them from the ranking.
-                    string key =
-                        $"{KeyOf(pair)}|{candidate.FrontShiftTicks}|{candidate.SubInvert}|{candidate.SubLevelDb:F3}" +
-                        $"|{candidate.RotationDegrees?.ToString("F3", System.Globalization.CultureInfo.InvariantCulture) ?? "-"}" +
-                        (candidate.AllPass is { } ap ? FormattableString.Invariant($"|{ap.Order}|{ap.FrequencyHz:R}|{ap.Q:R}") : "|-");
+                    // one key would silently drop one of them from the ranking. The key is a CACHE key, so it is built under
+                    // the invariant culture: under pt-BR the default formatting writes "0,500" and the same candidate would
+                    // then miss its own cache entry (Req. 25.4).
+                    string rotationPart = candidate.RotationDegrees is { } degrees
+                        ? degrees.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)
+                        : "-";
+                    string allPassPart = candidate.AllPass is { } ap
+                        ? FormattableString.Invariant($"|{ap.Order}|{ap.FrequencyHz:R}|{ap.Q:R}")
+                        : "|-";
+                    string key = FormattableString.Invariant(
+                        $"{KeyOf(pair)}|{candidate.FrontShiftTicks}|{candidate.SubInvert}|{candidate.SubLevelDb:F3}|{rotationPart}") +
+                        allPassPart;
                     if (seen.Add(key))
                     {
                         candidates.Add(new BassCandidate(pair, candidate, key));
@@ -1150,7 +1176,7 @@ public static class CrossoverPlanner
                     continue;
                 }
 
-                bestJunctionRequest = BassRequest(candidate.Pair, inputs, profile, options);
+                bestJunctionRequest = BassRequest(candidate.Pair, inputs, profile, options, offset);
                 break;
             }
         }
@@ -1164,12 +1190,17 @@ public static class CrossoverPlanner
     private static (double Lo, double Hi) BassBounds() =>
         (JunctionClass.Bass.LowPassBounds.Lo, JunctionClass.Bass.HighPassBounds.Hi);
 
-    // Each midbass dials the proposed high-pass and keeps its own reference low-pass and delay.
+    // Each midbass dials the proposed high-pass and keeps its own reference low-pass and delay. The pair's left/right
+    // offset is applied to the plants BEFORE the solver reads them: the two midbasses arrive at different times, and scoring
+    // the sub against a left and a right that are not aligned with each other would judge the junction on a car nobody
+    // dialled (Req. 15.6). The offset is the one the arrivals state, delay_L − delay_R.
     private static SubSolveRequest BassRequest(
-        Pair pair, PlannerInputs inputs, DeviceProfile profile, PlannerOptions options) =>
-        new(
-            Left: WithCandidateFilters(inputs.BassLeft, pair),
-            Right: WithCandidateFilters(inputs.BassRight, pair),
+        Pair pair, PlannerInputs inputs, DeviceProfile profile, PlannerOptions options, RoleOffset? midbassOffset = null)
+    {
+        (JunctionSide left, JunctionSide right) = AlignSides(inputs.BassLeft, inputs.BassRight, midbassOffset, profile.Grid);
+        return new SubSolveRequest(
+            Left: WithCandidateFilters(left, pair),
+            Right: WithCandidateFilters(right, pair),
             Filters: new SubFilters(
                 SubHighPass: null,
                 SubLowPass: pair.SubLp,
@@ -1177,25 +1208,118 @@ public static class CrossoverPlanner
                 MidbassLowPass: null,
                 SubLevelHighDb: profile.Grid.Gain.MaxDb),
             Profile: profile,
-            Front: new FrontBlock(inputs.FrontLargestInternalDelayMs),
+            // The front's largest delay is recomputed AFTER the left/right adjustment, before the solver limits its common
+            // shift: the solver adds that shift on top of each side's own delay, so a side the alignment left at 1 ms
+            // already spends 1 ms of the 20 ms ceiling and only 19 ms of shift remain. The largest is the MAXIMUM over the
+            // front — the midbasses' new delays replace the ones the front block already counted, they do not add to them.
+            Front: new FrontBlock(Math.Max(
+                inputs.FrontLargestInternalDelayMs, Math.Max(left.SideDelayMs, right.SideDelayMs))),
             JunctionClass: JunctionClass.Bass,
             TargetDb: inputs.TargetDb,
+            TargetFrequenciesHz: inputs.TargetFrequenciesHz,
             TopN: options.TopN);
+    }
 
     private static JunctionSide WithCandidateFilters(JunctionSide side, Pair pair) =>
         side with { Filters = new MidbassFilters(pair.MbHp, side.Filters?.LowPass) };
 
-    // The points the short list reads: p5 on both sides, as the design has it (Req. 15.2). A project whose captures do not
-    // name p5 — a test's synthetic pair, or one taken under another protocol — is read at every point it does have, so the
-    // short list never comes back empty for lack of one name.
-    private static IEnumerable<JunctionPoint> ShortlistPointsOf(PlannerInputs inputs)
+    // The two sides brought to the pair's left/right offset, delay_L − delay_R (Req. 15.6). The solver adds one COMMON
+    // shift on top of each side's own delay, so what the junction has to be scored at is a pair whose difference already
+    // equals the offset — and the offset the arrivals state is the TARGET difference, not an increment. What is applied is
+    // therefore the RESIDUAL, the target less the difference the sides already carry: a pair whose channels are already
+    // 1 ms and 0 ms apart is left alone, and a pair that starts symmetric takes the whole offset.
+    //
+    // The arithmetic is done in the DEVICE'S OWN TICKS, never in floating-point ms: a residual split ±half lands on half a
+    // tick (1.005/0.995 ms on a 0.01 ms grid) and the pair is then not on the grid at all. Both sides are quantized and the
+    // exact residual is given to ONE side, so the result is a difference of exactly the requested number of ticks with both
+    // sides on the grid. The pair is never lifted to make room: a lift keeps the difference but spends the ceiling on a
+    // delay nobody asked for, and the solver would then have that much less common shift left.
+    //
+    // The audit's regression hook: the same alignment the planner applies, reachable so a test can assert on the delay the
+    // SIMULATION uses rather than on the offset the candidate merely reports.
+    internal static (JunctionSide Left, JunctionSide Right) AlignSidesForTest(
+        JunctionSide left, JunctionSide right, RoleOffset? offset, DeviceGrid? grid = null) =>
+        AlignSides(left, right, offset, grid ?? DeviceProfile.FromPreset("steg-ss-dsp12").Grid);
+
+    /// <summary>
+    /// The same alignment the planner applies to the bass pair, for the orchestration that rebuilds the solver's request
+    /// from the sheet: the wizard must hand the solver the pair the planner SCORED, or the two read different chains and a
+    /// candidate the plan certified is rejected against a baseline nobody will dial (Req. 15.6).
+    /// </summary>
+    internal static (JunctionSide Left, JunctionSide Right) AlignBassPair(
+        JunctionSide left, JunctionSide right, RoleOffset? offset, DeviceGrid grid) =>
+        AlignSides(left, right, offset, grid);
+
+    // The audit's regression hook: the planner's own target read, reachable with an explicit grid and target grid so a test
+    // can pin that two grids of the same length are not the same grid.
+    internal static double? TargetAtForTest(
+        IReadOnlyList<double?>? target, int index, int gridCount, IReadOnlyList<double>? grid,
+        IReadOnlyList<double>? targetFrequencies) => TargetAt(target, index, gridCount, grid, targetFrequencies);
+
+    private static (JunctionSide Left, JunctionSide Right) AlignSides(
+        JunctionSide left, JunctionSide right, RoleOffset? offset, DeviceGrid grid)
     {
-        JunctionSide left = inputs.BassLeft;
-        JunctionSide right = inputs.BassRight;
-        var atP5 = left.Points.Concat(right.Points)
-            .Where(point => string.Equals(point.PointId, "p5", StringComparison.Ordinal))
-            .ToArray();
-        return atP5.Length > 0 ? atP5 : left.Points.Concat(right.Points).ToArray();
+        if (offset is not { } roleOffset || !double.IsFinite(roleOffset.LeftMinusRightDelayMs))
+        {
+            return (left, right);
+        }
+
+        int leftTicks = grid.ToDelayTicks(left.SideDelayMs);
+        int rightTicks = grid.ToDelayTicks(right.SideDelayMs);
+        int targetTicks = roleOffset.LeftMinusRightDelayTicks;
+        int residualTicks = targetTicks - (leftTicks - rightTicks);
+        if (residualTicks == 0)
+        {
+            return (left, right);
+        }
+
+        // The whole residual goes to ONE side, in ticks: half of an odd residual is not a tick the device can dial, and a
+        // pair split across it would sit between the grid's own settings. The side that takes it is the LEFT when the
+        // residual is positive and the RIGHT when it is negative; when that side would go below zero the OTHER one takes it,
+        // with the opposite sign — the same difference, dialled from the other end.
+        //
+        // The pair is never LIFTED to make room. A lift adds the same delay to both sides, which keeps the difference but
+        // spends the device's ceiling on a delay nobody asked for: the solver would then have that much less common shift
+        // left, and a car that fits would be reported infeasible.
+        int candidateLeft = residualTicks > 0 ? leftTicks + residualTicks : leftTicks;
+        int candidateRight = residualTicks > 0 ? rightTicks : rightTicks - residualTicks;
+        if (candidateLeft < 0 || candidateRight < 0)
+        {
+            candidateLeft = residualTicks > 0 ? leftTicks : leftTicks - residualTicks;
+            candidateRight = residualTicks > 0 ? rightTicks + residualTicks : rightTicks;
+        }
+
+        if (candidateLeft < 0 || candidateRight < 0)
+        {
+            // Neither end can reach the target inside the grid: the pair is left as the sheet has it rather than clamped to
+            // a difference nobody asked for. The solver's own search still reads the real pair.
+            return (left, right);
+        }
+
+        return (left with { SideDelayMs = grid.DelayMs(candidateLeft) },
+            right with { SideDelayMs = grid.DelayMs(candidateRight) });
+    }
+
+    // The points the short list reads — p5 on both sides, as the design has it (Req. 15.2) — each paired with the delay its
+    // midbass channel already carries. A project whose captures do not name p5 — a test's synthetic pair, or one taken under
+    // another protocol — is read at every point it does have, so the short list never comes back empty for lack of one name.
+    // The delay is the side's own: the short list reads at zero common shift, and the full solver adds its shift on top.
+    private static IReadOnlyList<(JunctionPoint Point, double DelayMs)> ShortlistPointsOf(
+        JunctionSide left, JunctionSide right)
+    {
+        var all = new List<(JunctionPoint Point, double DelayMs)>(left.Points.Count + right.Points.Count);
+        foreach (JunctionPoint point in left.Points)
+        {
+            all.Add((point, left.SideDelayMs));
+        }
+
+        foreach (JunctionPoint point in right.Points)
+        {
+            all.Add((point, right.SideDelayMs));
+        }
+
+        var atP5 = all.Where(entry => string.Equals(entry.Point.PointId, "p5", StringComparison.Ordinal)).ToArray();
+        return Array.AsReadOnly(atP5.Length > 0 ? atP5 : all.ToArray());
     }
 
     // The complex H(f) of ONE edge over the short-list points, cached by the edge's own key AND by its slot. A pair shares
@@ -1208,13 +1332,22 @@ public static class CrossoverPlanner
         private readonly int rate;
         private readonly Dictionary<string, Complex[][]> byEdge = new(StringComparer.Ordinal);
 
+        // The delay each short-list point's midbass channel already carries, in ms, aligned to the pair's left/right
+        // offset. The full solver adds `shiftMs + side.SideDelayMs` to that side's midbass, so the short list has to read
+        // the plants through the same delays or it ranks pairs on a car the full evaluation never sees — a pair whose
+        // crossing sits at a different frequency once the two sides are brought together. The subwoofer is mono and
+        // carries none.
+        private readonly IReadOnlyList<double> midbassDelaysMs;
+
         // The profile's verified Bessel corner scale: a Bessel edge must be simulated at the corner the device really runs,
         // exactly as the solver and the chain simulator do, or the short list ranks chains the plan will not deliver.
         private readonly double besselCornerScale;
 
-        public PlantCache(IReadOnlyList<JunctionPoint> points, int rate, double besselCornerScale)
+        public PlantCache(
+            IReadOnlyList<JunctionPoint> points, IReadOnlyList<double> midbassDelaysMs, int rate, double besselCornerScale)
         {
             this.points = points;
+            this.midbassDelaysMs = midbassDelaysMs;
             this.rate = rate;
             this.besselCornerScale = besselCornerScale;
             Frequencies = points.Count > 0 ? points[0].Sub.Spectrum.FrequenciesHz : Array.Empty<double>();
@@ -1334,7 +1467,9 @@ public static class CrossoverPlanner
         // edges and the lattice's whole shape read costs each edge three biquad evaluations ONCE.
         private Complex EdgeAt(string slot, FilterSetting edge, CrossoverSpec spec, double hz, int rate)
         {
-            string key = $"{slot}|{KeyOf(edge)}|{hz:F6}";
+            // A cache key is built under the invariant culture: under pt-BR the default formatting writes
+            // "70,000000" and the same edge would then miss its own cache entry (Req. 25.4).
+            string key = FormattableString.Invariant($"{slot}|{KeyOf(edge)}|{hz:F6}");
             if (shapeValues.TryGetValue(key, out Complex cached))
             {
                 return cached;
@@ -1562,10 +1697,23 @@ public static class CrossoverPlanner
             for (int i = 0; i < points.Count; i++)
             {
                 PointSpectrum plant = highPass ? points[i].Midbass.Spectrum : points[i].Sub.Spectrum;
+                // The midbass's own channel delay is part of the chain it runs: the full solver adds it to every
+                // candidate's shift, so the short list must read the same way or its crossing belongs to another car.
+                double delayMs = highPass && i < midbassDelaysMs.Count ? midbassDelaysMs[i] : 0.0;
                 var row = new Complex[plant.Count];
                 for (int bin = 0; bin < plant.Count; bin++)
                 {
-                    row[bin] = plant.Values[bin] is { } value ? value * response(plant.FrequenciesHz[bin]) : Complex.Zero;
+                    if (plant.Values[bin] is not { } value)
+                    {
+                        row[bin] = Complex.Zero;
+                        continue;
+                    }
+
+                    double hz = plant.FrequenciesHz[bin];
+                    Complex filtered = value * response(hz);
+                    row[bin] = delayMs == 0.0
+                        ? filtered
+                        : filtered * Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * delayMs / 1000.0);
                 }
 
                 values[i] = row;
@@ -1741,9 +1889,12 @@ public static class CrossoverPlanner
                     continue;
                 }
 
-                    if (drop > options.BassMarginDropOct)
+                if (drop > options.BassMarginDropOct)
                 {
-                    log.Add($"Candidato {lowPass.FrequencyHz:F0} Hz rejeitado: custa {drop:F3} oct da margem do grave.");
+                    // A decision-log line is user-facing Brazilian Portuguese text, so it is formatted with PtBr and not
+                    // with the machine's culture: under en-US it would print a decimal point where the rest of the log
+                    // prints a comma.
+                    log.Add($"Candidato {PtBr.Number(lowPass.FrequencyHz, 0)} Hz rejeitado: custa {PtBr.Number(drop, 3)} oct da margem do grave.");
                     continue;
                 }
             }
@@ -1911,7 +2062,7 @@ public static class CrossoverPlanner
                     low = Math.Max(low, resolved.LowHz);
                     high = Math.Min(high, resolved.HighHz);
                     log.Add(
-                        $"Janela {junction.Name}: {resolved.LowHz:F0}–{resolved.HighHz:F0} Hz pela resolução do ajuste automático.");
+                        $"Janela {junction.Name}: {PtBr.Number(resolved.LowHz, 0)}–{PtBr.Number(resolved.HighHz, 0)} Hz pela resolução do ajuste automático.");
                 }
             }
         }
@@ -2285,31 +2436,54 @@ public static class CrossoverPlanner
         var losses = new List<double>(pairs.Count);
         var leftWidths = new List<double>(sideCounts[0]);
         var rightWidths = new List<double>(sideCounts[1]);
+
+        // The relative time alignment the pair really needs (Req. 15.2, 15.5): the two ways arrive with different times of
+        // flight, and scoring them at a zero relative delay measures a junction nobody dials — a symmetric Linkwitz-Riley
+        // pair whose upper way arrives 1.40 ms late reads a zero width and is thrown away, while an asymmetric pair that
+        // happens to be deflected into phase at zero wins. The search walks the device's own delay grid and keeps the shift
+        // that maximizes the worst-case Largura_30 across the points; the widths, the losses and the Margin are then read at
+        // THAT shift, which is the alignment the sheet can actually dial.
+        int alignmentTicks = BestAlignmentTicks(pairs, column, grid);
+        double alignmentMs = grid.DelayMs(alignmentTicks);
+
         int cursor = 0;
         foreach ((PointSpectrum lowerSpectrum, PointSpectrum upperSpectrum) in pairs)
         {
             Complex[] lower = ValuesOf(lowerSpectrum);
-            Complex[] upper = ValuesOf(upperSpectrum);
+            Complex[] upper = Shift(ValuesOf(upperSpectrum), frequencies, alignmentMs);
             double width = JunctionMetrics.Width30Oct(lower, upper, column);
             widths.Add(width);
-            losses.Add(JunctionMetrics.SumLossDb(lower, upper, frequencies, crossing));
+
+            // The loss reads the pair as the capture has it, with the upper way shifted once by the alignment — the same
+            // shift the width just read. A bin where either way is null is "no reading" and stays out of the window,
+            // instead of counting as a zero that sums to a cancellation.
+            losses.Add(JunctionMetrics.SumLossDb(
+                ArrayOf(lowerSpectrum),
+                ShiftNullable(upperSpectrum.Values, frequencies, alignmentMs),
+                frequencies,
+                crossing));
             (cursor < sideCounts[0] ? leftWidths : rightWidths).Add(width);
             cursor++;
         }
 
         // THE MARGIN of the Largura_30 over the junction's own reach (Req. 13.3), and the worst ear group's coherent power
-        // sum at the SAME reach above 1 kHz (Req. 13.11).
-        double margin = MarginOf(inputs, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid);
+        // sum at the SAME reach above 1 kHz (Req. 13.11). Both are read around the alignment found above.
+        double margin = MarginOf(inputs, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid, alignmentTicks);
 
         double powerSum = double.NaN;
         if (junction.PowerSum && earGroups.Count > 0)
         {
-            // The power sum is read across the junction's whole reach, not at 0 ms alone (Req. 13.11): the score must report
-            // the WORST the head can move, so a cancellation that appears a tick either side is caught. The reach is the
-            // junction's own (0.02 ms above 1 kHz) expressed in the profile's delay ticks, and the worst group decides.
+            // The power sum is read across the junction's whole reach, not at the alignment alone (Req. 13.11): the score
+            // must report the WORST the head can move, so a cancellation that appears a tick either side is caught. The
+            // reach is the junction's own (0.02 ms above 1 kHz) expressed in the profile's delay ticks, and the worst group
+            // decides. The alignment found above is the centre of that reach, not a zero shift.
             int reachTicks = ReachTicks(junction.ReachMs, grid.DelayStepMs);
             double worstSum = double.PositiveInfinity;
-            for (int ticks = -reachTicks; ticks <= reachTicks; ticks++)
+            // The reach is walked inside the device's own delay range: a tick below zero or above the ceiling is not a delay
+            // the sheet could dial, and reading one would report a worst case for a shift nobody can apply.
+            int firstTick = Math.Max(-grid.MaxDelayTicks, alignmentTicks - reachTicks);
+            int lastTick = Math.Min(grid.MaxDelayTicks, alignmentTicks + reachTicks);
+            for (int ticks = firstTick; ticks <= lastTick; ticks++)
             {
                 double shiftMs = grid.DelayMs(ticks);
                 double atShift = JunctionMetrics.WorstGroupPowerSumDb(earGroups, frequencies, shiftMs, crossing);
@@ -2326,13 +2500,19 @@ public static class CrossoverPlanner
         // The power sum is one number for the pair, so a power-sum junction scores both sides with it.
         double leftScore = junction.PowerSum && double.IsFinite(powerSum)
             ? powerSum
-            : sideCounts[0] > 0 ? MarginOfSide(inputs.Left, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid) : margin;
+            : sideCounts[0] > 0
+                ? MarginOfSide(inputs.Left, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid, alignmentTicks)
+                : margin;
         double rightScore = junction.PowerSum && double.IsFinite(powerSum)
             ? powerSum
-            : sideCounts[1] > 0 ? MarginOfSide(inputs.Right, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid) : margin;
+            : sideCounts[1] > 0
+                ? MarginOfSide(inputs.Right, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid, alignmentTicks)
+                : margin;
 
-        // The predicted sum from that same full chain, on the decision grid; it is resampled to the Grade_Log by the caller.
-        IReadOnlyList<CurveValue> sum = MedianSumOf(pairs);
+        // The predicted sum from that same full chain, on the decision grid, read at the SAME alignment the widths, the losses
+        // and the Margin were read at: the sum the sheet publishes is the sum of the chain the sheet dials, not of a
+        // zero-shift pair the candidate never was.
+        IReadOnlyList<CurveValue> sum = MedianSumOf(pairs, alignmentMs);
         return new UpperReading(
             crossing, margin, Median(widths), Minimum(losses), Median(losses), powerSum, leftScore, rightScore, sum);
     }
@@ -2345,7 +2525,8 @@ public static class CrossoverPlanner
         int rate,
         int column,
         double besselCornerScale,
-        DeviceGrid grid)
+        DeviceGrid grid,
+        int alignmentTicks)
     {
         double margin = double.PositiveInfinity;
         foreach ((IReadOnlyList<UpperJunctionPoint> points, _) in new[]
@@ -2358,16 +2539,190 @@ public static class CrossoverPlanner
                 continue;
             }
 
-            margin = Math.Min(margin, MarginOfSide(points, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid));
+            margin = Math.Min(margin,
+                MarginOfSide(points, junction, lowerChain, upperChain, rate, column, besselCornerScale, grid, alignmentTicks));
         }
 
         return double.IsInfinity(margin) ? 0.0 : margin;
     }
 
+    // The coarse step of the upper junction's time-alignment walk, in ms. The walk only has to land in the right lobe of the
+    // width — a 0.25 ms step spans a 1.40 ms flight difference in a handful of reads — and the fine pass then lands on the
+    // device's own tick.
+    private const double AlignmentCoarseStepMs = 0.25;
+
+    // One bin of the decision grid, in device ticks, AT THE CROSSING: the width metric's own resolution. A coarse step finer
+    // than this cannot resolve a different width, and the fine pass around it would then be anchored on a plateau rather than
+    // on the lobe's peak. The bin is measured at the crossing's own frequency — the grid is logarithmic, so a bin at 20 Hz is
+    // a hundred times wider in time than one at 300 Hz, and reading the first bin would make the step useless where it matters.
+    private static int BinStepTicks(IReadOnlyList<double> frequencies, int column, DeviceGrid grid)
+    {
+        if (frequencies.Count < 2 || column < 0 || column >= frequencies.Count || !(frequencies[column] > 0.0))
+        {
+            return 1;
+        }
+
+        // The grid's own ratio, read from the first pair, applied at the crossing: one bin is (ratio − 1)·f Hz there, which
+        // is (ratio − 1)/(2π·f) ms of period.
+        double ratio = frequencies[1] / frequencies[0];
+        double binMs = 1000.0 * (ratio - 1.0) / (Math.Tau * frequencies[column]);
+        return Math.Max(1, grid.ToDelayTicks(binMs));
+    }
+
+    // The audit's regression hook: the upper junction's own alignment, reachable so a test can pin that the search looks in
+    // BOTH directions — a pair whose upper way arrives late needs the LOWER way delayed, and a search that only adds delay to
+    // the upper one reports zero and publishes a sum for a chain nobody dials.
+    internal static int BestAlignmentTicksForTest(
+        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs, int column, DeviceGrid grid) =>
+        BestAlignmentTicks(pairs, column, grid);
+
+    // The same alignment read from the junction class's own crossing column: what `ScoreUpper` applies to the published sum,
+    // reachable so a test can compare the curve against the SAME shift the planner scored it at.
+    internal static int BestAlignmentTicksForTest(
+        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs, JunctionClass junction, DeviceGrid grid)
+    {
+        int column = CrossingColumnOf(pairs, junction);
+        return column < 0 ? 0 : BestAlignmentTicks(pairs, column, grid);
+    }
+
     internal static int ReachTicks(double reachMs, double stepMs) =>
         reachMs <= 0.0 ? 0 : stepMs > reachMs ? 1 : (int)Math.Floor((reachMs + 1e-9) / stepMs);
 
-    // The Margin of a single side: the smallest worst-case Largura_30 a delay within the reach reaches (Req. 13.3).
+    // The relative delay, in device ticks, that best aligns the upper way to the lower one (Req. 15.2, 15.5): the tick
+    // within ±MaxDelayTicks that maximizes the worst Largura_30 across the points, then the worst measured sum loss,
+    // then prefers the smaller shift. The search is a coarse walk over the whole grid followed by a fine walk around the best
+    // coarse tick, so a 0.01 ms device is not walked tick by tick across 20 ms. Zero when no point carries a crossing.
+    private static int BestAlignmentTicks(
+        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs, int column, DeviceGrid grid)
+    {
+        if (pairs.Count == 0 || column < 0)
+        {
+            return 0;
+        }
+
+        IReadOnlyList<double> frequencies = pairs[0].Lower.FrequenciesHz;
+        var lower = new Complex[pairs.Count][];
+        var upper = new Complex[pairs.Count][];
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            lower[i] = ValuesOf(pairs[i].Lower);
+            upper[i] = ValuesOf(pairs[i].Upper);
+        }
+
+        double WorstAt(int ticks)
+        {
+            double shiftMs = grid.DelayMs(ticks);
+            double worst = double.PositiveInfinity;
+            for (int i = 0; i < lower.Length; i++)
+            {
+                Complex[] shifted = Shift(upper[i], frequencies, shiftMs);
+                worst = Math.Min(worst, JunctionMetrics.Width30Oct(lower[i], shifted, column));
+                if (worst == 0.0)
+                {
+                    break;
+                }
+            }
+
+            return worst;
+        }
+
+        // The walk is SIGNED over the device's whole range: a negative tick delays the LOWER way, which is the alignment a
+        // junction whose upper way arrives LATE needs. Both directions are realizable — the sheet gives every front way its own
+        // delay in [0, MaxDelayMs], so `WizardSheetEvaluation` factors the common UPPER delay out and the lower way keeps the
+        // difference — and refusing the negative side scored a junction nobody dials: an upper way 1 ms late at 300 Hz needs
+        // −100 ticks, and a positive-only walk lands a whole cycle away (+233 ticks at 0.01 ms), publishing a sum for a chain
+        // the sheet cannot dial. The reach walks stay inside the device's own range, so a signed alignment never reads a tick
+        // below −MaxDelayTicks.
+        int maxTicks = grid.MaxDelayTicks;
+
+        // The coarse step is clamped to the width metric's own resolution: `Width30Oct` moves in whole bins (one bin is
+        // ~0.056 ms at 300 Hz on the 96-point grid), so a finer anchor buys nothing and can land the ±coarse fine pass off
+        // the plateau that holds the true optimum. Stepping by one bin makes the fine walk span two bins either side of the
+        // anchor, enough to slide onto the exact alignment whenever the grid resolves it.
+        int coarse = Math.Max(1, Math.Min(grid.ToDelayTicks(AlignmentCoarseStepMs), BinStepTicks(frequencies, column, grid)));
+
+        // The loss at the crossing, in dB, for the tie-break: the width metric is a whole number of bins, so a plateau of
+        // ticks reads the SAME width (a 300 Hz pair 1 ms apart holds the 30° window from −95 to −105 ticks). Inside that
+        // plateau the alignment that sums best is the one to dial, and the loss is the only reading that distinguishes them.
+        double LossAt(int ticks)
+        {
+            double shiftMs = grid.DelayMs(ticks);
+            double worst = double.PositiveInfinity;
+            foreach (var (lowerSpectrum, upperSpectrum) in pairs)
+            {
+                var shifted = ShiftNullable(upperSpectrum.Values, frequencies, shiftMs);
+                double loss = JunctionMetrics.SumLossDb(lowerSpectrum.Values, shifted, frequencies, frequencies[column]);
+                if (double.IsFinite(loss))
+                {
+                    worst = Math.Min(worst, loss);
+                }
+            }
+
+            return double.IsFinite(worst) ? worst : double.NegativeInfinity;
+        }
+
+        int best = 0;
+        double bestWidth = double.NegativeInfinity;
+        double bestLoss = double.NegativeInfinity;
+
+        // The walk is CENTRED on zero and alternates outward — 0, +coarse, −coarse, +2·coarse, −2·coarse, … — so the
+        // alignment that moves the two ways least is visited first and a plateau is settled by the loss, never by the order
+        // the walk happens to reach a tick in.
+        void Visit(int ticks)
+        {
+            double width = WorstAt(ticks);
+            if (!double.IsFinite(width))
+            {
+                return;
+            }
+
+            if (width > bestWidth + 1e-12)
+            {
+                bestWidth = width;
+                best = ticks;
+                bestLoss = LossAt(ticks);
+                return;
+            }
+
+            if (Math.Abs(width - bestWidth) > 1e-12)
+            {
+                return;
+            }
+
+            // The plateau: the better sum wins, then the smaller displacement, then the negative side.
+            double loss = LossAt(ticks);
+            if (loss > bestLoss + 1e-12 ||
+                ((loss == bestLoss || Math.Abs(loss - bestLoss) <= 1e-12) &&
+                 (Math.Abs(ticks) < Math.Abs(best) || (Math.Abs(ticks) == Math.Abs(best) && ticks < best))))
+            {
+                best = ticks;
+                bestLoss = loss;
+            }
+        }
+
+        for (int step = 0; step * coarse <= maxTicks; step++)
+        {
+            Visit(step * coarse);
+            if (step > 0)
+            {
+                Visit(-step * coarse);
+            }
+        }
+
+        // The fine walk around the coarse winner, on the device's own step: the coarse grid only has to land in the right
+        // lobe, and the fine walk then finds the tick the sheet will dial.
+        int low = Math.Max(-maxTicks, best - coarse);
+        int high = Math.Min(maxTicks, best + coarse);
+        for (int ticks = low; ticks <= high; ticks++)
+        {
+            Visit(ticks);
+        }
+
+        return best;
+    }
+
+    // The Margin of a single side: the smallest worst-case Largura_30 a delay within the reach of the ALIGNMENT reaches
+    // (Req. 13.3). The reach is walked around the alignment the pair really needs, never around a zero shift.
     private static double MarginOfSide(
         IReadOnlyList<UpperJunctionPoint> points,
         JunctionClass junction,
@@ -2376,7 +2731,8 @@ public static class CrossoverPlanner
         int rate,
         int column,
         double besselCornerScale,
-        DeviceGrid grid)
+        DeviceGrid grid,
+        int alignmentTicks)
     {
         // The reach is the junction's own — 0.10 ms below 1 kHz, 0.02 ms above (Req. 13.3, 13.11) — expressed in the PROFILE's
         // delay ticks. The earlier code hard-coded a 0.01 ms tick, which is the STEG's step but not every device's: on a
@@ -2385,9 +2741,12 @@ public static class CrossoverPlanner
         int reachTicks = ReachTicks(junction.ReachMs, grid.DelayStepMs);
         double margin = double.PositiveInfinity;
 
-        // Every admissible tick within the reach, the centre first: the reach is small (2 ticks at 0.02 ms on a 0.01 ms grid)
-        // and the margin is the WORST of them, so a coarse sample could step over the delay that hurts.
-        for (int ticks = -reachTicks; ticks <= reachTicks; ticks++)
+        // Every admissible tick within the reach, the alignment first: the reach is small (2 ticks at 0.02 ms on a 0.01 ms
+        // grid) and the margin is the WORST of them, so a coarse sample could step over the delay that hurts. The walk stays
+        // inside the device's own range — a tick the sheet cannot dial is not a margin it can lose.
+        int firstTick = Math.Max(-grid.MaxDelayTicks, alignmentTicks - reachTicks);
+        int lastTick = Math.Min(grid.MaxDelayTicks, alignmentTicks + reachTicks);
+        for (int ticks = firstTick; ticks <= lastTick; ticks++)
         {
             double delayMs = grid.DelayMs(ticks);
             double worst = double.PositiveInfinity;
@@ -2413,23 +2772,34 @@ public static class CrossoverPlanner
     }
 
     // How much of the bass junction's Margin one midbass low-pass costs, in octaves, at the worst case AND the median. NaN
-    // when the reference is missing or the re-read is not finite: the protection is then uncertified, never silently zero.
+    // when the reference is missing or a re-read is not finite: the protection is then uncertified, never silently zero.
     //
     // The re-read applies the candidate's own LOW-PASS to the SAME filters the solver simulated, and it keeps the phase
-    // control the winning candidate actually uses. Rotation is re-applied exactly (EvaluateAt takes it); an ALL-PASS is not,
-    // because EvaluateAt's port has no parameter for it — so a winner that carries an all-pass is reported UNCERTIFIED here
-    // instead of being re-scored as if it ran without that control.
+    // control the winning candidate actually uses: the rotation is rebuilt from the degrees the solver dialled, and an
+    // all-pass from the setting it delivered, so the re-read describes the chain the sheet will run (Req. 15.4).
+    // The audit's regression hook: the same measurement the planner publishes, reachable so a test can prove the drop is
+    // finite and that the re-read reproduced the delivered chain. Internal, not public: it is the planner's own arithmetic
+    // and has no meaning outside it.
+    internal static double BassMarginDropForTest(
+        SubSolveRequest request, SubCandidate before, FilterSetting midbassLowPass, PlannerPorts ports) =>
+        BassMarginDrop(request, before, midbassLowPass, ports);
+
+    // One side with the candidate's low-pass dialled. A side that states no filters of its own inherits the request's shared
+    // pair — the same fallback the solver applies — so the re-read never dereferences a null.
+    private static JunctionSide WithLowPass(
+        JunctionSide side, SubFilters shared, FilterSetting midbassLowPass) =>
+        side with
+        {
+            Filters = (side.Filters ?? new MidbassFilters(shared.MidbassHighPass, shared.MidbassLowPass)) with
+            {
+                LowPass = midbassLowPass
+            }
+        };
+
     private static double BassMarginDrop(
         SubSolveRequest request, SubCandidate before, FilterSetting midbassLowPass, PlannerPorts ports)
     {
         if (!double.IsFinite(before.MarginOct) || !double.IsFinite(before.MedianWidthOct))
-        {
-            return double.NaN;
-        }
-
-        // The winning candidate's all-pass cannot be reproduced by the evaluation port: refuse to certify a number that
-        // describes a different chain than the one being delivered.
-        if (before.AllPass is not null)
         {
             return double.NaN;
         }
@@ -2440,18 +2810,44 @@ public static class CrossoverPlanner
             ? RotationChoice.Of(degrees)
             : null;
 
+        // A delivered candidate that carries an ALL-PASS must be re-read WITH it: rebuilding the choice from the dialled
+        // setting reproduces the same filter the solver simulated. Without the port that can carry it, the drop cannot be
+        // certified and is reported as NaN rather than measured on a chain that omits the all-pass (Req. 15.4).
+        AllPassChoice? allPass = null;
+        if (before.AllPass is { } setting)
+        {
+            if (ports.BassEvaluateAllPass is null)
+            {
+                return double.NaN;
+            }
+
+            var spec = new AllPassSpec(
+                setting.Order == 1 ? AllPassType.FirstOrder : AllPassType.SecondOrder,
+                setting.FrequencyHz,
+                setting.Order == 1 ? 1.0 : setting.Q);
+            allPass = new AllPassChoice(
+                setting, spec, PhaseControlPolicy.CostMs(spec, request.Profile.Grid.ProcessorSampleRateHz));
+        }
+
         try
         {
             // The low-pass goes into the SHARED pair and into each side's own pair, so the solver's preference for the
-            // side's filters cannot drop the very edge this protection exists to evaluate.
+            // side's filters cannot drop the very edge this protection exists to evaluate. A side that carries NO filters of
+            // its own inherits the shared pair, which is exactly what the solver does — reading it as null there crashed the
+            // protection on every car whose sides were declared without their own crossover.
             var withLowPass = request with
             {
                 Filters = request.Filters with { MidbassLowPass = midbassLowPass },
-                Left = request.Left with { Filters = request.Left.Filters! with { LowPass = midbassLowPass } },
-                Right = request.Right with { Filters = request.Right.Filters! with { LowPass = midbassLowPass } }
+                Left = WithLowPass(request.Left, request.Filters, midbassLowPass),
+                Right = WithLowPass(request.Right, request.Filters, midbassLowPass)
             };
-            JunctionScore after = ports.BassEvaluate(
-                withLowPass, before.FrontShiftTicks, before.SubInvert, before.SubLevelDb, rotation);
+
+            // BOTH readings apply the same chain; only the midbass low-pass differs between them. The reference is the delivered
+            // candidate's own Margin and median width — the numbers the ranking used — and the re-read is the same
+            // junction with this candidate's low-pass, at the same shift and the same phase control.
+            JunctionScore after = allPass is { } choice
+                ? ports.BassEvaluateAllPass!(withLowPass, before.FrontShiftTicks, before.SubInvert, before.SubLevelDb, rotation, choice)
+                : ports.BassEvaluate(withLowPass, before.FrontShiftTicks, before.SubInvert, before.SubLevelDb, rotation);
             if (!double.IsFinite(after.MarginOct) || !double.IsFinite(after.MedianWidthOct))
             {
                 return double.NaN;
@@ -2464,6 +2860,11 @@ public static class CrossoverPlanner
         catch (ArgumentOutOfRangeException)
         {
             // A shift the grid refuses cannot be re-read: the protection is uncertified.
+            return double.NaN;
+        }
+        catch (ArgumentException)
+        {
+            // An all-pass or rotation the profile does not offer cannot be simulated: the protection is uncertified.
             return double.NaN;
         }
     }
@@ -2517,16 +2918,24 @@ public static class CrossoverPlanner
         IReadOnlyList<double> grid = inputs.BassLeft.Points.Count > 0
             ? inputs.BassLeft.Points[0].Midbass.Spectrum.FrequenciesHz
             : JunctionReader.GridOf(JunctionClass.Bass);
+        // The reference is read on the response WITHOUT the candidate's low-pass: the plateau is the driver's own passband
+        // level, and a low-pass that legitimately rolls off the top of the band must not drag that reference down with it —
+        // charging its own skirt to the high-pass is how a valid LR24 @ 250 Hz tripped the warning. The COMPARISON below
+        // still uses the full response, so a low-pass that really guts the band (320–400 Hz over a 150 Hz high-pass) is
+        // still seen (Req. 15.9).
+        IReadOnlyList<double?>? withoutLowPass = appliedLowPass is null
+            ? response
+            : MidbassResponseOn(new ChannelChain(HighPass: midbassHighPass), inputs, profile) ?? response;
         var window = new List<double>();
         var whole = new List<double>();
-        for (int i = 0; i < grid.Count && i < response.Count; i++)
+        for (int i = 0; i < grid.Count && i < withoutLowPass.Count; i++)
         {
-            if (response[i] is not { } db)
+            if (withoutLowPass[i] is not { } db || TargetAt(inputs.TargetDb, i, grid.Count, grid, inputs.TargetFrequenciesHz) is not { } target)
             {
                 continue;
             }
 
-            double deviation = db - TargetAt(inputs.TargetDb, i);
+            double deviation = db - target;
             whole.Add(deviation);
             if (grid[i] >= options.MidbassReferenceLowHz && grid[i] <= options.MidbassReferenceHighHz)
             {
@@ -2543,22 +2952,34 @@ public static class CrossoverPlanner
         var sortedWhole = whole.ToArray();
         Array.Sort(sortedWhole);
         double plateau = sortedWhole[(int)Math.Min(sortedWhole.Length - 1, Math.Floor(sortedWhole.Length * 0.9))];
-        double windowMax = window.Max();
-        double offset = windowMax >= plateau - 3.0 ? Median(window.ToArray()) : plateau;
+
+        // The reference is the window's OWN level only when the window really sits on the plateau. The test is the window's
+        // MEDIAN, not its maximum: a low-pass at 320–400 Hz leaves the window's first bin almost untouched (so the maximum
+        // still hugs the plateau) while dragging the median far down its ramp — taking that median would level the whole
+        // comparison against the ramp and hide a genuine high-pass cut (Req. 15.9). When the median is more than 3 dB below
+        // the plateau, the window is on a ramp and the plateau is the passband the driver really has.
+        double windowMedian = Median(window.ToArray());
+        double offset = Math.Abs(windowMedian - plateau) <= 3.0 ? windowMedian : plateau;
 
         // Every third-octave band whose CENTRE lies in the warning band, PLUS a band ending at its top edge: the centres of a
         // 1/3-octave ladder beginning at 130 Hz stop at 231.63 Hz, so 250 Hz itself would never be compared (Req. 15.9).
+        //
+        // The comparison is made on the driver's response WITHOUT the candidate's low-pass. That is the honest reading of
+        // Req. 15.9: the rule asks whether the midbass is cut too much by its HIGH-PASS, and the low-pass's own skirt — an
+        // LR24 at 250 Hz is already −3 dB there and −12 dB at 183 Hz — is the crossover doing its job, not a cut. Charging
+        // that skirt to the warning made a perfectly valid LR24 @ 250 Hz read as a gutted midbass.
         foreach ((double low, double high) in ThirdOctaveBands(options.MidbassWarnLowHz, options.MidbassWarnHighHz))
         {
             var deviations = new List<double>();
-            for (int i = 0; i < grid.Count && i < response.Count; i++)
+            for (int i = 0; i < grid.Count && i < withoutLowPass.Count; i++)
             {
-                if (grid[i] < low || grid[i] > high || response[i] is not { } db)
+                if (grid[i] < low || grid[i] > high || withoutLowPass[i] is not { } db ||
+                    TargetAt(inputs.TargetDb, i, grid.Count, grid, inputs.TargetFrequenciesHz) is not { } target)
                 {
                     continue;
                 }
 
-                deviations.Add(db - TargetAt(inputs.TargetDb, i) - offset);
+                deviations.Add(db - target - offset);
             }
 
             if (deviations.Count > 0 && Median(deviations) < -options.MidbassWarnDb)
@@ -2656,8 +3077,36 @@ public static class CrossoverPlanner
         return response;
     }
 
-    private static double TargetAt(IReadOnlyList<double?>? target, int index) =>
-        target is not null && index < target.Count && target[index] is { } value && double.IsFinite(value) ? value : 0.0;
+    // The target's level at <paramref name="index"/>, or null when the curve has no value there. A NULL CURVE (no target at
+    // all) reads a flat 0 dB — the neutral choice the design states for a project without a Curva_Alvo. A curve of another
+    // length than the response grid it is compared against is not indexed by raw position: its bins read null, and the
+    // comparison is then unavailable rather than measured against the wrong curve. A null ENTRY of a correctly sized curve
+    // stays null — "no target here" — and never becomes 0 dB, which would compare the midbass against a level the curve
+    // does not state (Req. 15.9).
+    private static double? TargetAt(
+        IReadOnlyList<double?>? target, int index, int gridCount = -1, IReadOnlyList<double>? grid = null,
+        IReadOnlyList<double>? targetFrequencies = null)
+    {
+        if (target is null)
+        {
+            return 0.0;
+        }
+
+        if (index < 0 || index >= target.Count || (gridCount >= 0 && gridCount != target.Count))
+        {
+            return null;
+        }
+
+        // A target that states its own grid is read only where that grid IS the response's: two grids of the same length
+        // are not the same grid, and indexing one by the other's position compares a level at one frequency against a
+        // reading at another. The comparison is then unavailable rather than wrong (Req. 13.8).
+        if (targetFrequencies is { Count: > 0 } declared && !JunctionMetrics.TargetGridMatches(declared, grid))
+        {
+            return null;
+        }
+
+        return target[index] is { } value && double.IsFinite(value) ? value : null;
+    }
 
     // ---------------------------------------------------------------------------------------------------------------
     // The left/right offsets (Req. 15.6)
@@ -2974,6 +3423,26 @@ public static class CrossoverPlanner
         return shifted;
     }
 
+    // The nullable twin of Shift: a bin the capture has nothing at stays null, so the metrics that preserve nulls never see
+    // it as a zero.
+    private static IReadOnlyList<Complex?> ShiftNullable(IReadOnlyList<Complex?> values, IReadOnlyList<double> frequencies, double delayMs)
+    {
+        if (delayMs == 0.0)
+        {
+            return values;
+        }
+
+        var shifted = new Complex?[values.Count];
+        for (int i = 0; i < values.Count; i++)
+        {
+            shifted[i] = values[i] is { } value
+                ? value * Complex.FromPolarCoordinates(1.0, -Math.Tau * frequencies[i] * delayMs / 1000.0)
+                : null;
+        }
+
+        return shifted;
+    }
+
     private static Complex[] ValuesOf(PointSpectrum spectrum)
     {
         var values = new Complex[spectrum.Count];
@@ -3100,8 +3569,14 @@ public static class CrossoverPlanner
     // summed at every point and both sides, then the SPATIAL MEDIAN of those magnitudes per bin. One point's sum alone
     // would present a single seat's answer as the junction's — the very defect this replaced. The median is taken on the
     // magnitude, not on the dB, so it is the level half the seats reach and never an average of two different shapes.
+    // The audit's regression hook: the published sum's own arithmetic, reachable so a test can prove the sum moves with the
+    // alignment instead of depending on a full plan certifying every junction first.
+    internal static IReadOnlyList<CurveValue> MedianSumOfForTest(
+        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs, double upperDelayMs) =>
+        MedianSumOf(pairs, upperDelayMs);
+
     private static IReadOnlyList<CurveValue> MedianSumOf(
-        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs)
+        IReadOnlyList<(PointSpectrum Lower, PointSpectrum Upper)> pairs, double upperDelayMs)
     {
         if (pairs.Count == 0)
         {
@@ -3124,7 +3599,14 @@ public static class CrossoverPlanner
                     continue;
                 }
 
-                magnitudes[usable++] = (a + b).Magnitude;
+                // The upper way is shifted ONCE, by the alignment the candidate was scored at — the same delay the widths
+                // and the loss were read with. A sum taken on the unshifted pair would publish a curve for a chain nobody
+                // dials, and the sheet's prediction would then disagree with the junction's own numbers.
+                Complex delayed = upperDelayMs == 0.0
+                    ? b
+                    : b * Complex.FromPolarCoordinates(
+                        1.0, -Math.Tau * frequencies[bin] * upperDelayMs / 1000.0);
+                magnitudes[usable++] = (a + delayed).Magnitude;
             }
 
             if (usable == 0)

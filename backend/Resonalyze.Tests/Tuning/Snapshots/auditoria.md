@@ -52,7 +52,7 @@ Status: aprovado
 
 | Item | Valor | Detalhe | Ação |
 | --- | --- | --- | --- |
-| Subwoofer — salto de ciclo | 0.00 ms | O atraso ajustado difere do melhor candidato em 0,00 ms, fora de um salto de ciclo inteiro, no cruzamento de 85 Hz. | — |
+| Subwoofer — salto de ciclo | -6.20 ms | O atraso ajustado difere do melhor candidato em -6,20 ms, fora de um salto de ciclo inteiro, no cruzamento de 101 Hz. | — |
 
 ## Simetria esquerda/direita
 

@@ -1,5 +1,6 @@
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -54,6 +55,11 @@ public static class WizardPlannerInputs
 
         var roleWays = new[] { leftMidbass, rightMidbass, leftMidrange, rightMidrange, leftTweeter, rightTweeter };
 
+        // The project's own target curve, sampled on the bass decision grid: the 130–250 Hz warning and the Vale read the
+        // curve the user actually chose, not a flat one. A target that cannot be read is left null and the planner falls
+        // back to flat, which is the neutral choice — never a wrong curve.
+        IReadOnlyList<double?>? targetDb = TargetOn(inputs.Target, profile);
+
         return new PlannerInputs(
             BassLeft: bassLeft,
             BassRight: bassRight,
@@ -61,12 +67,29 @@ public static class WizardPlannerInputs
             MidTweeter: midTweeter,
             Arrivals: ArrivalsOf(leftMidbass, rightMidbass, leftMidrange, rightMidrange, leftTweeter, rightTweeter),
             Thd: DistortionOf(documents, inputs.RoundId, roleWays),
-            TargetDb: null,
+            TargetDb: targetDb,
+            TargetFrequenciesHz: targetDb is null ? null : JunctionReader.GridOf(JunctionClass.Bass),
             FrontLargestInternalDelayMs: LargestInternalDelayMs(front),
             SubChannelIds: subWay is null ? null : Array.AsReadOnly(new[] { subWay.ChannelId }),
             MidbassChannelIds: leftMidbass is null || rightMidbass is null
                 ? null
                 : Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }));
+    }
+
+    // The project's target on the bass decision grid, or null when the project has none or it cannot be read. A target of
+    // another length than the grid it is compared against is refused by the metrics, so the sampling is done here, on the
+    // grid the planner will actually read.
+    private static IReadOnlyList<double?>? TargetOn(TargetSpec? spec, DeviceProfile profile)
+    {
+        if (spec is null)
+        {
+            return null;
+        }
+
+        TargetCurveResult read = TargetCurve.FromSpec(spec);
+        return read.Curve is { } curve
+            ? curve.Sample(JunctionReader.GridOf(JunctionClass.Bass))
+            : null;
     }
 
     /// <summary>
@@ -106,20 +129,46 @@ public static class WizardPlannerInputs
         var filters = new SubFilters(subWay.Config?.HighPass, bass.LowerLowPass, bass.UpperHighPass,
             upper?.LowerLowPass, inputs.Profile.Grid.Gain.MaxDb);
 
+        // The pair is brought to the SAME left/right offset the planner scored it at. The planner aligns the two sides
+        // before it reads the junction (CrossoverPlanner.AlignSides); handing the solver the raw midbass delays would score
+        // a different chain, and the candidate the plan certified would then be rejected against a baseline nobody dials.
+        RoleOffset? midbassOffset = crossovers.Offsets.FirstOrDefault(offset => offset.Role == ChannelRole.Midbass);
+        (JunctionSide alignedLeft, JunctionSide alignedRight) = CrossoverPlanner.AlignBassPair(
+            FinalSide(leftMidbass), FinalSide(rightMidbass), midbassOffset, inputs.Profile.Grid);
+
         return new SubSolveRequest(
-            Left: FinalSide(leftMidbass),
-            Right: FinalSide(rightMidbass),
+            Left: alignedLeft,
+            Right: alignedRight,
             Filters: filters,
             Profile: inputs.Profile,
-            Front: new FrontBlock(LargestInternalDelayMs(front)),
+            // The front's largest delay is the MAXIMUM of what the front already carries and the pair the alignment left
+            // behind: the solver adds its common shift on top of each side's own delay, so a side the alignment moved up
+            // spends that much of the ceiling before the shift starts.
+            Front: new FrontBlock(Math.Max(LargestInternalDelayMs(front),
+                Math.Max(alignedLeft.SideDelayMs, alignedRight.SideDelayMs))),
             JunctionClass: JunctionClass.Bass,
-            Tape: null,
+            // The project's own tape prior: the distance the user measured from the sub to the listening position. Passing a
+            // fixed null here made the solver's tape warning — and its σ comparison — describe a car with no tape at all,
+            // even when the project carried one (Req. 14.8).
+            Tape: TapeOf(inputs.Project, subWay.ChannelId),
             TargetDb: plannerInputs.TargetDb,
+            TargetFrequenciesHz: plannerInputs.TargetFrequenciesHz,
             TopN: topN,
             SubArrival: SubArrivalOf(subWay));
 
         JunctionSide FinalSide(WizardWay midbass) => BassSideOf(subWay, midbass, bass.UpperHighPass,
             upper?.LowerLowPass ?? midbass.Config?.LowPass, inputs.Profile);
+    }
+
+    // The project's tape prior for the subwoofer, or null when the project carries none. A non-finite or non-positive
+    // distance is not a measurement and is ignored.
+    private static TapePrior? TapeOf(ProjectSnapshot project, string subChannelId)
+    {
+        double? distance = project.Car.Channels
+            .FirstOrDefault(channel => string.Equals(channel.ChannelId, subChannelId, StringComparison.Ordinal))?.TapeDistanceCm;
+        return distance is { } cm && double.IsFinite(cm) && cm > 0.0
+            ? new TapePrior(cm)
+            : null;
     }
 
     private static ArrivalReading SubArrivalOf(WizardWay sub)

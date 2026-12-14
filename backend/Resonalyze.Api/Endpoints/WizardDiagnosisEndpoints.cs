@@ -10,6 +10,7 @@ using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
+using Resonalyze.Tuning.Verification;
 
 namespace Resonalyze.Api.Endpoints;
 
@@ -31,7 +32,7 @@ public sealed record DiagnosisFindingDto(
 /// <param name="Findings">The findings, ordered by priority and then by severity (Req. 19.12).</param>
 /// <param name="Location">Whether the frontal localization is a prediction or is confirmed by listening (Req. 19.14).</param>
 /// <param name="LocationStatement">The same, as the user reads it, in Portuguese.</param>
-/// <param name="ResidualGroupDelayMs">The residual delay available to the front, in ms; null when unavailable.</param>
+/// <param name="ResidualGroupDelayMs">The junction's residual group delay, in ms; null when unavailable.</param>
 /// <param name="ResidualGroupDelayReason">Why it is unavailable, in Portuguese; null when it is available.</param>
 /// <param name="LeakCrossingHz">The acoustic crossing the leak reading is anchored at, in Hz, measured on the evaluated
 /// configuration's own simulated pairs — PEQ included. Null when the ways do not cross, in which case the reading falls
@@ -42,7 +43,11 @@ public sealed record TrunkBassDiagnosisDto(
     string LocationStatement,
     double? ResidualGroupDelayMs,
     string? ResidualGroupDelayReason,
-    double? LeakCrossingHz = null);
+    double? LeakCrossingHz = null)
+{
+    /// <summary>Delay still available to the front on the current device grid, in ms.</summary>
+    public double? FrontDelayHeadroomMs { get; init; }
+}
 
 /// <summary>Request body for <c>POST /api/wizard/diagnose-trunk-bass</c>.</summary>
 /// <param name="RoundId">The round whose captures are diagnosed; the project's latest when null.</param>
@@ -203,6 +208,40 @@ public static partial class WizardEndpoints
         ChannelConfig? leftConfig = project.ChannelConfigFor(currentVersionId, left.ChannelId);
         ChannelConfig? rightConfig = project.ChannelConfigFor(currentVersionId, right.ChannelId);
 
+        IPhaseRotationLaw? rotationLaw = ChainSimulator.VerifiedLawFor(profile);
+        ChannelChain? subChain = DiagnosisChain(subConfig, ChannelRole.Subwoofer, request.SubAdjustDb);
+        ChannelChain? leftChain = DiagnosisChain(leftConfig, ChannelRole.Midbass);
+        ChannelChain? rightChain = DiagnosisChain(rightConfig, ChannelRole.Midbass);
+        if (rotationLaw is null)
+        {
+            foreach (var (channel, chain) in new[] { (sub, subChain), (left, leftChain), (right, rightChain) })
+            {
+                if (chain is not null && ChainSimulator.DialsRotation(chain))
+                {
+                    return ApiProblems.Create(StatusCodes.Status400BadRequest, "Rotação de fase indisponível",
+                        RefusedSumCode, $"O canal {channel.ChannelId} pede rotação de fase sem lei verificada no perfil.");
+                }
+            }
+        }
+
+        // The symmetric guard for the all-pass lane: an all-pass dialled on a profile whose all-pass law is not verified
+        // cannot be simulated, and predicting it at an assumed model would describe a chain the DSP does not run (Req. 12.7).
+        if (!PhaseControlPolicy.CanProposeAllPass(profile))
+        {
+            foreach (var (channel, chain) in new[] { (sub, subChain), (left, leftChain), (right, rightChain) })
+            {
+                if (chain?.AllPass is not null)
+                {
+                    return ApiProblems.Create(StatusCodes.Status400BadRequest, "All-pass indisponível",
+                        RefusedSumCode, $"O canal {channel.ChannelId} pede all-pass sem lei verificada no perfil.");
+                }
+            }
+        }
+
+        double frontDelayMs = SumTarget.MembersOf(SumKind.FrontLeftRight, project.Car)
+            .Select(id => project.ChannelConfigFor(currentVersionId, id)?.DelayMs ?? 0.0)
+            .DefaultIfEmpty(0.0).Max();
+
         JunctionSide leftSide = leftBuilt.Side with
         {
             SideDelayMs = leftConfig?.DelayMs ?? 0.0,
@@ -233,7 +272,7 @@ public static partial class WizardEndpoints
             Profile: profile,
             // The delay budget belongs to the configuration being EVALUATED, exactly like its own delays: reading the
             // round's raw version here would let v1's channel delays sit under v0's ceiling (Req. 14.1, 14.6).
-            Front: new FrontBlock(LargestInternalDelayMs(project, currentVersionId, sub.ChannelId)),
+            Front: new FrontBlock(frontDelayMs),
             JunctionClass: JunctionClass.Bass,
             TargetDb: targetDb,
             TopN: 3,
@@ -267,8 +306,15 @@ public static partial class WizardEndpoints
         double currentShiftMs = -(subConfig?.DelayMs ?? 0.0);
 
         DiagnosisCandidate best = DiagnosisCandidate.From(solved.Top[0]);
+        RotationChoice? currentRotation =
+            subChain?.RotationDegrees is double degrees && ChainSimulator.DialsRotation(subChain)
+                ? RotationChoice.Of(degrees)
+                : null;
+        AllPassChoice? currentAllPass = subChain?.AllPass is { } allPass
+            ? new AllPassChoice(allPass, Filter: null, CostMs: 0.0)
+            : null;
         DiagnosisCandidate? current = CurrentCandidate(
-            solveRequest, currentShiftMs, currentInvert, currentLevelDb, profile);
+            solveRequest, currentShiftMs, currentInvert, currentLevelDb, profile, currentRotation, currentAllPass);
 
         // The sub's response through the chain the current version dials — its own filters, polarity, gain and delay, plus
         // the user's SubAdjustDb — so the level and the subsonic slope describe the configuration being evaluated and not
@@ -277,21 +323,29 @@ public static partial class WizardEndpoints
         // The spectra stay keyed by physical POINT, not only reduced to a median: the crossing the leak is anchored at has
         // to be measured on pairs of the SAME microphone, and only then may each way collapse to its spatial median.
         Dictionary<string, PointSpectrum> subByPoint = SubSpectra(
-            project, documents, roundId, subPoints, profile, subConfig, request.SubAdjustDb);
+            project, documents, roundId, subPoints, profile, subChain, rotationLaw);
         IReadOnlyList<CurveValue> subRaw = MedianCurve(subByPoint.Values.ToList());
-        IReadOnlyList<CurveValue> midbassRaw = MedianCurve(MidbassSpectra(
-            project, documents, roundId, (leftSide, left, Config: (ChannelConfig?)null),
-            (rightSide, right, Config: (ChannelConfig?)null), profile));
+        var leftPlants = SidePlants(leftSide, left.ChannelId);
+        var rightPlants = SidePlants(rightSide, right.ChannelId);
+        IReadOnlyList<CurveValue> midbassRaw = MedianCurve(leftPlants.Values.Concat(rightPlants.Values).ToList());
 
-        // Each side's filtered midbass, kept apart as well as together: the leak reads the two SIDES and the worst one
-        // decides, so one side's clean reading never hides the other's (Req. 19.5).
-        Dictionary<string, PointSpectrum> leftByPoint = SideSpectra(
-            project, documents, roundId, (leftSide, left, leftConfig), profile);
-        Dictionary<string, PointSpectrum> rightByPoint = SideSpectra(
-            project, documents, roundId, (rightSide, right, rightConfig), profile);
-        IReadOnlyList<CurveValue> leftFiltered = MedianCurve(leftByPoint.Values.ToList());
-        IReadOnlyList<CurveValue> rightFiltered = MedianCurve(rightByPoint.Values.ToList());
-        IReadOnlyList<CurveValue> midbassFiltered = MedianOfTwo(leftFiltered, rightFiltered);
+        Dictionary<string, PointSpectrum> SidePlants(JunctionSide side, string channelId) =>
+            side.Points.ToDictionary(point => point.PointId,
+                point => ReReadOnDiagnosisGrid(project, documents, roundId, channelId, point, profile));
+
+        Dictionary<string, PointSpectrum> ApplyChain(Dictionary<string, PointSpectrum> plants, ChannelChain? chain) =>
+            chain is null ? plants : plants.ToDictionary(pair => pair.Key, pair => ChainSimulator.Simulate(
+                pair.Value, chain, profile.Grid.ProcessorSampleRateHz, rotationLaw, ChainSimulator.BesselCornerScaleOf(profile)));
+
+        var leftByPoint = ApplyChain(leftPlants, leftChain);
+        var rightByPoint = ApplyChain(rightPlants, rightChain);
+        var leftFiltered = MedianCurve(leftByPoint.Values.ToList());
+        var rightFiltered = MedianCurve(rightByPoint.Values.ToList());
+        var midbassFiltered = MedianOfTwo(leftFiltered, rightFiltered);
+        var leftPreLp = leftChain?.LowPass is null ? leftFiltered
+            : MedianCurve(ApplyChain(leftPlants, leftChain with { LowPass = null }).Values.ToList());
+        var rightPreLp = rightChain?.LowPass is null ? rightFiltered
+            : MedianCurve(ApplyChain(rightPlants, rightChain with { LowPass = null }).Values.ToList());
 
         // The crossing is measured on the evaluated configuration's OWN simulated pairs, PEQ included. Taking it from the
         // solver's candidate would mix two cars: the candidate is evaluated with the cut filters alone, so its crossing
@@ -335,7 +389,10 @@ public static partial class WizardEndpoints
             MidbassRawDb: midbassRaw,
             TargetDb: targetDb,
             MidbassFilteredDb: midbassFiltered,
-            Location: location);
+            Location: location,
+            MaxDelayMs: profile.Grid.MaxDelayMs,
+            FrontDelayMs: frontDelayMs,
+            MidbassHighPassOnlyDb: MedianOfTwo(leftPreLp, rightPreLp));
 
         IReadOnlyList<DiagnosisFinding> findings = TrunkBassDiagnosis.Run(inputs);
 
@@ -367,7 +424,10 @@ public static partial class WizardEndpoints
                 TrunkBassDiagnosis.LocationStatement(inputs),
                 Fn(solved.Top[0].ResidualGroupDelayMs),
                 solved.Top[0].ResidualGroupDelayReason,
-                Fn(leakCrossingHz)),
+                Fn(leakCrossingHz))
+            {
+                FrontDelayHeadroomMs = Math.Max(0.0, profile.Grid.MaxDelayMs - frontDelayMs)
+            },
             JsonOptions,
             statusCode: StatusCodes.Status200OK);
     }
@@ -381,7 +441,9 @@ public static partial class WizardEndpoints
         double frontShiftMs,
         bool subInvert,
         double subLevelDb,
-        DeviceProfile profile)
+        DeviceProfile profile,
+        RotationChoice? rotation,
+        AllPassChoice? allPass)
     {
         if (!double.IsFinite(frontShiftMs) || !double.IsFinite(subLevelDb))
         {
@@ -414,7 +476,7 @@ public static partial class WizardEndpoints
 
         try
         {
-            JunctionScore score = SubIntegrationSolver.EvaluateAt(request, ticks, subInvert, subLevelDb, rotation: null);
+            JunctionScore score = SubIntegrationSolver.EvaluateAt(request, ticks, subInvert, subLevelDb, rotation, allPass);
             return new DiagnosisCandidate(profile.Grid.DelayMs(ticks), score.WorstWidthOct, score.CrossingHz);
         }
         catch (ArgumentOutOfRangeException)
@@ -547,22 +609,17 @@ public static partial class WizardEndpoints
         return crossing is { } index && index < count ? template.FrequenciesHz[index] : double.NaN;
     }
 
-    // The subwoofer's response on the diagnosis grid: the spatial median over its points of the plant, which already has
-    // the declared chain divided out, through the chain the current version dials — its filters, polarity, gain and delay,
-    // plus the user's SubAdjustDb. Without the chain the reading would describe the bare driver and the level check of
-    // Req. 19.4 would compare a response the DSP never produces.
-    private static IReadOnlyList<CurveValue> SubResponse(
-        ProjectSnapshot project,
-        IReadOnlyList<CaptureDocument> documents,
-        string roundId,
-        Dictionary<string, CaptureDocument> points,
-        DeviceProfile profile,
-        ChannelConfig? config,
-        double subAdjustDb)
-    {
-        var spectra = SubSpectra(project, documents, roundId, points, profile, config, subAdjustDb);
-        return MedianCurve(spectra.Values.ToList());
-    }
+    internal static ChannelChain? DiagnosisChain(ChannelConfig? config, ChannelRole role, double gainAdjustDb = 0.0) =>
+        config is null ? null : new ChannelChain(
+            HighPass: config.HighPass,
+            LowPass: config.LowPass,
+            PeqBank: config.PeqBank,
+            Invert: config.Invert,
+            GainDb: config.GainDb + gainAdjustDb,
+            DelayMs: config.DelayMs,
+            RotationDegrees: config.RotationDegrees,
+            RotationReferenceHz: DeclaredChain.RotationReferenceOf(config, role),
+            AllPass: config.AllPass);
 
     // The subwoofer's simulated spectra, one per usable point, on the diagnosis grid. The sub is mono, so its points are
     // shared by both sides; the leak still reads the two SIDES separately, through each side's own midbass points.
@@ -572,27 +629,11 @@ public static partial class WizardEndpoints
         string roundId,
         Dictionary<string, CaptureDocument> points,
         DeviceProfile profile,
-        ChannelConfig? config,
-        double subAdjustDb)
+        ChannelChain? chain,
+        IPhaseRotationLaw? law)
     {
         int processorRate = profile.Grid.ProcessorSampleRateHz;
-        IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
         double bessel = ChainSimulator.BesselCornerScaleOf(profile);
-        // The declared PEQ bank travels with the chain: a band the user dialled shapes the response the DSP really
-        // produces, and omitting it would make the level, the leak and the subsonic slope describe a car with no PEQ at
-        // all (Req. 11.11, 19.4).
-        ChannelChain? chain = config is null
-            ? null
-            : new ChannelChain(
-                HighPass: config.HighPass,
-                LowPass: config.LowPass,
-                PeqBank: config.PeqBank,
-                Invert: config.Invert,
-                GainDb: config.GainDb + subAdjustDb,
-                DelayMs: config.DelayMs,
-                RotationDegrees: config.RotationDegrees,
-                RotationReferenceHz: (config.HighPass ?? config.LowPass)?.FrequencyHz ?? 0.0,
-                AllPass: config.AllPass);
 
         // Keyed by the canonical physical point, because the crossing pairs each way's reading at the SAME microphone.
         var spectra = new Dictionary<string, PointSpectrum>(points.Count, StringComparer.Ordinal);
@@ -606,75 +647,6 @@ public static partial class WizardEndpoints
                     ? plant
                     : ChainSimulator.Simulate(plant, chain, processorRate, law, bessel);
             }
-        }
-
-        return spectra;
-    }
-
-    // The midbass's response on the diagnosis grid: the spatial median over the points of both sides. Without chains it is
-    // the RAW plant; with them it is the plant through the chain each side's own channel dials (Req. 19.8, 19.9).
-    //
-    // The plants were read on the junction's own 20–630 Hz decision grid, which stops short of the 300 Hz–3 kHz band the
-    // target is levelled on. The response is therefore re-read on the extended grid from the same captures, so the
-    // levelling reference has data instead of being silently empty above 630 Hz.
-    private static IReadOnlyList<CurveValue> MidbassResponse(
-        ProjectSnapshot project,
-        IReadOnlyList<CaptureDocument> documents,
-        string roundId,
-        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) left,
-        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) right,
-        DeviceProfile profile,
-        IReadOnlyList<double> grid) =>
-        MedianCurve(MidbassSpectra(project, documents, roundId, left, right, profile));
-
-    // The midbass's simulated spectra, one per usable point of BOTH sides, on the diagnosis grid. The side is kept by the
-    // caller through the per-side medians below, so the leak can read each side on its own.
-    private static List<PointSpectrum> MidbassSpectra(
-        ProjectSnapshot project,
-        IReadOnlyList<CaptureDocument> documents,
-        string roundId,
-        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) left,
-        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) right,
-        DeviceProfile profile) =>
-        SideSpectra(project, documents, roundId, left, profile).Values
-            .Concat(SideSpectra(project, documents, roundId, right, profile).Values)
-            .ToList();
-
-    // One side's simulated midbass spectra on the diagnosis grid, through the chain that side's channel dials.
-    private static Dictionary<string, PointSpectrum> SideSpectra(
-        ProjectSnapshot project,
-        IReadOnlyList<CaptureDocument> documents,
-        string roundId,
-        (JunctionSide Side, ChannelSetup Channel, ChannelConfig? Config) way,
-        DeviceProfile profile)
-    {
-        int processorRate = profile.Grid.ProcessorSampleRateHz;
-        IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
-        double bessel = ChainSimulator.BesselCornerScaleOf(profile);
-        // The filtered path carries the side's declared PEQ bank as well: a band on the right midbass changes that side's
-        // response, and with it the leak read against the sub (Req. 11.11, 19.5). The RAW path never reaches here — it is
-        // simulated without a chain at all — so the support check of Req. 19.8 still reads the bare driver.
-        ChannelChain? chain = way.Config is null
-            ? null
-            : new ChannelChain(
-                HighPass: way.Config.HighPass,
-                LowPass: way.Config.LowPass,
-                PeqBank: way.Config.PeqBank,
-                Invert: way.Config.Invert,
-                GainDb: way.Config.GainDb,
-                DelayMs: way.Config.DelayMs,
-                RotationDegrees: way.Config.RotationDegrees,
-                RotationReferenceHz: (way.Config.HighPass ?? way.Config.LowPass)?.FrequencyHz ?? 0.0,
-                AllPass: way.Config.AllPass);
-
-        var spectra = new Dictionary<string, PointSpectrum>(way.Side.Points.Count, StringComparer.Ordinal);
-        foreach (JunctionPoint point in way.Side.Points)
-        {
-            PointSpectrum plant = ReReadOnDiagnosisGrid(
-                project, documents, roundId, way.Channel.ChannelId, point, profile);
-            spectra[point.PointId] = chain is null
-                ? plant
-                : ChainSimulator.Simulate(plant, chain, processorRate, law, bessel);
         }
 
         return spectra;
@@ -809,7 +781,7 @@ public static partial class WizardEndpoints
                 residual,
                 profile.Grid.ProcessorSampleRateHz,
                 besselCornerScale: ChainSimulator.BesselCornerScaleOf(profile),
-                rotationLaw: profile.CanProposeRotation ? ChainSimulator.LawFor(profile) : null);
+                rotationLaw: ChainSimulator.VerifiedLawFor(profile));
 
             double? slope = MagnitudeSlope.DbPerOctave(
                 magnitude, ForgottenSubsonicDetector.LowHz, ForgottenSubsonicDetector.HighHz);

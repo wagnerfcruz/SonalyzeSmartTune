@@ -24,6 +24,25 @@ public sealed record PowerSumGroup(
 /// </summary>
 public static class JunctionMetrics
 {
+    internal static bool TargetGridMatches(IReadOnlyList<double> declared, IReadOnlyList<double>? response)
+    {
+        if (response is null || declared.Count != response.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < declared.Count; i++)
+        {
+            double difference = Math.Abs(declared[i] - response[i]);
+            if (!double.IsFinite(difference) || difference > 1e-6 * Math.Max(1.0, Math.Abs(response[i])))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>
     /// The crossing column (Req. 13.1): the first place the difference (lower − upper), in dB, DESCENDS through zero
     /// inside [<paramref name="first"/>, <paramref name="last"/>]. A descent needs a non-negative reading before it, so a
@@ -107,7 +126,8 @@ public static class JunctionMetrics
     /// The Perda_de_Soma (Req. 13.7): the mean of 20·log10(|a+b| / (|a|+|b|)) over [fx/√2, fx·√2]. Never above 0 dB, and
     /// 0 dB where the two ways are identical. An exact cancellation (b = −a) is a loss, not a missing reading: it counts at
     /// <see cref="JunctionConstants.SumLossFloorDb"/>, so two ways that cancel read a catastrophic loss instead of the 0 dB
-    /// the best candidate would get. A bin where either way carries nothing at all is skipped.
+    /// the best candidate would get. A bin where either way carries nothing at all is skipped; a window with no usable bin
+    /// reads NaN — "unavailable", never the best possible 0 dB.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="f"/> is null.</exception>
     public static double SumLossDb(
@@ -117,7 +137,7 @@ public static class JunctionMetrics
 
         if (!(fx > 0.0))
         {
-            return 0.0;
+            return double.NaN;
         }
 
         double low = fx / Math.Sqrt(2.0);
@@ -148,7 +168,83 @@ public static class JunctionMetrics
             count++;
         }
 
-        return count > 0 ? sum / count : 0.0;
+        return count > 0 ? sum / count : double.NaN;
+    }
+
+    /// <summary>
+    /// The Perda_de_Soma over bins where EITHER way may be missing. A bin where either way is null — or carries a magnitude
+    /// that is not positive — has no reading and is skipped instead of being counted as a zero, which would read as a total
+    /// cancellation; a window with no usable bin is NaN, never 0 dB (Req. 13.7).
+    /// </summary>
+    /// <param name="a">The lower way, with nulls where the capture has nothing.</param>
+    /// <param name="b">The upper way, with nulls where the capture has nothing.</param>
+    /// <param name="f">The frequencies, ascending.</param>
+    /// <param name="fx">The crossing frequency, in Hz.</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static double SumLossDb(
+        IReadOnlyList<Complex?> a, IReadOnlyList<Complex?> b, IReadOnlyList<double> f, double fx)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        ArgumentNullException.ThrowIfNull(b);
+        ArgumentNullException.ThrowIfNull(f);
+
+        if (!(fx > 0.0))
+        {
+            return double.NaN;
+        }
+
+        double low = fx / Math.Sqrt(2.0);
+        double high = fx * Math.Sqrt(2.0);
+        double sum = 0.0;
+        int count = 0;
+        int length = Math.Min(Math.Min(a.Count, b.Count), f.Count);
+        for (int i = 0; i < length; i++)
+        {
+            double hz = f[i];
+            if (hz < low || hz > high)
+            {
+                continue;
+            }
+
+            if (!TryPair(a[i], b[i], out Complex lower, out Complex upper))
+            {
+                continue;
+            }
+
+            double denominator = lower.Magnitude + upper.Magnitude;
+            double numerator = (lower + upper).Magnitude;
+            double value = numerator > 0.0
+                ? 20.0 * Math.Log10(numerator / denominator)
+                : JunctionConstants.SumLossFloorDb;
+            sum += Math.Max(JunctionConstants.SumLossFloorDb, value);
+            count++;
+        }
+
+        return count > 0 ? sum / count : double.NaN;
+    }
+
+    // A bin both ways carry: each value present, finite and with a magnitude above zero. Anything else is "no reading" and
+    // must never be substituted by zero — a zero would read as a cancellation at best and as a missing value at worst.
+    private static bool TryPair(Complex? lower, Complex? upper, out Complex a, out Complex b)
+    {
+        a = default;
+        b = default;
+        if (lower is not { } valueA || upper is not { } valueB)
+        {
+            return false;
+        }
+
+        double magnitudeA = valueA.Magnitude;
+        double magnitudeB = valueB.Magnitude;
+        if (!(magnitudeA > 0.0) || !(magnitudeB > 0.0) ||
+            !double.IsFinite(magnitudeA) || !double.IsFinite(magnitudeB))
+        {
+            return false;
+        }
+
+        a = valueA;
+        b = valueB;
+        return true;
     }
 
     /// <summary>
@@ -183,6 +279,11 @@ public static class JunctionMetrics
         var deviations = new List<double>(length);
         double fitSum = 0.0;
         int fitCount = 0;
+        // Bins of the fitting band the capture actually CARRIES, whether or not their sum is zero. The offset is fitted on
+        // them; with none of them the fit has nothing to level against, and the dip is then unavailable instead of being
+        // measured from a 0 dB offset that was never read (Req. 13.8). A sum that is exactly zero throughout the band is
+        // still a MEASURED cancellation, and it keeps the floor below.
+        int fitReadings = 0;
         for (int i = 0; i < length; i++)
         {
             double hz = f[i];
@@ -195,12 +296,24 @@ public static class JunctionMetrics
             // cancellation at that bin and enters the deviation as the floor; letting it into the fit as well would drag
             // the fitted level down with the very dip being measured, and an entirely cancelled sum would then read 0 dB.
             if (sum[i] is { } value && targetDb[i] is { } target && double.IsFinite(target) &&
-                double.IsFinite(value.Real) && double.IsFinite(value.Imaginary) && value.Magnitude > 0.0)
+                double.IsFinite(value.Real) && double.IsFinite(value.Imaginary))
             {
-                double db = 20.0 * Math.Log10(value.Magnitude);
-                fitSum += db - target;
-                fitCount++;
+                fitReadings++;
+                if (value.Magnitude > 0.0)
+                {
+                    double db = 20.0 * Math.Log10(value.Magnitude);
+                    fitSum += db - target;
+                    fitCount++;
+                }
             }
+        }
+
+        // No bin of the fitting band carries a reading: the dip cannot be levelled, so it is not measured at all. Returning
+        // the worst deviation of the dip band against an unlevelled 0 dB would report a number for a band the capture has
+        // nothing in (Req. 13.8).
+        if (fitReadings == 0)
+        {
+            return double.NaN;
         }
 
         double offset = fitCount > 0 ? fitSum / fitCount : 0.0;
@@ -321,11 +434,90 @@ public static class JunctionMetrics
     }
 
     /// <summary>
+    /// The Nulo_Robusto over bins where either way may be missing (Req. 13.10): a bin with a null on either side is
+    /// skipped, never substituted by zero — which would read as a total cancellation. NaN when no bin of the band carries a
+    /// reading on both ways.
+    /// </summary>
+    /// <param name="a">The lower way, with nulls where the capture has nothing.</param>
+    /// <param name="b">The upper way, with nulls where the capture has nothing.</param>
+    /// <param name="f">The frequencies.</param>
+    /// <param name="band">The band the search reads, in Hz.</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static double RobustWorstNullDb(
+        IReadOnlyList<Complex?> a, IReadOnlyList<Complex?> b, IReadOnlyList<double> f, (double Lo, double Hi) band)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        ArgumentNullException.ThrowIfNull(b);
+        ArgumentNullException.ThrowIfNull(f);
+
+        int length = Math.Min(Math.Min(a.Count, b.Count), f.Count);
+        var bins = new List<int>(length);
+        double maximum = double.NegativeInfinity;
+        for (int i = 0; i < length; i++)
+        {
+            double hz = f[i];
+            if (hz < band.Lo || hz > band.Hi)
+            {
+                continue;
+            }
+
+            if (!TryPair(a[i], b[i], out Complex lower, out Complex upper))
+            {
+                continue;
+            }
+
+            bins.Add(i);
+            double level = lower.Magnitude + upper.Magnitude;
+            if (level > maximum)
+            {
+                maximum = level;
+            }
+        }
+
+        if (bins.Count == 0 || !double.IsFinite(maximum) || !(maximum > 0.0))
+        {
+            return double.NaN;
+        }
+
+        double floor = maximum * Math.Pow(10.0, -JunctionConstants.NullBandFloorDb / 20.0);
+        double worst = 0.0;
+        foreach ((double delaySeconds, double gainDb) in Perturbations)
+        {
+            double gain = Math.Pow(10.0, gainDb / 20.0);
+            foreach (int i in bins)
+            {
+                TryPair(a[i], b[i], out Complex lower, out Complex upper);
+                double level = lower.Magnitude + upper.Magnitude;
+                if (!(level >= floor))
+                {
+                    continue;
+                }
+
+                Complex shifted = upper * gain * Complex.FromPolarCoordinates(1.0, -Math.Tau * f[i] * delaySeconds);
+                double numerator = (lower + shifted).Magnitude;
+                double denominator = lower.Magnitude + gain * upper.Magnitude;
+                if (!(denominator > 0.0))
+                {
+                    continue;
+                }
+
+                double value = numerator > 0.0
+                    ? 20.0 * Math.Log10(numerator / denominator)
+                    : JunctionConstants.SumLossFloorDb;
+                worst = Math.Min(worst, Math.Max(JunctionConstants.SumLossFloorDb, value));
+            }
+        }
+
+        return worst;
+    }
+
+    /// <summary>
     /// The coherent power sum over incoherent, in dB, for ONE group (Req. 13.11): 10·log10(Σ|m+w·e^(−jωs)|² /
     /// Σ(|m|²+|w|²)) averaged over [fx/√2, fx·√2], with <paramref name="shiftMs"/> the delay between the two ways. Each
     /// frequency uses that frequency's own complex response of each point; a frequency where a point has none is skipped.
     /// A coherent sum that lands exactly on zero counts at <see cref="JunctionConstants.SumLossFloorDb"/>. Never above
-    /// 3.02 dB, and 0 dB where both ways carry the same magnitude.
+    /// 3.02 dB, and 0 dB where both ways carry the same magnitude. NaN when no bin of the window carries a reading — a
+    /// missing reading is never reported as the best possible 0 dB.
     /// </summary>
     /// <param name="group">The group: every point's lower and upper response, per frequency.</param>
     /// <param name="f">The frequencies of the readings.</param>
@@ -338,7 +530,7 @@ public static class JunctionMetrics
         ArgumentNullException.ThrowIfNull(f);
         if (group.Count == 0 || !(fx > 0.0))
         {
-            return 0.0;
+            return double.NaN;
         }
 
         double low = fx / Math.Sqrt(2.0);
@@ -386,7 +578,7 @@ public static class JunctionMetrics
             bins++;
         }
 
-        return bins > 0 ? ratioSum / bins : 0.0;
+        return bins > 0 ? ratioSum / bins : double.NaN;
     }
 
     private static Complex? Indexed(Complex?[] values, int index) =>
@@ -407,7 +599,9 @@ public static class JunctionMetrics
 
     /// <summary>
     /// The robust power sum of a junction (Req. 13.11): the WORST group among the left (p2–p4), right (p6–p8) and central
-    /// (p1, p5, p9) groups, so one ear that sums badly decides the junction. NaN when no group carries a reading.
+    /// (p1, p5, p9) groups, so one ear that sums badly decides the junction. An empty group is ignored; a group that has
+    /// points but no readable bin in the window makes the whole reading NaN — an ear nobody could measure is not an ear that
+    /// summed perfectly. NaN also when no group carries a reading.
     /// </summary>
     /// <param name="groups">The groups, one per ear; empty groups are ignored.</param>
     /// <param name="f">The frequencies of the readings.</param>
@@ -433,7 +627,9 @@ public static class JunctionMetrics
             double value = PowerSumDb(group, f, shiftMs, fx);
             if (!double.IsFinite(value))
             {
-                continue;
+                // A group with points but no readable bin is an unmeasured ear, and the worst case cannot be taken over an
+                // ear nobody measured: propagating NaN keeps the junction "unavailable" instead of silently dropping it.
+                return double.NaN;
             }
 
             any = true;
@@ -536,10 +732,11 @@ public static class JunctionMetrics
 
     /// <summary>
     /// The residual group delay between the two ways over the useful overlap (Req. 13.16): −1000/(2π) times the local
-    /// slope of the unwrapped relative phase of the LOWER way over the UPPER one — arg(H_lower/H_upper) — in ms. A bin enters
-    /// only when BOTH ways carry a trustworthy level of their own (each above the phase floor relative to its own peak), so
-    /// a null of one way is never masked by the other's strength, and the slope is taken only between neighbouring bins of
-    /// the same contiguous segment, never across a gap. With too little support the reading is unavailable, with the reason.
+    /// slope of the unwrapped relative phase arg(H_lower/H_upper), in ms, which is τ_a − τ_b — positive when the lower way
+    /// is later than the upper one. A bin enters only when BOTH ways carry a trustworthy level of their own (each above the
+    /// phase floor relative to its own peak), so a null of one way is never masked by the other's strength, and the slope is
+    /// taken only between neighbouring bins of the same contiguous segment, never across a gap. With too little support the
+    /// reading is unavailable, with the reason.
     /// </summary>
     /// <param name="a">The lower way.</param>
     /// <param name="b">The upper way.</param>
@@ -606,8 +803,10 @@ public static class JunctionMetrics
                           a[i].Magnitude > 0.0 && b[i].Magnitude > 0.0;
             if (usable)
             {
-                // The relative phase of the LOWER way over the UPPER one, as the design states it: a positive reading
-                // therefore means the lower way is the early one.
+                // The relative phase of the LOWER way over the UPPER one, as the design states it: arg(a/b) = arg(H_lower/H_upper).
+                // With a pure delay per way the slope of this phase over ω is +(τ_b − τ_a), so the group delay the caller
+                // reports is −dφ/dω = τ_a − τ_b: a POSITIVE reading means the lower way is LATER than the upper one, and a
+                // negative one means it is earlier.
                 double phase = RelativePhase(b[i], a[i]);
                 double unwrapped = segmentPhase.Count == 0
                     ? phase
@@ -722,6 +921,12 @@ public static class JunctionMetrics
         }
     }
 
+    // The audit's regression hook: the production aggregation, reachable with a hand-built sample list so a test can pin
+    // the median of an EVEN count on the real arithmetic instead of recomputing it in the test. Internal: it is the
+    // metric's own summary and has no meaning outside it.
+    internal static ResidualGroupDelay SummarizeForTest(IReadOnlyList<double> samples) =>
+        Summarize(new List<double>(samples));
+
     private static ResidualGroupDelay Summarize(List<double> samples)
     {
         if (samples.Count < 4)
@@ -732,7 +937,11 @@ public static class JunctionMetrics
 
         var sorted = new List<double>(samples);
         sorted.Sort();
-        double median = sorted[sorted.Count / 2];
+
+        // The median and the median absolute deviation are TRUE medians: with an EVEN count the two central readings are
+        // averaged. Taking only the upper central element (sorted[n/2]) biases both readings upward on every even sample —
+        // the estimate drifts toward the later half of the slopes, which is a systematic error, not a rounding one.
+        double median = MedianOfSorted(sorted);
         var deviations = new List<double>(sorted.Count);
         for (int i = 0; i < sorted.Count; i++)
         {
@@ -740,7 +949,7 @@ public static class JunctionMetrics
         }
 
         deviations.Sort();
-        double dispersion = deviations[deviations.Count / 2];
+        double dispersion = MedianOfSorted(deviations);
         double worst = 0.0;
         for (int i = 0; i < sorted.Count; i++)
         {
@@ -748,6 +957,14 @@ public static class JunctionMetrics
         }
 
         return ResidualGroupDelay.Of(median, dispersion, worst);
+    }
+
+    // The median of an ascending list: the single central element for an odd count, the average of the two central ones for
+    // an even count. Never the upper central element alone, which biases every even sample.
+    private static double MedianOfSorted(List<double> sorted)
+    {
+        int middle = sorted.Count / 2;
+        return sorted.Count % 2 == 1 ? sorted[middle] : 0.5 * (sorted[middle - 1] + sorted[middle]);
     }
 }
 

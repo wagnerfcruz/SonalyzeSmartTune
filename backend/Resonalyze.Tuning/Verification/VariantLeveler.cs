@@ -45,7 +45,7 @@ public static class VariantLeveler
             var pointLevels = new List<double>();
             foreach (string point in Points(plants))
             {
-                double? level = VariantLevel(inputs.Profile, variant, plants, point);
+                double? level = VariantLevel(inputs, variant, plants, point);
                 if (level is { } value)
                 {
                     pointLevels.Add(value);
@@ -119,15 +119,19 @@ public static class VariantLeveler
     /// level over the levelling band. Null when the point carries no channel of the variant.
     /// </summary>
     private static double? VariantLevel(
-        DeviceProfile profile,
+        VerificationInputs inputs,
         VariantDocument variant,
         IReadOnlyList<ChannelPlant> plants,
         string point)
     {
+        DeviceProfile profile = inputs.Profile;
         var chains = new Dictionary<string, ChannelChain>(StringComparer.Ordinal);
         foreach (ChannelConfig config in variant.Channels)
         {
-            chains[config.ChannelId] = SumPredictor.ChainOf(config, profile);
+            // The channel's ROLE decides where its rotation is stated: a subwoofer at its LOW-pass, every other way at its
+            // high-pass (Req. 12.7). Without it a variant's subwoofer had its rotation read at the subsonic corner, and the
+            // A/B level would describe a different phase than the report's own sum.
+            chains[config.ChannelId] = SumPredictor.ChainOf(config, profile, inputs.RoleOf(config.ChannelId));
         }
 
         var members = variant.Channels.Select(config => config.ChannelId).ToArray();

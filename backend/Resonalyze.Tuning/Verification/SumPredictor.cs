@@ -1,4 +1,5 @@
 using System.Numerics;
+using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -76,6 +77,21 @@ public static class SumPredictor
             DeclaredChain residual = inputs.Project.ResidualChainFor(
                 inputs.Context.RoundId, capture.ChannelId, capture.Id, inputs.Captures);
 
+            // A residual chain that dials a phase rotation can only be divided out with the profile's VERIFIED law. Without
+            // one, the de-embedder would fall back to its assumed model (the Helix law) and the plant would then be a
+            // capture with a GUESSED rotation removed — a cabin nobody measured. The capture is refused with the reason
+            // instead of producing that plant (Req. 11.6, 12.7). The check is on the RESIDUAL chain, not on the applied
+            // one: a version that dials 0° is still measured through whatever the capture round played.
+            if (!residual.IsTransparent && residual.RotationDegrees is { } residualDegrees && residualDegrees > 0.0 &&
+                residual.RotationReferenceHz > 0.0 && ChainSimulator.VerifiedLawFor(inputs.Profile) is null)
+            {
+                refusals?.Add(new CaptureIssue(capture.ChannelId, pointId,
+                    $"A captura foi feita com {PtBr.Number(residualDegrees, 0)}° de rotação de fase em " +
+                    $"{PtBr.Number(residual.RotationReferenceHz, 0)} Hz, e a lei de rotação deste perfil não está verificada: " +
+                    "a planta não pode ser lida sem supor o modelo da rotação.", "UNVERIFIED_ROTATION"));
+                continue;
+            }
+
             PointSpectrum plant = residual.IsTransparent
                 ? measured
                 : Divide(measured, residual, inputs.Profile);
@@ -113,7 +129,7 @@ public static class SumPredictor
         {
             if (inputs.AppliedConfig(channelId) is { } applied)
             {
-                chains[channelId] = ChainOf(applied, inputs.Profile);
+                chains[channelId] = ChainOf(applied, inputs.Profile, inputs.RoleOf(channelId));
             }
         }
 
@@ -150,8 +166,26 @@ public static class SumPredictor
             return null;
         }
 
+        // A chain that dials a rotation can only be predicted with the profile's VERIFIED law. Without one the sum is refused,
+        // never simulated at an assumed angle: the prediction would describe a chain the DSP does not run (Req. 12.7).
+        IPhaseRotationLaw? verifiedLaw = ChainSimulator.VerifiedLawFor(profile);
+        foreach (string channelId in memberChannelIds)
+        {
+            if (chains.TryGetValue(channelId, out ChannelChain? memberChain) && memberChain is not null &&
+                ChainSimulator.DialsRotation(memberChain) && verifiedLaw is null)
+            {
+                return null;
+            }
+        }
+
+        IPhaseRotationLaw law = verifiedLaw ?? ChainSimulator.LawFor(profile);
+
         PointSpectrum? reference = null;
         Complex?[]? total = null;
+        // The bins a member could not read. Tracked apart from `total`, because a null summed into the accumulator is also
+        // "no value yet": a later member would then overwrite the null with its own reading and the sum would report a bin
+        // the capture has nothing at. Absence is sticky, whatever order the members are listed in.
+        bool[]? missing = null;
         foreach (string channelId in memberChannelIds)
         {
             // Every member must be dialled AND captured at this point. Skipping a missing one would silently predict a
@@ -171,17 +205,24 @@ public static class SumPredictor
 
             PointSpectrum simulated = ChainSimulator.Simulate(
                 plant.Spectrum, maybeChain, profile.Grid.ProcessorSampleRateHz,
-                ChainSimulator.LawFor(profile), ChainSimulator.BesselCornerScaleOf(profile));
+                law, ChainSimulator.BesselCornerScaleOf(profile));
 
             reference ??= simulated;
             total ??= new Complex?[reference.Count];
+            missing ??= new bool[reference.Count];
             for (int i = 0; i < reference.Count; i++)
             {
                 if (simulated.Values[i] is not { } value)
                 {
                     // A bin any member cannot read makes the sum null there: a prediction the capture has nothing at is never
                     // a zero.
+                    missing[i] = true;
                     total[i] = null;
+                    continue;
+                }
+
+                if (missing[i])
+                {
                     continue;
                 }
 
@@ -200,15 +241,18 @@ public static class SumPredictor
     /// <summary>The chain the applied version dials for one channel, with the rotation's reference at its own crossover.</summary>
     /// <param name="config">The channel's applied settings.</param>
     /// <param name="profile">The active profile, whose law the rotation is realized with.</param>
+    /// <param name="role">The channel's role: a subwoofer states its rotation at its LOW-pass, every other way at its
+    /// high-pass (Req. 12.7). Null keeps the high-pass-first default.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    public static ChannelChain ChainOf(ChannelConfig config, DeviceProfile profile)
+    public static ChannelChain ChainOf(ChannelConfig config, DeviceProfile profile, ChannelRole? role = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(profile);
 
-        // The rotation is stated at the channel's own crossover, the corner it is listed next to on the DSP: a high-pass when
-        // the channel has one, otherwise its low-pass (Req. 12.7).
-        double referenceHz = config.HighPass?.FrequencyHz ?? config.LowPass?.FrequencyHz ?? 0.0;
+        // The rotation is stated at the channel's own crossover, the corner it is listed next to on the DSP: a subwoofer's
+        // LOW-pass, every other way's high-pass or its low-pass without one (Req. 12.7). Reading the high-pass first on a
+        // subwoofer put the rotation at its subsonic corner and reported an artificial phase error at the crossing.
+        double referenceHz = DeclaredChain.RotationReferenceOf(config, role);
         return new ChannelChain(
             HighPass: config.HighPass,
             LowPass: config.LowPass,
@@ -229,7 +273,7 @@ public static class SumPredictor
     {
         Complex[] chain = ChainDeembedder.ChainResponse(
             measured.FrequenciesHz, residual, profile.Grid.ProcessorSampleRateHz,
-            ChainSimulator.BesselCornerScaleOf(profile), ChainSimulator.LawFor(profile));
+            ChainSimulator.BesselCornerScaleOf(profile), ChainSimulator.VerifiedLawFor(profile));
         double floor = Math.Pow(10.0, ChainDeembedder.FloorDb / 20.0);
 
         var values = new Complex?[measured.Count];

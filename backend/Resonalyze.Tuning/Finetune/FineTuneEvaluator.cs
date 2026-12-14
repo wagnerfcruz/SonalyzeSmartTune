@@ -277,14 +277,14 @@ public static class FineTuneEvaluator
             $"{PtBr.Number(referenceHz, 0)} Hz.");
     }
 
-    /// <summary>The frequency a rotation is stated at, exactly as the engine reads it: the subwoofer's low-pass when the
-    /// request declares one, the class's crossing window's lower edge otherwise.</summary>
+    /// <summary>The frequency a rotation is stated at, exactly as the engine reads it: the subwoofer's low-pass, then its high-pass,
+    /// then the lower edge of the crossing window when neither filter has a corner.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="request"/> or <paramref name="junction"/> is null.</exception>
     public static double RotationReferenceOf(SubSolveRequest request, JunctionClass junction)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(junction);
-        return request.Filters.SubLowPass?.FrequencyHz ?? junction.CrossingWindow.Lo;
+        return SubIntegrationSolver.RotationReferenceOf(request, junction);
     }
 
     /// <summary>
@@ -328,7 +328,7 @@ public static class FineTuneEvaluator
                 RotationDegrees: declaredChain.RotationDegrees,
                 RotationReferenceHz: declaredChain.RotationReferenceHz,
                 AllPass: declaredChain.AllPass),
-            profile.Grid.ProcessorSampleRateHz, ChainSimulator.LawFor(profile),
+            profile.Grid.ProcessorSampleRateHz, ChainSimulator.VerifiedLawFor(profile),
             ChainSimulator.BesselCornerScaleOf(profile));
 
         var spectrum = new Complex[length];
@@ -390,7 +390,7 @@ public static class FineTuneEvaluator
         double[] mask = BandpassWindow.Create(
             length, impulse.SampleRateHz, centerHz, PassOctaves, FadeOctaves);
         Func<double, Complex> response = ChainSimulator.Response(
-            chain, profile.Grid.ProcessorSampleRateHz, ChainSimulator.LawFor(profile),
+            chain, profile.Grid.ProcessorSampleRateHz, ChainSimulator.VerifiedLawFor(profile),
             ChainSimulator.BesselCornerScaleOf(profile));
 
         // The capture with its own chain divided out, computed ONCE by Deembed and then carried through the

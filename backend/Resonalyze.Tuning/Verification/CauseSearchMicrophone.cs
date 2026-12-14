@@ -36,7 +36,7 @@ public static partial class CauseSearch
         {
             // A sum predicted at a point where any member was not captured has no comparison at all; the walk skips it rather
             // than scoring a partial sum that would "win" by predicting the wrong thing.
-            Score score = ScoreAtPoint(inputs.Profile, plants, targets, point);
+            Score score = ScoreAtPoint(inputs.Profile, plants, targets, point, inputs.FrameworkDb);
             if (!Score.TryExplained(baseline, score, out double explained) || !(explained > 1e-15))
             {
                 continue;
@@ -80,7 +80,8 @@ public static partial class CauseSearch
         DeviceProfile profile,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
-        string pointId)
+        string pointId,
+        double frameworkDb)
     {
         double squared = 0.0;
         double ratio = 0.0;
@@ -95,7 +96,7 @@ public static partial class CauseSearch
 
             foreach (JunctionClass junction in target.Bands)
             {
-                if (!TryBand(sum.Spectrum, target.Measured, junction, out double bandSquared, out double bandRatio, out int bandBins))
+                if (!TryBand(sum.Spectrum, target.Measured, junction, frameworkDb, out double bandSquared, out double bandRatio, out int bandBins))
                 {
                     continue;
                 }

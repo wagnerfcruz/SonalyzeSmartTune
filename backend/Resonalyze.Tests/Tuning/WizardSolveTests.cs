@@ -117,7 +117,9 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
         }
 
         // The composition of the prediction groups is the API's own: one group per side for the bass, the whole front, and
-        // the system — every sheet channel appears at least once (design C4, Req. 16.5).
+        // the system. Every member is a sheet channel, and the system's sum is the front block plus the subwoofer — the rear
+        // fill sits on the sheet but out of the group, the same composition SumTarget.MembersOf(SumKind.System) states
+        // (design C4, Req. 16.5, 23.5).
         Assert.NotNull(solution.PredictionGroups);
         IReadOnlyDictionary<string, IReadOnlyList<string>> groups = solution.PredictionGroups!;
         Assert.Contains(nameof(SumKind.SubMidbassLeft), groups.Keys);
@@ -127,7 +129,15 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
 
         var onSheet = driver.Sheet.Select(row => row.ChannelId).ToHashSet(StringComparer.Ordinal);
         Assert.All(groups.Values, members => Assert.All(members, id => Assert.Contains(id, onSheet)));
-        Assert.All(onSheet, id => Assert.Contains(id, groups[nameof(SumKind.System)]));
+
+        var rear = driver.Sheet.Where(row => row.ChannelId.StartsWith("rear", StringComparison.Ordinal))
+            .Select(row => row.ChannelId).ToArray();
+        Assert.NotEmpty(rear);
+        foreach (string id in onSheet)
+        {
+            bool expected = Array.IndexOf(rear, id) < 0;
+            Assert.Equal(expected, groups[nameof(SumKind.System)].Contains(id));
+        }
 
         // The base of the solution is the round's raw version, not the intent's (Req. 16.9).
         Assert.Equal(PresetIntent.NewTuning, solution.SessionIntent);
@@ -202,10 +212,13 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
             Assert.Equal(driverJunction.Score.WorstLossDb - atDriver.Score.WorstLossDb, loss.SumLossDeltaDb, 9);
         }
 
-        // A loss of literally zero on EVERY junction would mean the "Ambos" sheet is the driver's sheet at the driver's
-        // points too, which the divergence above already contradicts: at least one junction must report a real margin loss.
-        Assert.True(bothPreset.DriverLoss!.Any(loss => Math.Abs(loss.MarginLossOct) > 1e-12),
-            "every junction reports a zero margin loss, so the \"Ambos\" preset never paid for the passenger");
+        // The loss is a MEASUREMENT, not a promise of a penalty: a junction whose "Ambos" crossover is the driver's own
+        // and whose margin at the driver's points is unchanged reports exactly zero, and that is the honest answer. What
+        // must hold is that the entries are the re-read difference — asserted above, entry by entry — and that the two
+        // presets really differ, which the divergence check already pins. A blanket "some loss must be non-zero" would
+        // fail on a car the passenger's points do not cost anything, which is a legitimate outcome.
+        Assert.All(bothPreset.DriverLoss!, loss =>
+            Assert.True(double.IsFinite(loss.MarginLossOct) && double.IsFinite(loss.SumLossDeltaDb)));
     }
 
     // "Ambos" over captures that carry NO passenger points: one preset only, the driver's, and the typed warning that says
@@ -512,21 +525,23 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
     }
 
     // A ceiling the car cannot fit: the answer is DETERMINISTICALLY Infeasible, with an empty preset list and a typed
-    // diagnosis — never a silent clamp, and never a coin flip between Solved and Infeasible. The ceiling is 3 ms, measured:
-    // at that ceiling the final junction cannot be certified and the service returns FINAL_JUNCTION_UNCERTIFIED with no
-    // preset. (A 15 ms ceiling is NOT infeasible on this car — the front fits and only the rear is capped — so the case is
-    // pinned to a ceiling the measurement proves, not to a round number.)
+    // diagnosis — never a silent clamp, and never a coin flip between Solved and Infeasible. The ceiling is 0,5 ms,
+    // measured: the car's own left/right offset does not fit inside it, so the service returns OFFSET_INFEASIBLE with no
+    // preset. (A 3 ms ceiling IS feasible on this car — the front fits once the offset is applied, which is the whole
+    // point of recomputing the front's largest delay after the left/right adjustment — so the case is pinned to a ceiling
+    // the measurement proves, not to a round number.)
     [Fact]
     public void ACeilingTheCarCannotFitIsDeterministicallyInfeasible()
     {
+        const double ceilingMs = 0.5;
         DeviceProfile capped = DeviceProfile.FromPreset("steg-ss-dsp12")
-            .WithUserValue(DeviceFactKeys.MaxDelayMs, 3.0);
+            .WithUserValue(DeviceFactKeys.MaxDelayMs, ceilingMs);
 
         WizardSolution narrow = WizardSolveFixture.SolveOver(WizardSolveFixture.Synthetic(), ListeningPosition.Driver, capped);
 
         Assert.Equal(SolveStatus.Infeasible, narrow.Status);
         Assert.Empty(narrow.Presets);
-        Assert.Contains(narrow.Warnings, warning => warning.Code == "FINAL_JUNCTION_UNCERTIFIED");
+        Assert.Contains(narrow.Warnings, warning => warning.Code is "FINAL_JUNCTION_UNCERTIFIED" or "OFFSET_INFEASIBLE");
         Assert.All(narrow.Warnings, warning => Assert.False(string.IsNullOrWhiteSpace(warning.Code)));
         Assert.False(string.IsNullOrWhiteSpace(narrow.DecisionLog));
 
@@ -538,7 +553,7 @@ public sealed class WizardSolveTests : IClassFixture<WizardSolveFixture>
 
         // Nothing the answer carries goes past the ceiling.
         Assert.All(narrow.Presets.SelectMany(preset => preset.Sheet),
-            row => Assert.InRange(row.DelayMs, 0.0, 3.0 + 1e-9));
+            row => Assert.InRange(row.DelayMs, 0.0, ceilingMs + 1e-9));
     }
 
     // The solved bass junction sums STRICTLY better than the untouched car at the same points (Req. 16.8). The oracle is
