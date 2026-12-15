@@ -126,11 +126,15 @@ public sealed class DeviceProfile
     /// <summary>The device states an output-delay step, so recommendations quantize to it rather than the sample period.</summary>
     public bool HasDelayStep => DelayStepMs.Value is not null;
 
-    /// <summary>Phase rotation may be proposed: its law is verified (Req. 12.7).</summary>
-    public bool CanProposeRotation => RotationLaw is { Status: FactStatus.Verified, Value: not null };
+    /// <summary>Phase rotation may be proposed: the device offers the control and its law is verified (Req. 12.7). A
+    /// verified law on a device without the control is a contradiction, and a control without a verified law has no
+    /// filter behind it.</summary>
+    public bool CanProposeRotation =>
+        PhaseRotation.Value && RotationLaw is { Status: FactStatus.Verified, Value: not null };
 
-    /// <summary>An all-pass may be proposed: its law is verified (Req. 12.7).</summary>
-    public bool CanProposeAllPass => AllPassLaw is { Status: FactStatus.Verified, Value: not null };
+    /// <summary>An all-pass may be proposed: the device offers the control and its law is verified (Req. 12.7).</summary>
+    public bool CanProposeAllPass =>
+        AllPass.Value && AllPassLaw is { Status: FactStatus.Verified, Value: not null };
 
     public DeviceGrid Grid { get; }
 

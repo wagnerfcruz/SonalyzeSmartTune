@@ -119,15 +119,24 @@ public static class FilteredImpulse
         double peakValue = Math.Abs(impulse[resolvedPeak]);
         double scale = peakValue > 0.0 ? 100.0 / peakValue : 0.0;
 
-        var samples = new List<CurveValue>(length);
-        for (int i = 0; i < length; i++)
-        {
-            double timeMs = DspMath.ToSignedLag(i, length) * 1000.0 / sampleRate;
-            samples.Add(new CurveValue(timeMs, spectrum[i].Real * scale));
-        }
+        // Only the display window of the arrival is drawn, from −20 ms to +180 ms around the peak: decimating the whole
+        // record instead would spread the columns over minutes of near silence and coarsen the view that matters. The
+        // window is the same one the impulse view reads, on the same loopback-referenced ms axis.
+        int peakLag = (int)DspMath.ToSignedLag(resolvedPeak, length);
+        (int startLag, int endLag) = DisplayCurveBuilder.CircularWindow(
+            length,
+            peakLag,
+            sampleRate,
+            DisplayOptions.DefaultImpulsePreMs,
+            DisplayOptions.DefaultImpulsePostMs);
 
-        // Time order of the signed axis, so the chart draws it left to right.
-        samples.Sort(static (a, b) => a.X.CompareTo(b.X));
+        var samples = new List<CurveValue>(Math.Max(0, endLag - startLag));
+        for (int lag = startLag; lag < endLag; lag++)
+        {
+            samples.Add(new CurveValue(
+                lag * 1000.0 / sampleRate,
+                spectrum[DspMath.WrapIndex(lag, length)].Real * scale));
+        }
 
         int ceiling = maxPoints ?? DisplayCurveBuilder.MaxImpulsePoints;
         return DisplayCurveBuilder.DecimateMinMax(samples, ceiling);

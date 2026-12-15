@@ -144,9 +144,16 @@ public sealed class FrequencyResponseTextFile
                 EqTextNumbers.TryParse(tokens[0], out double hz) &&
                 EqTextNumbers.TryParse(tokens[1], out double level))
             {
-                if (!(hz > 0) || !double.IsFinite(hz) || !double.IsFinite(level))
+                if (!double.IsFinite(hz) || !double.IsFinite(level))
                 {
-                    continue;
+                    problem = $"the row at {hz.ToString("0.###", CultureInfo.InvariantCulture)} Hz holds a value that is not a finite number";
+                    return false;
+                }
+
+                if (!(hz > 0))
+                {
+                    problem = $"the frequency {hz.ToString("0.###", CultureInfo.InvariantCulture)} Hz is not positive";
+                    return false;
                 }
 
                 if (frequencies.Count > 0 && hz <= frequencies[^1])
@@ -170,7 +177,11 @@ public sealed class FrequencyResponseTextFile
             if (ColumnLabel(line) is { } header)
             {
                 (levelColumn, levelUnit) = header;
+                continue;
             }
+
+            problem = $"unexpected line before the data: \"{Excerpt(line)}\"";
+            return false;
         }
 
         // Only a stated unit refuses: "Magnitude" says nothing, "Impedance(ohms)" or "Level V" says it is not a level in dB.

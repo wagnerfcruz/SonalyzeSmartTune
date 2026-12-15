@@ -17,10 +17,16 @@ namespace Resonalyze.Tuning.Curves;
 public sealed record DisplayOptions(
     int? SmoothingCode = null,
     int? FdwCycles = null,
-    double ImpulsePreMs = 20.0,
-    double ImpulsePostMs = 180.0,
+    double ImpulsePreMs = DisplayOptions.DefaultImpulsePreMs,
+    double ImpulsePostMs = DisplayOptions.DefaultImpulsePostMs,
     int MaxImpulsePoints = DisplayCurveBuilder.MaxImpulsePoints)
 {
+    /// <summary>How far before the peak the impulse view starts, in ms (Req. 5.12).</summary>
+    public const double DefaultImpulsePreMs = 20.0;
+
+    /// <summary>How far after the peak the impulse view ends, in ms (Req. 5.12).</summary>
+    public const double DefaultImpulsePostMs = 180.0;
+
     /// <summary>1/6 octave: the app-wide default of the display (Req. 5.9).</summary>
     public const int DefaultSmoothingCode = 6;
 
@@ -165,11 +171,12 @@ public sealed class DisplayCurveBuilder
 
         double detrendMs = DataHelper.ResolvePhaseDetrendMilliseconds(measurement, phaseSettings);
 
-        // The magnitude reader resamples onto its own copy of this grid; sampling it onto the builder's grid keeps every
-        // curve on exactly the same frequencies (Req. 5.1, 5.8). A band the capture did not cover carries no reading on
-        // any frequency curve, so the coverage mask applies to all of them (Req. 5.7).
+        // The magnitude reader already smoothed its curve in a fractional-octave window on the log grid (Req. 5.9), so
+        // the builder only lands it on its own copy of the grid: smoothing it again would narrow the curve twice. A band
+        // the capture did not cover carries no reading on any frequency curve, so the coverage mask applies to all of
+        // them (Req. 5.7).
         IReadOnlyList<CurveValue> magnitudeGrid = MaskUnmeasured(
-            Smooth(ResampleLogCurve(magnitude.Points), resolved.SmoothingOctaves),
+            ResampleLogCurve(magnitude.Points),
             measurement);
         IReadOnlyList<CurveValue> phaseGrid = MaskUnmeasured(
             Smooth(ResampleLogCurve(unwrapped.Points), resolved.SmoothingOctaves),
@@ -222,7 +229,7 @@ public sealed class DisplayCurveBuilder
         ArgumentNullException.ThrowIfNull(unwrappedDeg);
 
         var wrapped = new List<CurveValue>(unwrappedDeg.Count + 8);
-        CurveValue? previous = null;
+        WrappedPoint? previous = null;
         foreach (CurveValue point in unwrappedDeg)
         {
             if (!point.HasValue || point.Y is not { } phase)
@@ -234,16 +241,39 @@ public sealed class DisplayCurveBuilder
 
             double value = WrapDegrees(phase);
             if (previous is { } before && before.HasValue &&
-                Math.Abs(value - before.Y!.Value) > WrapBreakDegrees)
+                (Math.Abs(value - before.Y) > WrapBreakDegrees ||
+                 CutBucket(phase) != CutBucket(before.Unwrapped)))
             {
-                wrapped.Add(new CurveValue((before.X + point.X) * 0.5, null));
+                wrapped.Add(new CurveValue((before.Value.X + point.X) * 0.5, null));
             }
 
             wrapped.Add(new CurveValue(point.X, value));
-            previous = wrapped[^1];
+            previous = new WrappedPoint(wrapped[^1], phase);
         }
 
         return wrapped;
+    }
+
+    // The branch cut at 180° + 360k divides the unwrapped phase into half-open turns. Two neighbours in different turns
+    // crossed the cut between them even when their wrapped values agree, as 10° and 370° do. A point exactly on a cut
+    // belongs to the turn of arrival — the (−180°, 180°] convention WrapDegrees follows — so 0° → 180° is no crossing
+    // while 180° → 181° is one.
+    // The turn is read from the difference between the phase and its wrapped value, not from (phase − 180): right next
+    // to the cut that subtraction rounds to the neighbouring turn in floating point, which put
+    // BitIncrement(−180°) one turn back and invented a break above it. The difference is a whole number of turns and
+    // stays exact, so the index is simply that number.
+    private static double CutBucket(double unwrappedDegrees)
+    {
+        double wrapped = WrapDegrees(unwrappedDegrees);
+        return Math.Round((unwrappedDegrees - wrapped) / 360.0);
+    }
+
+    // A wrapped point beside the unwrapped value it came from, so the next point can tell which turn it was in.
+    private readonly record struct WrappedPoint(CurveValue Value, double Unwrapped)
+    {
+        public bool HasValue => Value.HasValue;
+
+        public double Y => Value.Y ?? double.NaN;
     }
 
     /// <summary>Wraps one angle into (−180°, 180°].</summary>
@@ -269,12 +299,19 @@ public sealed class DisplayCurveBuilder
 
     /// <summary>
     /// Linear FFT bins onto the Grade_Log. Each grid frequency owns the band from the geometric mean with its lower
-    /// neighbour to the geometric mean with its upper one: two or more valid bins are averaged, fewer are bridged by
-    /// linear interpolation in log f between the bracketing bins, and a band with nothing valid on both sides is null.
-    /// Frequencies are handed out unrounded (Req. 5.8) and no point is ever removed (Req. 5.7).
+    /// neighbour to the geometric mean with its upper one. Outside the finite input range, or at an explicitly invalid
+    /// centre, the reading is null. Within range, multiple valid bins are averaged, an isolated exact bin keeps its
+    /// value, and a cell of invalid bins stays null. A single off-centre bin or an empty cell needs two adjacent valid
+    /// neighbours for log-frequency interpolation (Req. 5.7, 5.8).
     /// </summary>
     public IReadOnlyList<CurveValue> ResampleToGrid(IReadOnlyList<SignalPoint> linearBins) =>
-        ResampleLogCurve(linearBins);
+        ResampleLogCurve(linearBins, power: false);
+
+    // The same resampling for a curve of linear amplitudes: the cell's bins are averaged in power and only then
+    // converted to decibels, which is what a mean of magnitudes means (Req. 5.11). Phase and group delay keep the plain
+    // mean, since their readings are degrees and milliseconds, not amplitudes.
+    private IReadOnlyList<CurveValue> ResampleAmplitudeToGrid(IReadOnlyList<SignalPoint> linearBins) =>
+        ResampleLogCurve(linearBins, power: true);
 
     /// <summary>Decimates by column of minimum and maximum so a long impulse keeps its two extremes (Req. 5.12).</summary>
     public static IReadOnlyList<CurveValue> DecimateMinMax(
@@ -308,7 +345,8 @@ public sealed class DisplayCurveBuilder
             int highest = -1;
             for (long i = first; i < last; i++)
             {
-                if (!samples[(int)i].Y.HasValue)
+                // CurveValue.HasValue, not the nullable's: a NaN sample carries no reading either (Req. 5.7).
+                if (!samples[(int)i].HasValue)
                 {
                     continue;
                 }
@@ -391,16 +429,15 @@ public sealed class DisplayCurveBuilder
                 sum += spectrum[bin];
             }
 
+            // The bins stay linear amplitudes: the cell aggregates them in power and only then reads decibels.
             double meanPower = power / pointSpectra.Count;
             Complex meanResponse = sum / pointSpectra.Count;
-            rmsBins.Add(new SignalPoint(
-                frequency, DataHelper.AmplitudeToDecibels(Math.Sqrt(meanPower))));
-            vectorBins.Add(new SignalPoint(
-                frequency, DataHelper.AmplitudeToDecibels(meanResponse.Magnitude)));
+            rmsBins.Add(new SignalPoint(frequency, Math.Sqrt(meanPower)));
+            vectorBins.Add(new SignalPoint(frequency, meanResponse.Magnitude));
         }
 
-        IReadOnlyList<CurveValue> rms = ResampleToGrid(rmsBins);
-        IReadOnlyList<CurveValue> vector = ResampleToGrid(vectorBins);
+        IReadOnlyList<CurveValue> rms = ResampleAmplitudeToGrid(rmsBins);
+        IReadOnlyList<CurveValue> vector = ResampleAmplitudeToGrid(vectorBins);
         return new PointAverage(
             Smooth(rms, options.SmoothingOctaves),
             Smooth(vector, options.SmoothingOctaves));
@@ -420,7 +457,7 @@ public sealed class DisplayCurveBuilder
             points.Add(new SignalPoint(point.X, point.Y ?? double.NaN));
         }
 
-        List<SignalPoint> smoothed = DataHelper.SmoothLinear(points, smoothingOctaves);
+        List<SignalPoint> smoothed = DataHelper.SmoothLogGrid(points, smoothingOctaves);
         var result = new List<CurveValue>(smoothed.Count);
         for (int i = 0; i < smoothed.Count; i++)
         {
@@ -464,10 +501,18 @@ public sealed class DisplayCurveBuilder
         return masked;
     }
 
-    private IReadOnlyList<CurveValue> ResampleLogCurve(IReadOnlyList<SignalPoint> linearBins)
+    // <paramref name="power"/> selects the unit of the mean: decibels, read as they are, or linear amplitudes, averaged
+    // in power. Bracketing is linear in log f either way, which is the same interpolation for both units.
+    private IReadOnlyList<CurveValue> ResampleLogCurve(IReadOnlyList<SignalPoint> linearBins, bool power = false)
     {
         var points = new List<CurveValue>(grid.Count);
-        if (linearBins.Count == 0)
+        int firstFinite = 0;
+        while (firstFinite < linearBins.Count && !IsFiniteBin(linearBins[firstFinite]))
+        {
+            firstFinite++;
+        }
+
+        if (firstFinite == linearBins.Count)
         {
             foreach (double frequency in grid)
             {
@@ -477,12 +522,29 @@ public sealed class DisplayCurveBuilder
             return points;
         }
 
+        int lastFinite = linearBins.Count - 1;
+        while (lastFinite > firstFinite && !IsFiniteBin(linearBins[lastFinite]))
+        {
+            lastFinite--;
+        }
+
+        double minFrequency = linearBins[firstFinite].X;
+        double maxFrequency = linearBins[lastFinite].X;
         double ratio = grid.Count > 1 ? grid[1] / grid[0] : 1.0;
         double root = Math.Sqrt(ratio);
         int searchFrom = 0;
 
         for (int band = 0; band < grid.Count; band++)
         {
+            // Use the same rounding allowance as an exact bin when the grids were computed independently.
+            double center = grid[band];
+            double tolerance = center * BinFrequencyTolerance;
+            if (center < minFrequency - tolerance || center > maxFrequency + tolerance)
+            {
+                points.Add(new CurveValue(center, null));
+                continue;
+            }
+
             double low = band == 0 ? grid[0] / root : Math.Sqrt(grid[band - 1] * grid[band]);
             double high = band == grid.Count - 1
                 ? grid[^1] * root
@@ -494,32 +556,92 @@ public sealed class DisplayCurveBuilder
                 searchFrom++;
             }
 
+            int first = searchFrom;
+            int last = first;
+            while (last < linearBins.Count && linearBins[last].X < high)
+            {
+                last++;
+            }
+
+            // 1. A bin sitting on the grid frequency that says "nothing measured" is a gap the capture declared: the
+            // point is a null, and bridging across it would invent a reading.
+            int exact = IndexAt(linearBins, first, last, grid[band]);
+            if (exact >= 0 && !double.IsFinite(linearBins[exact].Y))
+            {
+                points.Add(new CurveValue(grid[band], null));
+                continue;
+            }
+
             double sum = 0.0;
             int valid = 0;
-            for (int bin = searchFrom; bin < linearBins.Count && linearBins[bin].X < high; bin++)
+            for (int bin = first; bin < last; bin++)
             {
                 if (double.IsFinite(linearBins[bin].Y))
                 {
-                    sum += linearBins[bin].Y;
+                    sum += power ? linearBins[bin].Y * linearBins[bin].Y : linearBins[bin].Y;
                     valid++;
                 }
             }
 
-            // Two or more bins in the cell: their mean. Fewer: bridge the neighbours in log f, or leave the null.
-            points.Add(valid >= 2
-                ? new CurveValue(grid[band], sum / valid)
-                : new CurveValue(grid[band], BracketedValue(linearBins, grid[band])));
+            // 2. Two or more valid bins in the cell: their mean, the exact one included when it is finite. A mean of
+            // amplitudes is taken in power, so two bins of 1 and 10 read 17.03 dB rather than 10 dB.
+            if (valid >= 2)
+            {
+                double mean = sum / valid;
+                points.Add(new CurveValue(
+                    grid[band], power ? DataHelper.AmplitudeToDecibels(Math.Sqrt(mean)) : mean));
+                continue;
+            }
+
+            // 3. A cell holding bins none of which is valid: the measurement marked this stretch as missing, so the
+            // point is a null — a rejected reading is not a hole to bridge.
+            if (valid == 0 && last > first)
+            {
+                points.Add(new CurveValue(grid[band], null));
+                continue;
+            }
+
+            // 4. A single valid bin on the grid frequency reads as itself; a single one off the centre is bridged in
+            // log f, like a cell no bin falls into. Nothing is extrapolated past the first or last valid bin.
+            points.Add(exact >= 0
+                ? new CurveValue(
+                    grid[band],
+                    power ? DataHelper.AmplitudeToDecibels(linearBins[exact].Y) : linearBins[exact].Y)
+                : new CurveValue(
+                    grid[band],
+                    BracketedValue(linearBins, grid[band], power)));
         }
 
         return points;
     }
 
-    // Linear in log f between the nearest finite bins below and above; null when either side is missing.
-    private static double? BracketedValue(IReadOnlyList<SignalPoint> bins, double frequency)
+    private static bool IsFiniteBin(SignalPoint bin) => double.IsFinite(bin.X) && double.IsFinite(bin.Y);
+
+    private const double BinFrequencyTolerance = 1e-9;
+
+    // The bin on <paramref name="frequency"/> inside [first, last), or -1. The input may hold one bin per grid frequency
+    // exactly, as the spectrum reader hands it, so the comparison forgives IEEE-754 rounding and nothing more.
+    private static int IndexAt(IReadOnlyList<SignalPoint> bins, int first, int last, double frequency)
+    {
+        for (int bin = first; bin < last; bin++)
+        {
+            if (Math.Abs(bins[bin].X - frequency) <= frequency * BinFrequencyTolerance)
+            {
+                return bin;
+            }
+        }
+
+        return -1;
+    }
+
+    // Linear in log f between the two valid bins that bracket <paramref name="frequency"/> and touch each other in the
+    // input. A null when either side is missing (no extrapolation past the first or last valid bin) or when an invalid
+    // bin sits between them.
+    private static double? BracketedValue(IReadOnlyList<SignalPoint> bins, double frequency, bool power = false)
     {
         int above = FirstFiniteAtOrAbove(bins, frequency);
         int below = LastFiniteBelow(bins, frequency);
-        if (below < 0 || above >= bins.Count)
+        if (below < 0 || above >= bins.Count || above != below + 1)
         {
             return null;
         }
@@ -528,11 +650,15 @@ public sealed class DisplayCurveBuilder
         double highFrequency = bins[above].X;
         if (!(highFrequency > lowFrequency))
         {
-            return bins[above].Y;
+            return power ? DataHelper.AmplitudeToDecibels(bins[above].Y) : bins[above].Y;
         }
 
+        // An amplitude is bridged in power, so the result is the same curve a mean of amplitudes would give.
+        double low = power ? bins[below].Y * bins[below].Y : bins[below].Y;
+        double high = power ? bins[above].Y * bins[above].Y : bins[above].Y;
         double fraction = Math.Log(frequency / lowFrequency) / Math.Log(highFrequency / lowFrequency);
-        return bins[below].Y + fraction * (bins[above].Y - bins[below].Y);
+        double value = low + fraction * (high - low);
+        return power ? DataHelper.AmplitudeToDecibels(Math.Sqrt(value)) : value;
     }
 
     private static int FirstFiniteAtOrAbove(IReadOnlyList<SignalPoint> bins, double frequency)
@@ -665,22 +791,80 @@ public sealed class DisplayCurveBuilder
             return (Array.Empty<CurveValue>(), 0.0, 0.0);
         }
 
+        // The peak index comes from the file: it is checked before it is used, never trusted to be inside the record.
         int peakIndex = measurement.PeakIndex;
-        double peakValue = ir[peakIndex].Magnitude;
-        double peakMs = DspMath.ToSignedLag(peakIndex, ir.Length) * 1000.0 / sampleRate;
-
-        int first = Math.Max(0, peakIndex - (int)(sampleRate * options.ImpulsePreMs / 1000.0));
-        int last = Math.Min(ir.Length, peakIndex + (int)(sampleRate * options.ImpulsePostMs / 1000.0));
-        double scale = peakValue > 0.0 ? 100.0 / peakValue : 0.0;
-
-        var samples = new List<CurveValue>(Math.Max(0, last - first));
-        for (int i = first; i < last; i++)
+        if (peakIndex < 0 || peakIndex >= ir.Length)
         {
-            double timeMs = DspMath.ToSignedLag(i, ir.Length) * 1000.0 / sampleRate;
-            samples.Add(new CurveValue(timeMs, ir[i].Real * scale));
+            return (Array.Empty<CurveValue>(), 0.0, 0.0);
+        }
+
+        double peakValue = ir[peakIndex].Magnitude;
+        int peakLag = (int)DspMath.ToSignedLag(peakIndex, ir.Length);
+        double peakMs = peakLag * 1000.0 / sampleRate;
+
+        // The window is read from the circular record: the pre-roll reaches back into its tail, where the samples before
+        // t = 0 live.
+        (int startLag, int endLag) = CircularWindow(
+            ir.Length,
+            peakLag,
+            sampleRate,
+            options.ImpulsePreMs,
+            options.ImpulsePostMs);
+
+        // The curve is drawn as a percentage of the window's own absolute peak, so no sample can leave ±100 %; the
+        // declared peak keeps its own value in the metadata, which is what the reader of the capture reports.
+        double windowPeak = 0.0;
+        for (int lag = startLag; lag < endLag; lag++)
+        {
+            double magnitude = Math.Abs(ir[DspMath.WrapIndex(lag, ir.Length)].Real);
+            if (magnitude > windowPeak)
+            {
+                windowPeak = magnitude;
+            }
+        }
+
+        double scale = windowPeak > 0.0 ? 100.0 / windowPeak : 0.0;
+
+        var samples = new List<CurveValue>(Math.Max(0, endLag - startLag));
+        for (int lag = startLag; lag < endLag; lag++)
+        {
+            samples.Add(new CurveValue(lag * 1000.0 / sampleRate, ir[DspMath.WrapIndex(lag, ir.Length)].Real * scale));
         }
 
         return (DecimateMinMax(samples, options.MaxImpulsePoints), peakValue, peakMs);
+    }
+
+    /// <summary>
+    /// The lags of the display window of <paramref name="peakLag"/> in a circular record of <paramref name="length"/>
+    /// samples. The requested pre-roll and tail are kept whole whenever they fit in the record, so the published lags
+    /// stay continuous around the arrival even when the peak sits near the record's half turn — the caller reads each
+    /// one through <see cref="DspMath.WrapIndex"/>. A longer request keeps one whole record inside the requested window,
+    /// including the peak. The end is exclusive, so even a sub-sample tail includes the peak sample.
+    /// </summary>
+    /// <returns>The first lag, inclusive, and the lag just past the last one.</returns>
+    public static (int StartLag, int EndLag) CircularWindow(
+        int length,
+        int peakLag,
+        int sampleRate,
+        double preMs,
+        double postMs)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
+
+        // The exclusive end must pass the peak. A full record can therefore contain at most length - 1 pre-roll samples.
+        int preSamples = Math.Clamp(int.CreateSaturating(Math.Round(sampleRate * preMs / 1000.0)), 0, length - 1);
+        int postSamples = Math.Clamp(int.CreateSaturating(Math.Round(sampleRate * postMs / 1000.0)), 1, length);
+
+        long requestedStart = (long)peakLag - preSamples;
+        long requestedEnd = (long)peakLag + postSamples;
+        long count = Math.Min(length, requestedEnd - requestedStart);
+
+        // Every start in this interval fits all count samples inside the request. Prefer the usual signed time axis
+        // when there is a choice. If the request fits as-is, both limits are its start.
+        long signedStart = -(length - 1L) / 2;
+        long start = Math.Clamp(signedStart, requestedStart, requestedEnd - count);
+        return (checked((int)start), checked((int)(start + count)));
     }
 
     private static void ValidateOptions(DisplayOptions options)
