@@ -71,7 +71,7 @@ internal static class VerificationCases
     public static async Task<(double[] Impulse, int PeakIndex)> CaptureAsync(string channelId, string pointId, double arrivalMs)
     {
         var backend = new FakeAudioBackend(new FakeCaptureSpec(ArrivalMs: arrivalMs, Hd2Db: -120.0, Hd3Db: -120.0));
-        var service = new NativeCaptureService(backend);
+        var service = new NativeCaptureService(backend, FakeAudioDeviceProbe.TwoInTwoOut());
 
         NativeCaptureResult result = await service.CaptureAsync(
             new NativeCaptureRequest(

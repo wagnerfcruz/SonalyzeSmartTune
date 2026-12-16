@@ -177,8 +177,10 @@ public static class FineTuneEvaluator
 
         // The engine's own evaluation, with the Margin read from the evaluated neighbourhood: the fine-tune view reports the
         // same numbers the ranking used (Req. 13.3, 22.8).
+        // The curve the view plots is the point the user selected; the metrics stay worst-case over every point.
         JunctionScore score = SubIntegrationSolver.EvaluateAt(
-            request, inputs.Config.FrontShiftTicks, inputs.Config.SubInvert, inputs.Config.SubLevelDb, rotation);
+            request, inputs.Config.FrontShiftTicks, inputs.Config.SubInvert, inputs.Config.SubLevelDb, rotation,
+            displayPointId: inputs.PointId);
 
         (double subGainDb, double frontGainDb) =
             SubIntegrationSolver.RealizableGains(inputs.Config.SubLevelDb, request.Filters.SubLevelHighDb, grid);

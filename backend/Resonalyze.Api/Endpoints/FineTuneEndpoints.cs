@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Services;
 using Resonalyze.Tuning;
 using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Finetune;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
@@ -371,6 +372,7 @@ public static class FineTuneEndpoints
 
         DeviceGrid grid = snapshot.Profile.Grid;
         var copied = new ChannelConfig[channels.Count];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < channels.Count; i++)
         {
             ChannelConfig channel = channels[i];
@@ -386,6 +388,15 @@ public static class FineTuneEndpoints
                 return ApiProblems.Create(
                     StatusCodes.Status400BadRequest, "Canal desconhecido", UnknownChannelCode,
                     $"O canal '{channel.ChannelId}' não existe no projeto.");
+            }
+
+            // Two entries for one channel would leave the variant with two different settings for the same output, and
+            // whichever the reader took last would silently win.
+            if (!seen.Add(channel.ChannelId))
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Canal repetido", InvalidConfigurationCode,
+                    $"O canal '{channel.ChannelId}' aparece mais de uma vez na variante. Envie uma configuração por canal.");
             }
 
             GridResult<int> delay = CheckDialledDelay(channel.DelayMs, grid, channel.ChannelId);
@@ -405,11 +416,47 @@ public static class FineTuneEndpoints
                     $"{PtBr.Number(grid.Gain.MaxDb, 2)} dB, passo de {PtBr.Number(grid.Gain.StepDb, 2)} dB).");
             }
 
-            if (channel.RotationDegrees is { } degrees && degrees > 0.0 && !snapshot.Profile.CanProposeRotation)
+            // The rotation is validated by the SAME policy and grid the evaluator uses, so a variant can never record an
+            // angle the tool could not have dialled: null and 0 are "no rotation", a positive angle needs a verified law,
+            // and any angle must be one of the profile's own steps. A negative angle used to pass untouched.
+            if (channel.RotationDegrees is { } degrees && !(degrees == 0.0))
+            {
+                if (!(degrees > 0.0))
+                {
+                    return ApiProblems.Create(
+                        StatusCodes.Status400BadRequest, "Rotação inválida", InvalidConfigurationCode,
+                        $"A rotação de {PtBr.Number(degrees, 2)}° do canal '{channel.ChannelId}' não existe: use 0 para " +
+                        "nenhuma rotação ou um ângulo positivo que a lei do perfil realize.");
+                }
+
+                if (!snapshot.Profile.CanProposeRotation)
+                {
+                    return ApiProblems.Create(
+                        StatusCodes.Status400BadRequest, "Rotação não verificada", InvalidConfigurationCode,
+                        "A lei de rotação deste perfil não está verificada; a variante não pode carregar uma rotação.");
+                }
+
+                // The realization is read from the same policy the evaluator reads, at the channel's own reference, so an
+                // angle off the profile's step is refused here exactly as it would be by the engine.
+                double referenceHz = DeclaredChain.RotationReferenceOf(channel, project.Channel(channel.ChannelId)?.Role);
+                IReadOnlyList<RotationChoice> realizable = PhaseControlPolicy.RotationChoices(
+                    snapshot.Profile, referenceHz > 0.0 ? referenceHz : JunctionClass.Bass.CrossingWindow.Lo);
+                if (!realizable.Any(choice => Math.Abs(choice.Degrees - degrees) <= 1e-6))
+                {
+                    return ApiProblems.Create(
+                        StatusCodes.Status400BadRequest, "Rotação fora da grade", InvalidConfigurationCode,
+                        $"A rotação de {PtBr.Number(degrees, 2)}° do canal '{channel.ChannelId}' não é um passo da lei " +
+                        $"verificada deste perfil em {PtBr.Number(referenceHz, 0)} Hz.");
+                }
+            }
+
+            // An all-pass is a phase control like the rotation, and it is only realizable when the profile's law is
+            // verified: recording one on a profile without it would save a setting the DSP cannot dial (Req. 12.7).
+            if (channel.AllPass is not null && !snapshot.Profile.CanProposeAllPass)
             {
                 return ApiProblems.Create(
-                    StatusCodes.Status400BadRequest, "Rotação não verificada", InvalidConfigurationCode,
-                    "A lei de rotação deste perfil não está verificada; a variante não pode carregar uma rotação.");
+                    StatusCodes.Status400BadRequest, "All-pass não verificado", InvalidConfigurationCode,
+                    "A lei de all-pass deste perfil não está verificada; a variante não pode carregar um all-pass.");
             }
 
             copied[i] = channel with { DelayMs = grid.DelayMs(delay.Value) };
@@ -654,19 +701,22 @@ public static class FineTuneEndpoints
         ChannelConfig? leftConfig = project.ChannelConfigFor(versionId, resolved.LeftMidbass.ChannelId);
         ChannelConfig? rightConfig = project.ChannelConfigFor(versionId, resolved.RightMidbass.ChannelId);
 
+        // The chain the tool scores is the version's own: each side keeps the delay its channel already dials, and the
+        // common shift is added ONCE on top of it. Zeroing the sides here scored a car whose left and right midbasses sat
+        // at the same delay, so the initial position of a version with 2,00 ms on the left and 3,00 ms on the right read
+        // 0,00/0,00 and every candidate was off by that much (Req. 14.6).
+        double leftDelayMs = leftConfig?.DelayMs ?? 0.0;
+        double rightDelayMs = rightConfig?.DelayMs ?? 0.0;
+
         solveRequest = new SubSolveRequest(
             Left: left.Side with
             {
-                // The tool dials the front block's OWN delay — the number the control shows and the variant records —
-                // and the subwoofer sits at 0, so the whole of it is the relative front-to-sub delay. Handing the
-                // version's delay in here as well AND dialling it as the shift would count it twice and score a car the
-                // user does not have; the shift below is the only place the delay enters the simulation.
-                SideDelayMs = 0.0,
+                SideDelayMs = leftDelayMs,
                 Filters = new MidbassFilters(leftConfig?.HighPass, leftConfig?.LowPass)
             },
             Right: right.Side with
             {
-                SideDelayMs = 0.0,
+                SideDelayMs = rightDelayMs,
                 Filters = new MidbassFilters(rightConfig?.HighPass, rightConfig?.LowPass)
             },
             Filters: new SubFilters(
@@ -676,9 +726,9 @@ public static class FineTuneEndpoints
                 MidbassLowPass: leftConfig?.LowPass,
                 SubLevelHighDb: profile.Grid.Gain.MaxDb),
             Profile: profile,
-            // The front block's budget is the dialled delay itself, so the request carries none: the engine's ceiling
-            // check then reads the value the user dialled against the device's own limit (Req. 14.1, 14.6).
-            Front: new FrontBlock(LargestInternalDelayMs: 0.0),
+            // The front block's budget is the largest delay a side already carries: the shift is added to it, so a position
+            // that would take any side above the device's ceiling is refused by the engine's own check (Req. 14.1, 14.6).
+            Front: new FrontBlock(LargestInternalDelayMs: Math.Max(leftDelayMs, rightDelayMs)),
             JunctionClass: resolved.Junction,
             TopN: 1);
         return true;

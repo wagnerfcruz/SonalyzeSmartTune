@@ -5,15 +5,46 @@ import { CAR_SPEAKER_SEQUENCE } from '../measurement/speakerSequence';
 import { buildCaptureRequest } from '../measurement/sweepSettings';
 import type {
   AbDto, AlignAtCursorDto, AlignAtCursorRequest, ApplyCandidateDto, ApplyCandidateRequest, BaselineRequest, Channel,
-  DiagnoseTrunkBassRequest, EvaluateJunctionRequest, ExportSheetDto, ExportSheetRequest, JunctionEvaluationDto, Profile,
-  ProfileSelection, Round, SaveVariantRequest, Setup, SolveDto, SolveRequest, Target, TrunkBassDiagnosisDto, VariantDto,
-  Verdict, VerifyDto, VerifyRequest
+  CurrentProjectDto, DiagnoseTrunkBassRequest, EvaluateJunctionRequest, ExportSheetDto, ExportSheetRequest,
+  JunctionEvaluationDto, Profile, ProfileSelection, ProjectListing, Round, SaveProjectResponse, SaveVariantRequest,
+  Setup, SolveDto, SolveRequest, Target, TrunkBassDiagnosisDto, VariantDto, Verdict, VerificationRoundDto,
+  VerifyDto, VerifyRequest
 } from './types';
 
 const base = 'http://127.0.0.1:5050/api';
-type Problem = { mensagem?: string; detail?: string; message?: string };
+
+/** The zone the API's project model gives a channel's role. */
+function ProjectZoneOf(role: string): string {
+  return role === 'Rear' ? 'Rear' : role === 'Subwoofer' ? 'Sub' : 'Front';
+}
+
+/** The problem details the API answers with: the reason in Portuguese and the stable code to branch on. */
+type Problem = { codigo?: string; mensagem?: string; detail?: string; message?: string; title?: string };
+
+/**
+ * A refusal from the API, with everything the response carried: the HTTP status, the stable `codigo` and the reason in
+ * Portuguese. The screen shows the reason; a caller that has to branch on the cause reads the code.
+ */
+export class ApiError extends Error {
+  /** The HTTP status the API answered with. */
+  readonly status: number;
+
+  /** The stable `codigo` of the problem, or null when the response carried none. */
+  readonly code: string | null;
+
+  constructor(status: number, code: string | null, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 function problem(status: number, body: Problem | null) {
-  return new Error(body?.mensagem || body?.detail || body?.message || `A API respondeu com HTTP ${status}.`);
+  // The reason is the API's own, in Portuguese; `detail` is the ProblemDetails field a response without the extension
+  // members still carries, and the status is the last resort.
+  const message = body?.mensagem || body?.detail || body?.message || body?.title || `A API respondeu com HTTP ${status}.`;
+  return new ApiError(status, body?.codigo ?? null, message);
 }
 
 async function request<T>(path: string, signal: AbortSignal, body?: BodyInit, contentType = 'application/json'): Promise<T> {
@@ -80,6 +111,22 @@ export const wizardApi = {
     request<TrunkBassDiagnosisDto>('/wizard/diagnose-trunk-bass', signal, JSON.stringify(input)),
   verify: (input: VerifyRequest, signal: AbortSignal) =>
     request<VerifyDto>('/verify', signal, JSON.stringify(input)),
+  /** The projects the repository holds, so the shell can offer the one to open (Req. 4.7). */
+  projects: (signal: AbortSignal) => request<ProjectListing[]>('/project', signal),
+  /** Writes the open project atomically (Req. 4.2). */
+  saveProject: (projectId: string, name: string | null, signal: AbortSignal) =>
+    request<SaveProjectResponse>('/project/save', signal, JSON.stringify({ projectId, name })),
+  /** Opens a saved project into the session; a refusal leaves the open one intact (Req. 4.2, 4.8). */
+  loadProject: (projectId: string, signal: AbortSignal) =>
+    request<CurrentProjectDto>('/project/load', signal, JSON.stringify({ projectId })),
+  /**
+   * Opens — or reuses — the round the verification sums of an applied version are recorded in (Req. 23.1). A sheet is
+   * exported as a new version, and its sums cannot go into the raw round, which measured the car before the sheet.
+   */
+  startVerificationRound: (configVersionId: string | null, signal: AbortSignal) =>
+    request<VerificationRoundDto>('/verify/round', signal, JSON.stringify({ configVersionId })),
+  /** The project the session holds right now, with its rounds and versions (Req. 4.7). */
+  currentProject: (signal: AbortSignal) => request<CurrentProjectDto>('/project/current', signal),
   variantsAb: (roundId: string, appliedConfigVersionId: string, signal: AbortSignal) => {
     const query = new URLSearchParams({ roundId, appliedConfigVersionId });
     return request<AbDto>('/variants/ab?' + query, signal);
@@ -93,5 +140,41 @@ export const wizardApi = {
   importRew: (ch: Channel, pointId: string, round: Round, file: File, signal: AbortSignal) => {
     const query = new URLSearchParams({ channelId: ch.channelId, role: ch.role, side: ch.side, pointId, roundId: round.id });
     return request<CaptureReceipt>('/measure/import-rew?' + query, signal, file, 'text/plain');
+  },
+  /**
+   * Imports a verification sum from the REW (Req. 23.1): the query names the sum and the channels that played together,
+   * so the record is stored as the sum it is rather than as another channel's capture.
+   */
+  importRewSum: (
+    sum: { kind: string; members: string[] },
+    ch: Channel,
+    pointId: string,
+    round: Round,
+    file: File,
+    signal: AbortSignal
+  ) => {
+    const query = new URLSearchParams({
+      channelId: ch.channelId, role: ch.role, side: ch.side, pointId, roundId: round.id,
+      kind: 'VerificationSum', sum: sum.kind, members: sum.members.join(',')
+    });
+    return request<CaptureReceipt>('/measure/import-rew?' + query, signal, file, 'text/plain');
+  },
+  /** Captures a verification sum natively (Req. 23.1): every member plays together, at the chosen point. */
+  measureSum: (
+    sum: { kind: string; members: string[] },
+    ch: Channel,
+    pointId: string,
+    round: Round,
+    audio: AudioSelection,
+    settings: SweepSettings,
+    signal: AbortSignal
+  ) => {
+    const sweep = buildCaptureRequest(settings, { ...audio, sampleRate: round.sampleRateHz }, {
+      name: `${sum.kind} (${pointId})`, role: ch.role, side: ch.side, zone: ProjectZoneOf(ch.role)
+    });
+    return request<CaptureReceipt & MeasurementDto>('/measure', signal, JSON.stringify({
+      ...sweep, Kind: 'VerificationSum', Soma: sum.kind, Membros: sum.members,
+      Canal: ch.channelId, Ponto: pointId, Rodada: round.id
+    }));
   },
 };

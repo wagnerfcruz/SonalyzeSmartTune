@@ -856,12 +856,14 @@ public static class SubIntegrationSolver
     /// <param name="rotation">The rotation dialled on the subwoofer; null for none.</param>
     /// <param name="allPass">The all-pass dialled on the subwoofer; null for none. A delivered candidate that carries one must
     /// be re-read WITH it, or the re-read describes a different chain than the one being delivered (Req. 15.4).</param>
+    /// <param name="displayPointId">The point whose predicted sum the caller plots; null keeps the worst-width point, which
+    /// is what the ranking reads. The metrics stay worst-case over every point either way (Req. 22.4).</param>
     /// <exception cref="ArgumentNullException">The request or one of its parts is null.</exception>
     /// <exception cref="ArgumentException">The request dials a rotation without a verified law, or an all-pass the profile
     /// does not offer (Req. 12.7).</exception>
     public static JunctionScore EvaluateAt(
         SubSolveRequest request, int frontShiftTicks, bool subInvert, double subLevelDb, RotationChoice? rotation,
-        AllPassChoice? allPass = null)
+        AllPassChoice? allPass = null, string? displayPointId = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -899,11 +901,11 @@ public static class SubIntegrationSolver
         for (int shift = low; shift <= high; shift++)
         {
             neighbourhood.Add(EvaluateCore(
-                request, junction, shift, subLevelDb, subInvert, rotation, allPass));
+                request, junction, shift, subLevelDb, subInvert, rotation, allPass, displayPointId));
         }
 
         Evaluation centre = EvaluateCore(
-            request, junction, frontShiftTicks, subLevelDb, subInvert, rotation, allPass);
+            request, junction, frontShiftTicks, subLevelDb, subInvert, rotation, allPass, displayPointId);
         double margin = centre.WorstWidthOct;
         foreach (Evaluation other in neighbourhood)
         {
@@ -981,7 +983,8 @@ public static class SubIntegrationSolver
         double level,
         bool invert,
         RotationChoice? rotation,
-        AllPassChoice? allPass)
+        AllPassChoice? allPass,
+        string? displayPointId = null)
     {
         DeviceGrid grid = request.Profile.Grid;
         double shiftMs = grid.DelayMs(shiftTicks);
@@ -1045,7 +1048,18 @@ public static class SubIntegrationSolver
                 dips.Add(dip);
                 nulls.Add(robust);
                 crossingHzValues.Add(fx);
-                if (width < predictedWorst)
+
+                // The curve the caller PLOTS is the point it asked for: with p1 selected and p5 carrying the worst width,
+                // the view must show p1's sum, or the user reads one seat's curve under another seat's name. The metrics
+                // below stay worst-case over every point, which is what the ranking and the sheet's limits read.
+                if (displayPointId is { } wanted)
+                {
+                    if (string.Equals(point.PointId, wanted, StringComparison.Ordinal))
+                    {
+                        predicted = PredictedSumOf(sum);
+                    }
+                }
+                else if (width < predictedWorst)
                 {
                     predictedWorst = width;
                     predicted = PredictedSumOf(sum);
@@ -1055,8 +1069,31 @@ public static class SubIntegrationSolver
 
         if (predicted.Count == 0)
         {
-            // Even a crossingless candidate gets a sum so the fine-tune view can plot something.
-            SimulatedPoint? point = sides[0].Points.Count > 0 ? sides[0].Points[0]
+            // Even a crossingless candidate gets a sum so the fine-tune view can plot something — and it is the requested
+            // point's sum when the caller named one, for the same reason the crossing case is: the curve must belong to
+            // the seat the user selected.
+            SimulatedPoint? point = null;
+            if (displayPointId is { } wanted)
+            {
+                foreach (SimulatedSide side in sides)
+                {
+                    foreach (SimulatedPoint candidate in side.Points)
+                    {
+                        if (string.Equals(candidate.PointId, wanted, StringComparison.Ordinal))
+                        {
+                            point = candidate;
+                            break;
+                        }
+                    }
+
+                    if (point is not null)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            point ??= sides[0].Points.Count > 0 ? sides[0].Points[0]
                 : sides[1].Points.Count > 0 ? sides[1].Points[0]
                 : null;
             if (point is not null)

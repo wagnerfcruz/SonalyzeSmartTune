@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import type { FineTuneContext } from '../finetune/context';
+import { fineTuneContextOf } from '../finetune/context';
 import { wizardApi } from '../../api/client';
 import type { DspSheetDto, ExportSheetDto } from '../../api/types';
 import { Badge } from '../../components/ui/Badge';
@@ -19,7 +21,8 @@ export function SheetStep({
   both,
   driverLoss,
   applied,
-  busy
+  busy,
+  onOpenFineTune
 }: {
   driver: DspSheetDto;
   /** The "Ambos" preset's sheet; null when the solution has none (Req. 21.6). */
@@ -29,6 +32,12 @@ export function SheetStep({
    * from the best candidate. The export sends it so the files and the recorded version are the sheet on screen. */
   applied: { rank: number; confirmed: boolean } | null;
   busy: boolean;
+  /**
+   * Opens the junction fine tune on the version this sheet was exported as (Req. 22.1, 22.7). It receives the sheet's own
+   * context — the exported version, the preset and candidate, the round and the point — so the tool never opens on
+   * whatever version the project happens to report.
+   */
+  onOpenFineTune?: (context: FineTuneContext) => void;
 }) {
   const { run, busy: exporting, error } = useWizardRequest();
   const [kind, setKind] = useState<'Driver' | 'Both'>('Driver');
@@ -126,6 +135,24 @@ export function SheetStep({
         {exporting ? 'Exportando…' : 'Exportar a folha'}
       </Button>
       <p className="wizard-hint">A exportação grava o JSON e o CSV e acrescenta a folha como nova versão de configuração.</p>
+      {onOpenFineTune && <Button
+        disabled={busy || exporting || saved === null}
+        title={saved === null
+          ? 'Exporte a folha primeiro: o ajuste fino precisa da versão que a exportação grava.'
+          : 'Abre o ajuste fino da junção sobre a versão exportada, para gravar a variante a partir dela.'}
+        onClick={() => {
+          // The tool opens on the version the EXPORT recorded, never on the project's current one: a sheet exported as v1
+          // while the project still reports v0 must not open the fine tune on v0.
+          if (saved !== null) onOpenFineTune(fineTuneContextOf(saved.sheet, saved.configVersionId, saved.presetKind));
+        }}
+      >
+        Ajuste fino da junção
+      </Button>}
+      {onOpenFineTune && saved === null && (
+        <p className="wizard-hint" role="status">
+          Exporte a folha para abrir o ajuste fino sobre a versão que ela grava.
+        </p>
+      )}
     </div>
     {saved && <div className="wizard-sheet-files" role="status">
       <p>Folha exportada como {saved.configVersionId}.</p>

@@ -18,6 +18,7 @@ import {
 import type { FilteredIrDto } from '../charts/filteredIrSpec';
 import type { MeasurementRecord } from '../measurement/types';
 import type { CurvePoint } from '../charts/transforms';
+import type { AudioSelection, SweepSettings } from '../measurement/sweepSettings';
 
 /** The display smoothing codes the backend accepts (Req. 5.9); the area is their only selector (Req. 7.6). */
 const SMOOTHING_CHOICES: Array<{ code: number; label: string }> = [
@@ -77,6 +78,8 @@ export function AnalyzeArea({
   onToggleExcessPhase,
   onToggleCoherence,
   onSmoothingChange,
+  audio,
+  settings,
 }: {
   history: MeasurementRecord[];
   chartView: ChartView;
@@ -95,6 +98,10 @@ export function AnalyzeArea({
   onToggleExcessPhase: (enabled: boolean) => void;
   onToggleCoherence: (enabled: boolean) => void;
   onSmoothingChange: (code: number) => void;
+  /** The audio selection the verification sums are captured with (Req. 23.1). */
+  audio?: AudioSelection;
+  /** The sweep settings the verification sums are captured with. */
+  settings?: SweepSettings;
 }) {
   // The new views are local state: they belong to this area's reading, not to the session the whole app shares.
   const [analyzeView, setAnalyzeView] = useState<AnalyzeView>(chartView);
@@ -384,7 +391,7 @@ export function AnalyzeArea({
       </div>
 
       {analyzeView === 'verify' ? (
-        <VerifyArea />
+        <VerifyArea audio={audio} settings={settings} />
       ) : analyzeView === 'distortion' ? (
         <DistortionView
           distortion={distortion}

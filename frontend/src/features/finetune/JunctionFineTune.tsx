@@ -10,9 +10,12 @@ import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import {
-  clampTicks, delayMarks, delayMsOf, formatDelayMs, maxDelayTicks, parseDelayInput
+  clampTicks, delayMarks, formatDelayMs, maxDelayTicks, parseDelayInput
 } from './deviceGridInput';
 import type { DelayGrid, DelayMark } from './deviceGridInput';
+import {
+  additionalCeilingTicks, additionalTicksFromTotal, baseChannel, hasBaseChannels, variantChannels
+} from './variant';
 
 /** The live-sum debounce: the sum is recomputed 80 ms after the last change, not on every drag step (Req. 22.4). */
 export const LIVE_SUM_DEBOUNCE_MS = 80;
@@ -38,10 +41,31 @@ export interface JunctionFineTuneProps {
   baseConfigVersionId: string | null;
   /** The channel ids the variant is recorded with; the subwoofer and the two midbasses. */
   channelIds: { sub: string; left: string; right: string } | null;
-  /** The candidate the tool opened on: the front's shift and the subwoofer's polarity, level and rotation. */
-  initial: { frontShiftTicks: number; subInvert: boolean; subLevelDb: number; rotationDegrees: number | null };
+  /**
+   * The channels the base version dials, exactly as the project stores them. The variant starts from these and changes
+   * only the controls the tool edits, so the crossover, the PEQ bank and the declared filters survive a polarity flip
+   * (Req. 22.7).
+   */
+  baseChannels?: ChannelConfig[] | null;
+  /**
+   * The candidate the tool opens on, when the caller has one. Everything it leaves out is read from the base version's
+   * own channels, so the controls start where the configuration under test actually is instead of at a hardcoded zero.
+   */
+  initial?: {
+    frontShiftTicks?: number;
+    subInvert?: boolean;
+    subLevelDb?: number;
+    rotationDegrees?: number | null;
+  };
   /** The engine's candidates for the delay control's marks (Req. 22.2); empty when there are none. */
   candidateMarks?: { ticks: number; label: string }[];
+  /**
+   * The microphone point the sheet was read at, when the tool was opened from it. Without it the API reads the first
+   * point the sub and the midbass share, which is not necessarily the one the sheet's numbers came from.
+   */
+  pointId?: string | null;
+  /** The candidate the sheet was applied from, so the evaluation reports the configuration it actually scored. */
+  candidateId?: string | null;
   /** Called with the saved variant, so the owner can show it or hand it to the A/B. */
   onVariantSaved?: (variant: VariantDto) => void;
 }
@@ -60,15 +84,43 @@ export function JunctionFineTune({
   roundId,
   baseConfigVersionId,
   channelIds,
+  baseChannels = null,
   initial,
   candidateMarks = [],
+  pointId = null,
+  candidateId = null,
   onVariantSaved
 }: JunctionFineTuneProps) {
-  const [frontShiftTicks, setFrontShiftTicks] = useState(() => clampTicks(initial.frontShiftTicks, grid));
-  const [subInvert, setSubInvert] = useState(initial.subInvert);
-  const [subLevelDb, setSubLevelDb] = useState(initial.subLevelDb);
-  const [rotationDegrees, setRotationDegrees] = useState<number | null>(initial.rotationDegrees);
-  const [delayText, setDelayText] = useState(() => formatDelayMs(clampTicks(initial.frontShiftTicks, grid), grid));
+  // The base channel of a role: what the version under test already dials. The tool edits only what the user touches, so
+  // everything else — the crossover, the PEQ bank, the polarity and the gain of each side — is read from here.
+  const baseSub = channelIds ? baseChannel(baseChannels, channelIds.sub) : null;
+  const baseReady = hasBaseChannels(baseChannels, channelIds);
+  // The additional shift's own ceiling: the device's ceiling less the delay the front block already dials.
+  const ceiling = useMemo(
+    () => additionalCeilingTicks(baseChannels, channelIds, grid),
+    [baseChannels, channelIds, grid]
+  );
+  // The delay the side being aligned already dials, and the delay the SUBWOOFER already dials: the correlation reads the
+  // block's total relative to the sub, so both are taken out — once, for the side the alignment was run on.
+  const alignedSide = channelIds?.left ?? null;
+  const alignedBaseMs = alignedSide ? baseChannel(baseChannels, alignedSide)?.delayMs ?? 0 : 0;
+  const subBaseMs = baseSub?.delayMs ?? 0;
+
+  // `frontShiftTicks` is the ADDITIONAL shift on top of the base version: zero keeps the delays the version dials, and a
+  // position is the base's own delay plus this shift. Reading it as the whole delay made the initial position of a
+  // version with 2,00 ms on the left and 3,00 ms on the right evaluate at 0,00/0,00.
+  const [frontShiftTicks, setFrontShiftTicks] = useState(() => clampTicks(initial?.frontShiftTicks ?? 0, grid));
+  const [subInvert, setSubInvert] = useState(initial?.subInvert ?? baseSub?.invert ?? false);
+  const [subLevelDb, setSubLevelDb] = useState(initial?.subLevelDb ?? baseSub?.gainDb ?? 0);
+  // The rotation starts where the base version's subwoofer actually is: a version that dials 90° must not open the tool at
+  // "no rotation", because saving a variant after a polarity flip would then record 0° over the angle the car has.
+  const [rotationDegrees, setRotationDegrees] = useState<number | null>(
+    initial?.rotationDegrees ?? baseSub?.rotationDegrees ?? null);
+  // The gains are the base's until the user moves the level control: the tool's level is the subwoofer's RELATIVE level,
+  // and applying it to both sides would overwrite the individual gain each channel dials. An initial level from the
+  // caller is a starting position, not an edit — only a change of the control rewrites a gain.
+  const [levelEdited, setLevelEdited] = useState(false);
+  const [delayText, setDelayText] = useState(() => formatDelayMs(clampTicks(initial?.frontShiftTicks ?? 0, grid), grid));
   const [delayError, setDelayError] = useState<string | null>(null);
   const [cursorHz, setCursorHz] = useState(70);
   const [evaluation, setEvaluation] = useState<JunctionEvaluationDto | null>(null);
@@ -80,7 +132,6 @@ export function JunctionFineTune({
 
   const active = useRef<AbortController | null>(null);
   const gains = useMemo(() => gainSteps(grid), [grid]);
-  const ceiling = maxDelayTicks(grid);
 
   // The configuration the evaluation is asked with. Every control the user moves changes it, so the effect below is the
   // one place a request is made.
@@ -111,7 +162,9 @@ export function JunctionFineTune({
             subInvert: configuration.subInvert,
             subLevelDb: configuration.subLevelDb,
             rotationDegrees: configuration.rotationDegrees,
-            cursorHz: configuration.cursorHz
+            cursorHz: configuration.cursorHz,
+            pointId,
+            candidateId
           },
           controller.signal
         )
@@ -129,7 +182,7 @@ export function JunctionFineTune({
     }, LIVE_SUM_DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
-  }, [roundId, configuration]);
+  }, [roundId, configuration, pointId, candidateId]);
 
   // Leaving the screen cancels whatever is still in flight, so no response lands on an unmounted view.
   useEffect(() => () => active.current?.abort(), []);
@@ -155,6 +208,17 @@ export function JunctionFineTune({
     });
   }, [evaluation]);
 
+  /** The refusal of a position that would take a side past the device's ceiling, or null when it fits. */
+  function ceilingRefusal(ticks: number): string | null {
+    if (ticks <= ceiling) {
+      return null;
+    }
+    // The base already dials most of the device's delay: only the difference is left for the additional shift, and a
+    // position above it would take a side past the ceiling the engine refuses.
+    return `O deslocamento passa do que resta do teto do aparelho: ${formatDelayMs(ceiling, grid)} ms ` +
+      `de ${formatDelayMs(maxDelayTicks(grid), grid)} ms, porque a base já diala o resto.`;
+  }
+
   function commitDelay(text: string) {
     setDelayText(text);
     const parsed = parseDelayInput(text, grid);
@@ -162,12 +226,24 @@ export function JunctionFineTune({
       setDelayError(parsed.reason);
       return;
     }
+    const refusal = ceilingRefusal(parsed.ticks);
+    if (refusal !== null) {
+      setDelayError(refusal);
+      return;
+    }
     setDelayError(null);
     setFrontShiftTicks(parsed.ticks);
   }
 
   function stepDelay(ticks: number) {
-    const clamped = clampTicks(ticks, grid);
+    const requested = Math.round(ticks);
+    const refusal = ceilingRefusal(requested);
+    if (refusal !== null) {
+      // The control does not move and the reason is shown: the position is not one the device can take.
+      setDelayError(refusal);
+      return;
+    }
+    const clamped = clampTicks(requested, grid);
     setFrontShiftTicks(clamped);
     setDelayText(formatDelayMs(clamped, grid));
     setDelayError(null);
@@ -180,15 +256,39 @@ export function JunctionFineTune({
     active.current = controller;
     setError(null);
     void wizardApi
-      .alignAtCursor({ roundId, cursorHz }, controller.signal)
+      .alignAtCursor({ roundId, cursorHz, midbassChannelId: alignedSide, pointId }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
         setAlignment(result);
-        if (result.isUsable) {
-          setFrontShiftTicks(clampTicks(result.ticks, grid));
-          setDelayText(formatDelayMs(clampTicks(result.ticks, grid), grid));
-          setDelayError(null);
+        if (!result.isUsable) {
+          return;
         }
+
+        // The correlation reads the block's WHOLE delay RELATIVE TO THE SUBWOOFER, and the control holds the additional
+        // shift on top of the base. Both the side's own delay and the subwoofer's are taken out, in ONE conversion: a
+        // reading of 2,00 ms for a side that dials 3,00 ms against a sub at 1,00 ms is zero additional ticks. Applying
+        // the conversion twice would halve the delay the user asked for.
+        const additional = additionalTicksFromTotal(result.ticks, alignedBaseMs - subBaseMs, grid);
+
+        // The reading is validated BEFORE it moves the control. Clamping it to the device's raw ceiling let a position
+        // past what the base leaves be dialled and then saved, taking a side above the ceiling the engine refuses; and a
+        // negative reading (the front would have to be advanced) is not a position this control can hold at all.
+        if (additional < 0) {
+          setDelayError(
+            `O alinhamento no cursor pede ${formatDelayMs(additional, grid)} ms: o bloco frontal teria de ser ` +
+            'adiantado, e este controle só acrescenta delay. Ajuste a base ou o cursor.');
+          return;
+        }
+
+        const refusal = ceilingRefusal(additional);
+        if (refusal !== null) {
+          setDelayError(refusal);
+          return;
+        }
+
+        setFrontShiftTicks(additional);
+        setDelayText(formatDelayMs(additional, grid));
+        setDelayError(null);
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
@@ -198,30 +298,28 @@ export function JunctionFineTune({
 
   function saveVariant() {
     if (baseConfigVersionId === null || channelIds === null) return;
-    const channels: ChannelConfig[] = [
-      {
-        channelId: channelIds.sub,
-        delayMs: 0,
-        gainDb: evaluation?.subGainDb ?? 0,
-        invert: subInvert,
-        highPass: null,
-        lowPass: null,
-        rotationDegrees,
-        allPass: null,
-        filtersDeclared: false
-      },
-      ...[channelIds.left, channelIds.right].map((channelId) => ({
-        channelId,
-        delayMs: delayMsOf(frontShiftTicks, grid),
-        gainDb: evaluation?.frontGainDb ?? 0,
-        invert: false,
-        highPass: null,
-        lowPass: null,
-        rotationDegrees: null,
-        allPass: null,
-        filtersDeclared: false
-      }))
-    ];
+
+    // The variant is the base version's chain with ONLY the tool's own controls changed — never a chain rebuilt from
+    // nothing. Rebuilding it dropped the subwoofer's low-pass, the declared PEQ bank and the filters' declaration, so a
+    // variant saved after a polarity flip described a car with no crossover at all (Req. 22.7).
+    const channels = variantChannels({
+      base: baseChannels,
+      channelIds,
+      grid,
+      additionalTicks: frontShiftTicks,
+      subInvert,
+      rotationDegrees,
+      subGainDb: evaluation?.subGainDb ?? null,
+      frontGainDb: evaluation?.frontGainDb ?? null,
+      levelEdited
+    });
+
+    // A base the project did not hand over is a refusal, not an empty configuration: saving one would record a car with
+    // no crossover, no PEQ and 0 ms on both sides.
+    if (channels === null) {
+      setError('Os canais da versão base não estão disponíveis; atualize o projeto antes de salvar a variante.');
+      return;
+    }
 
     const controller = new AbortController();
     setError(null);
@@ -260,6 +358,7 @@ export function JunctionFineTune({
             <label htmlFor="finetune-delay">Delay do bloco frontal</label>
             <div className="finetune-delay">
               <input
+                id="finetune-delay-range"
                 type="range"
                 min={0}
                 max={ceiling}
@@ -299,7 +398,10 @@ export function JunctionFineTune({
             <select
               id="finetune-gain"
               value={subLevelDb}
-              onChange={(event) => setSubLevelDb(Number(event.target.value))}
+              onChange={(event) => {
+                setLevelEdited(true);
+                setSubLevelDb(Number(event.target.value));
+              }}
             >
               {gains.map((gain) => (
                 <option key={gain} value={gain}>{gain.toFixed(1).replace('.', ',')} dB</option>
@@ -417,7 +519,7 @@ export function JunctionFineTune({
             <Button
               variant="primary"
               onClick={saveVariant}
-              disabled={baseConfigVersionId === null || channelIds === null}
+              disabled={baseConfigVersionId === null || channelIds === null || !baseReady}
               title="Grava a configuração atual como variante, preservando a versão de configuração de onde ela parte."
             >
               Salvar variante

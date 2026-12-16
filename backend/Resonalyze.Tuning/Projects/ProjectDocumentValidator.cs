@@ -85,6 +85,15 @@ internal static class ProjectDocumentValidator
         ?? Positive(allPass.FrequencyHz, $"{path}.frequencyHz")
         ?? (allPass.Order == 2 ? Positive(allPass.Q, $"{path}.q") : Finite(allPass.Q, $"{path}.q"));
 
+    /// <summary>
+    /// The problem of one channel's declared PEQ bank, by the same rule a saved project is read with: a bank nobody
+    /// declared and one confirmed empty carry no slot, and a known bank lists each device slot once. Exposed so the route
+    /// that creates the baseline refuses a bank the repository would refuse on the next load (Req. 11.11).
+    /// </summary>
+    /// <param name="bank">The bank to check.</param>
+    /// <param name="path">The member name the message uses, as the file writes it.</param>
+    public static string? FindPeqProblem(DeclaredPeqBank bank, string path) => Check(bank, path);
+
     // Beyond each slot's own rules, the bank as a whole must hold together: a bank nobody declared or one confirmed
     // empty carries no slot, and a known bank lists each device slot once.
     private static string? Check(DeclaredPeqBank bank, string path) =>

@@ -82,6 +82,37 @@ public static class ImportEndpoints
             return InvalidRequest("CHANNEL_METADATA_MISMATCH", "Informe o papel e o lado cadastrados para o canal.");
         }
 
+        // A verification sum can also come from the REW (Req. 23.1): the query says which sum it is and which channels
+        // played together, and the record is stored with that composition instead of as another channel's capture.
+        CaptureKind kind = CaptureKind.Acoustic;
+        SumKind? sum = null;
+        string? groupId = null;
+        IReadOnlyList<string>? members = null;
+        if (string.Equals(query["kind"].ToString(), nameof(CaptureKind.VerificationSum), StringComparison.OrdinalIgnoreCase))
+        {
+            kind = CaptureKind.VerificationSum;
+            string[] memberIds = query["members"].ToString()
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            if (Enum.TryParse(query["sum"].ToString(), ignoreCase: true, out SumKind parsed) && Enum.IsDefined(parsed))
+            {
+                sum = parsed;
+            }
+
+            groupId = string.IsNullOrWhiteSpace(query["group"]) ? null : query["group"].ToString();
+
+            // The same composition rule the native capture applies (Req. 23.1): a named sum must carry exactly the
+            // channels the topology gives it, so an imported [sub, mb-r] as the left bass sum is refused here too.
+            if (!SumComposition.TryResolve(sum, groupId, memberIds, snapshot.Car, out IReadOnlyList<string> expected,
+                    out string? compositionRefusal))
+            {
+                return InvalidRequest(
+                    sum is null ? SumComposition.UnknownSumCode : SumComposition.MismatchCode, compositionRefusal!);
+            }
+
+            members = expected;
+        }
+
         var importRequest = new RewImportRequest(channelId, role, side, pointId, offsetSeconds);
         var roundContext = new RoundContext(round.Id, round.SampleRateHz);
         RewImportResult result;
@@ -144,6 +175,10 @@ public static class ImportEndpoints
             Source: capture.Source,
             Distortion: capture.Distortion,
             CalibrationApplied: capture.CalibrationApplied,
+            Kind: kind,
+            Sum: sum,
+            GroupId: groupId,
+            MemberChannelIds: members,
             Quality: verdict);
 
         cancellationToken.ThrowIfCancellationRequested();

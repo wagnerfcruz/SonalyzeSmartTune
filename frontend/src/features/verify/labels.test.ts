@@ -38,8 +38,11 @@ const sum = (kind: string, errors: Array<number | null>, passed?: boolean): SumC
   measuredArrivalMs: 6.91,
   measurementId: 'sum-1',
   // The backend's own verdict: within the bar in every readable band, unless the test says otherwise (an arrival refusal
-  // keeps every band under the bar yet still fails).
-  passed: passed ?? errors.every((error) => error === null || error <= 1)
+  // keeps every band under the bar yet still fails). A band with no reading makes the coverage incomplete, and the backend
+  // never approves an incomplete comparison.
+  passed: passed ?? errors.every((error) => error !== null && error <= 1),
+  unreadableBands: errors.some((error) => error === null) ? ['MidTweeter'] : [],
+  coverageComplete: errors.every((error) => error !== null)
 });
 
 const report = (sums: SumComparisonDto[]): VerifyDto => ({
@@ -189,4 +192,24 @@ it('o estado de uma soma distingue nível, deslocamento e sem leitura, e nunca a
   expect(sumOutcome(sum('System', [null, null]))).toBe('unreadable');
 
   expect(sumOutcome(sum('SubMidbassLeft', [0.2, 0.9]))).toBe('passed');
+});
+
+it('uma soma com cobertura insuficiente não passa, e é nomeada como dado que falta', () => {
+  // O caso da auditoria: uma soma System cuja captura só cobre a junção do grave, com erro dentro da barra. O backend não
+  // aprova — a cobertura é incompleta — e o painel diz que faltou leitura, não que o nível falhou.
+  const system = sum('System', [0.2, null, null], false);
+  expect(system.passed).toBe(false);
+  expect(system.coverageComplete).toBe(false);
+  expect(system.unreadableBands).toEqual(['MidTweeter']);
+  expect(sumOutcome(system)).toBe('incomplete');
+
+  const line = verdictLine(report([system]));
+  expect(line).toContain('Sem cobertura suficiente');
+  expect(line).toContain('Sistema');
+  expect(line).not.toContain('Reprovado em');
+
+  // A soma completa, com as três junções lidas, continua aprovando quando todas cabem na barra.
+  const complete = sum('System', [0.2, 0.4, 0.6]);
+  expect(complete.passed).toBe(true);
+  expect(sumOutcome(complete)).toBe('passed');
 });

@@ -31,6 +31,10 @@ public sealed record SumBandDto(
     double? ArrivalDifferenceMs);
 
 /// <summary>One compared sum, as the API shows it (Req. 23.1, 23.5).</summary>
+/// <param name="Passed">The sum's own verdict: every band it covers was readable and within the limits.</param>
+/// <param name="UnreadableBands">The junctions this sum covers that the capture could not be read in.</param>
+/// <param name="CoverageComplete">False when the capture covers fewer junctions than the sum claims: the comparison is
+/// incomplete, which is a different answer from a measured failure.</param>
 public sealed record SumComparisonDto(
     string? Kind,
     string? ChannelOrGroupId,
@@ -40,7 +44,9 @@ public sealed record SumComparisonDto(
     double? WorstRmsErrorDb,
     double? MeasuredArrivalMs,
     string MeasurementId,
-    bool Passed);
+    bool Passed,
+    IReadOnlyList<string> UnreadableBands,
+    bool CoverageComplete);
 
 /// <summary>One suggested cause, as the API shows it (Req. 23.3).</summary>
 public sealed record CauseDto(
@@ -212,7 +218,68 @@ public static class VerificationEndpoints
             applied,
             snapshot.Profile,
             snapshot.Variants,
-            targetSumIds);
+            targetSumIds,
+            PlantRoundId: AcquisitionRoundOf(snapshot, context.RoundId));
+    }
+
+    /// <summary>
+    /// The round the PLANTS come from (Req. 23.1): the acquisition round, whose individual captures measured each channel
+    /// before the sheet was applied. The verification round may be a newer one — the applied version's, where the sums were
+    /// recorded — and reading the cabin from there would find no capture at all.
+    /// </summary>
+    /// <remarks>
+    /// The acquisition round is the LAST round that actually carries acoustic captures of the channels at the points the
+    /// verification reads, and it is never the verification round itself: the two are the same in a project that has not
+    /// applied a sheet, which is exactly what a project with only r0/v0 has.
+    ///
+    /// When more than one round qualifies, the one whose captures were taken at the SAME sample rate as the verification
+    /// round wins: the plants are convolved with the sums' own impulses, and a round measured at another rate would be
+    /// resampled — or, worse, compared at the wrong time base. Only when no candidate shares the rate does the newest
+    /// round win, which is the behaviour a project with a single rate always had.
+    /// </remarks>
+    public static string AcquisitionRoundOf(WizardSessionSnapshot snapshot, string verificationRoundId)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
+
+        // A round that carries the acoustic captures the prediction reads is an acquisition round. The verification
+        // round itself is excluded, so a project with only one round falls back to it and nothing changes.
+        CaptureDocument[] acoustic = documents
+            .Where(capture => capture.Kind == CaptureKind.Acoustic && capture.RoundId is not null)
+            .ToArray();
+        if (acoustic.Length == 0)
+        {
+            return verificationRoundId;
+        }
+
+        RoundDocument[] candidates = snapshot.Rounds
+            .Where(round => !string.Equals(round.Id, verificationRoundId, StringComparison.Ordinal))
+            .Where(round => acoustic.Any(capture =>
+                string.Equals(capture.RoundId, round.Id, StringComparison.Ordinal)))
+            .ToArray();
+        if (candidates.Length == 0)
+        {
+            return verificationRoundId;
+        }
+
+        // The rate the verification round itself is declared at — the field the round carries, NOT its captures: the round
+        // is created empty and filled as the sums are recorded, so reading the rate from the captures would find none.
+        int? verificationRate = snapshot.Rounds
+            .FirstOrDefault(round => string.Equals(round.Id, verificationRoundId, StringComparison.Ordinal))
+            ?.SampleRateHz;
+
+        RoundDocument? chosen = verificationRate is { } rate
+            ? candidates
+                .Where(round => acoustic.Any(capture =>
+                    string.Equals(capture.RoundId, round.Id, StringComparison.Ordinal) &&
+                    capture.SampleRateHz == rate))
+                .OrderBy(round => round.CreatedUtc)
+                .LastOrDefault()
+            : null;
+
+        chosen ??= candidates.OrderBy(round => round.CreatedUtc).LastOrDefault();
+        return chosen?.Id ?? verificationRoundId;
     }
 
     /// <summary>
@@ -365,7 +432,9 @@ public static class VerificationEndpoints
             sum.WorstRmsErrorDb,
             sum.MeasuredArrivalMs,
             sum.MeasurementId,
-            sum.MagnitudePassed);
+            sum.MagnitudePassed,
+            sum.UnreadableBands,
+            sum.HasFullCoverage);
     }
 
     private static AbVariantDto ToAbDto(AbVariant variant) =>

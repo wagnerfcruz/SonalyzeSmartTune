@@ -97,7 +97,7 @@ export interface RequiredSum {
  * reading never counts as a level failure (it is "nothing to compare there", not 0 dB and not a bar overrun), so "level" only
  * ever means a reading above the bar.
  */
-export type SumOutcome = 'passed' | 'level' | 'arrival' | 'unreadable';
+export type SumOutcome = 'passed' | 'level' | 'arrival' | 'unreadable' | 'incomplete';
 
 /** The outcome of one comparison, consistent with the backend's own verdict. */
 export function sumOutcome(sum: SumComparisonDto): SumOutcome {
@@ -114,9 +114,21 @@ export function sumOutcome(sum: SumComparisonDto): SumOutcome {
     return 'passed';
   }
 
-  // The magnitudes agree in every readable band, so the refusal came from the arrival: the two sums sit a fraction of a
-  // millisecond apart, which no level can express.
+  // Every readable band agrees in level, and the sum still did not pass. Either one of the junctions it claims to cover
+  // carried no reading at all — missing data, which no cause search can explain — or the refusal came from the arrival.
+  if (sum.coverageComplete === false || sum.unreadableBands.length > 0) {
+    return 'incomplete';
+  }
+
   return 'arrival';
+}
+
+/** The junctions a sum could not be read in, in Portuguese, for the line the panel shows. */
+export function unreadableLine(sum: SumComparisonDto): string {
+  const names = sum.unreadableBands.map(junctionLabel);
+  return names.length === 0
+    ? 'A soma não cobre todas as junções que ela nomeia.'
+    : `Sem leitura em ${names.join(', ')}: a captura não cobre essa(s) junção(ões). Meça a soma novamente com as vias tocando juntas.`;
 }
 
 /**
@@ -168,10 +180,18 @@ export function verdictLine(report: VerifyDto): string {
   // and this reads the backend's own verdict rather than re-deriving half of it. The two are named separately because the
   // user's next move differs: fixing a level, or re-taking the sums.
   const overBar = report.sums.filter((sum) => sumOutcome(sum) === 'level').map(sumLabel);
+  if (overBar.length > 0) {
+    return `Reprovado em ${overBar.join(', ')}.`;
+  }
 
-  return overBar.length === 0
-    ? 'Reprovado: uma soma chega em outro instante que a previsão.'
-    : `Reprovado em ${overBar.join(', ')}.`;
+  // A sum whose coverage is incomplete is missing data, not a measured failure: it is named as such, because the user's
+  // next move is to measure it again, not to correct a level.
+  const incomplete = report.sums.filter((sum) => sumOutcome(sum) === 'incomplete').map(sumLabel);
+  if (incomplete.length > 0) {
+    return `Sem cobertura suficiente em ${incomplete.join(', ')}: a captura não cobre todas as junções da soma.`;
+  }
+
+  return 'Reprovado: uma soma chega em outro instante que a previsão.';
 }
 
 /**

@@ -47,8 +47,11 @@ public static class SumPredictor
 
         IReadOnlyList<double> grid = TransferReader.Grid;
         var plants = new List<ChannelPlant>();
+        // The plants come from the ACQUISITION round, never from the verification round: a project that applied a sheet
+        // records its sums in a new round with no individual captures in it, and reading the cabin from there would leave
+        // the prediction with nothing to simulate.
         foreach (CaptureDocument capture in inputs.Captures
-            .Where(capture => string.Equals(capture.RoundId, inputs.Context.RoundId, StringComparison.Ordinal))
+            .Where(capture => string.Equals(capture.RoundId, inputs.PlantRound, StringComparison.Ordinal))
             .Where(capture => capture.Kind == CaptureKind.Acoustic)
             .OrderBy(capture => capture.ChannelId, StringComparer.Ordinal)
             .ThenBy(capture => capture.Id, StringComparer.Ordinal))
@@ -75,7 +78,7 @@ public static class SumPredictor
             // carries whatever the DSP played, and dividing that out is what leaves a cabin with no chain in it (Req. 11.6).
             var measured = TransferReader.Read(impulse, capture.SampleRateHz, grid);
             DeclaredChain residual = inputs.Project.ResidualChainFor(
-                inputs.Context.RoundId, capture.ChannelId, capture.Id, inputs.Captures);
+                inputs.PlantRound, capture.ChannelId, capture.Id, inputs.Captures);
 
             // A residual chain that dials a phase rotation can only be divided out with the profile's VERIFIED law. Without
             // one, the de-embedder would fall back to its assumed model (the Helix law) and the plant would then be a

@@ -32,11 +32,13 @@ public sealed class FineTunePropertyTests
         FineTuneEvaluation evaluation = FineTuneEvaluator.Evaluate(new FineTuneInputs(
             request, sample.Config(), CursorHz: 70.0, RoundId: "r1", PointId: "p1", BaseConfigVersionId: "v0"));
 
-        // The engine's own entry point, called directly: the number the ranking and the sheet used.
+        // The engine's own entry point, called directly: the number the ranking and the sheet used. The curve is read at
+        // the point the evaluation plots — the one the user selected — while the metrics stay worst-case over every point
+        // (Req. 22.4, 22.8).
         RotationChoice? rotation = FineTuneEvaluator.ResolveRotation(
             profile, request, junction, sample.RotationDegrees);
         JunctionScore engine = SubIntegrationSolver.EvaluateAt(
-            request, sample.FrontShiftTicks, sample.SubInvert, sample.SubLevelDb, rotation);
+            request, sample.FrontShiftTicks, sample.SubInvert, sample.SubLevelDb, rotation, displayPointId: "p1");
 
         Assert.True(
             Math.Abs(evaluation.MarginOct - engine.MarginOct) <= WidthToleranceOct,

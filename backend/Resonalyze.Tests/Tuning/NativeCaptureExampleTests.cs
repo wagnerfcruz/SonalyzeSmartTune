@@ -42,7 +42,7 @@ public sealed class NativeCaptureExampleTests
             BufferDelaySamples: SampleRate * 40 / 1000,
             Hd2Db: -40.0,
             Hd3Db: -45.0));
-        var service = new NativeCaptureService(backend);
+        var service = new NativeCaptureService(backend, FakeAudioDeviceProbe.TwoInTwoOut());
 
         NativeCaptureResult result = await service.CaptureAsync(Request(), CancellationToken.None);
 
@@ -81,7 +81,7 @@ public sealed class NativeCaptureExampleTests
     public async Task Capture_WithoutALoopback_StillAnalyzesAndWarns()
     {
         var backend = new FakeAudioBackend(new FakeCaptureSpec(ArrivalMs: 2.5, Hd2Db: -35.0, Hd3Db: -40.0));
-        var service = new NativeCaptureService(backend);
+        var service = new NativeCaptureService(backend, FakeAudioDeviceProbe.TwoInTwoOut());
 
         NativeCaptureRequest request = Request() with { LoopbackChannel = null };
         NativeCaptureResult result = await service.CaptureAsync(request, CancellationToken.None);
@@ -98,7 +98,7 @@ public sealed class NativeCaptureExampleTests
     public async Task Capture_Clips_WhenTheLevelIsAboveFullScale()
     {
         var backend = new FakeAudioBackend(new FakeCaptureSpec(ArrivalMs: 3.0, ClippingLevel: 0.5));
-        var service = new NativeCaptureService(backend);
+        var service = new NativeCaptureService(backend, FakeAudioDeviceProbe.TwoInTwoOut());
 
         NativeCaptureResult result = await service.CaptureAsync(Request(), CancellationToken.None);
 
@@ -112,7 +112,7 @@ public sealed class NativeCaptureExampleTests
         // The same path a real electrical capture takes, with the backend that needs no device (Req. 12.1, 26.1): the
         // capture is swept, saved as electrical and read against the electrical coherence and signal-to-noise limits.
         var backend = new FakeAudioBackend(new FakeCaptureSpec(ArrivalMs: 0.5, Hd2Db: -80.0, Hd3Db: -85.0));
-        var service = new NativeCaptureService(backend);
+        var service = new NativeCaptureService(backend, FakeAudioDeviceProbe.TwoInTwoOut());
 
         var request = new NativeCaptureRequest(
             InputDeviceId: -1,

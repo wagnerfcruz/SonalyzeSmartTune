@@ -37,8 +37,10 @@ builder.Services.AddSingleton(new ProjectRepository(
     ProjectRepository.ResolveRootDirectory(builder.Configuration["Projects:Root"])));
 builder.Services.AddSingleton<WizardSessionState>();
 
-// The native capture over the real audio backend; the tests hand the service a fake one instead (Req. 26.1).
+// The native capture over the real audio backend; the tests hand the service a fake one instead (Req. 26.1). The probe
+// reads the host's device table so the capture can refuse a device or a channel that does not exist BEFORE the sweep.
 builder.Services.AddSingleton<IAudioBackend, MacAudioBackend>();
+builder.Services.AddSingleton<IAudioDeviceProbe, PortAudioDeviceProbe>();
 builder.Services.AddSingleton<NativeCaptureService>();
 
 try { PortAudioSharp.PortAudio.Initialize(); } catch { }
@@ -56,9 +58,11 @@ app.MapCrossoverEndpoints();
 app.MapSolveEndpoints();
 app.MapSheetEndpoints();
 app.MapVerifyEndpoints();
+app.MapVerificationRoundEndpoints();
 app.MapTargetEndpoints();
 app.MapDiagnosisEndpoints();
 app.MapFineTuneEndpoints();
+app.MapMeasureEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {
@@ -97,109 +101,6 @@ static double ComputeRmsDbfs(float[]? samples)
     double rms = Math.Sqrt(sumSq / samples.Length);
     return rms <= 1e-6 ? -120.0 : Math.Round(20.0 * Math.Log10(rms), 1);
 }
-
-app.MapPost("/api/measure", async (MeasureRequest req, CancellationToken ct, NativeCaptureService capture, WizardSessionState session) =>
-{
-    var request = new NativeCaptureRequest(
-        InputDeviceId: req.InputDeviceId,
-        OutputDeviceId: req.OutputDeviceId,
-        MicrophoneChannel: req.MicChannel,
-        LoopbackChannel: req.LoopbackChannel,
-        OutputChannel: req.OutputChannel,
-        SampleRate: req.SampleRate,
-        SweepLength: req.SweepLength,
-        SweepCount: req.SweepCount,
-        SweepLevelDbfs: req.SweepLevelDbfs,
-        LowFrequencyHz: req.LowFrequencyHz,
-        HighFrequencyHz: req.HighFrequencyHz,
-        Name: req.Name,
-        SuggestedRole: req.SuggestedRole,
-        SuggestedSide: req.SuggestedSide,
-        SuggestedZone: req.SuggestedZone,
-        ChannelId: req.Canal,
-        PointId: req.Ponto,
-        RoundId: req.Rodada,
-        ProtectiveHpfKind: req.ProtectiveHpfKind,
-        ProtectiveHpfFreqHz: req.ProtectiveHpfFreqHz,
-        ProtectiveHpfSlope: req.ProtectiveHpfSlope,
-        ProfileRevision: $"preset:{session.GetSnapshot().Profile.PresetId}",
-        RotationLawRevision: Resonalyze.Tuning.Fingerprint.PhaseRotationLaws.RevisionOf(session.GetSnapshot().Profile));
-
-    try
-    {
-        // The service owns the sweep, the runs and the deconvolution; the endpoint only resolves the devices and maps
-        // the result onto the session (Req. 8.1, 26.1).
-        NativeCaptureResult captured = await capture.CaptureAsync(request, ct);
-
-        string measurementName = string.IsNullOrWhiteSpace(req.Name)
-            ? $"Medição {DateTime.Now:HH:mm:ss}"
-            : req.Name;
-
-        // The gates run on every native capture and their verdict is stored with it (Req. 10.1, 11.5): no decision of the
-        // engine later rests on a capture nobody evaluated.
-        WizardSessionSnapshot snapshot = session.GetSnapshot();
-        QualityVerdict verdict = QualityGateRunner.Evaluate(
-            snapshot,
-            impulse: captured.ImpulseResponse,
-            sampleRateHz: captured.SampleRate,
-            coherence: captured.Coherence,
-            micPeakDbfs: captured.MicPeakDbfs,
-            loopbackPeakDbfs: captured.LoopbackPeakDbfs,
-            hasLoopbackReference: captured.HasLoopbackReference,
-            clipping: captured.ClippingDetected,
-            lowFrequencyHz: req.LowFrequencyHz,
-            highFrequencyHz: req.HighFrequencyHz,
-            channelId: req.Canal,
-            pointId: req.Ponto,
-            roundId: req.Rodada,
-            role: req.SuggestedRole,
-            previousImpulse: null);
-
-        StoredMeasurementRecord stored = MeasurementSessionStore.Save(
-            name: measurementName,
-            sampleRate: captured.SampleRate,
-            impulseResponse: captured.ImpulseResponse,
-            peakIndex: captured.PeakIndex,
-            coherence: captured.Coherence,
-            hasLoopbackReference: captured.HasLoopbackReference,
-            lowFrequencyHz: req.LowFrequencyHz,
-            highFrequencyHz: req.HighFrequencyHz,
-            suggestedRole: req.SuggestedRole,
-            suggestedSide: req.SuggestedSide,
-            suggestedZone: req.SuggestedZone,
-            isSyntheticDemo: false,
-            micPeakDbfs: captured.MicPeakDbfs,
-            loopbackPeakDbfs: captured.LoopbackPeakDbfs,
-            clippingDetected: captured.ClippingDetected,
-            qualityWarnings: captured.Warnings.Count > 0 ? captured.Warnings.ToArray() : null,
-            channelId: req.Canal,
-            pointId: req.Ponto,
-            roundId: req.Rodada,
-            distortion: captured.Distortion,
-            quality: verdict,
-            processing: captured.Processing);
-
-        MeasurementDisplayDto display = MeasurementSessionStore.BuildDisplayDto(
-            stored,
-            smoothingInverseOctaves: req.SmoothingInverseOctaves > 0 ? req.SmoothingInverseOctaves : 6,
-            fdwCycles: req.FdwCycles > 0 ? req.FdwCycles : 15.0);
-
-        Console.WriteLine($"Measurement Complete! ID={stored.Id}, Arrival={display.AcousticArrivalMs:0.00}ms ({display.AcousticDistanceMeters:0.00}m)");
-        return Results.Ok(display);
-    }
-    catch (InvalidOperationException ex) when (ex.Message == "CAPTURE_BUSY")
-    {
-        return Results.Problem(
-            detail: "Já existe uma captura em andamento. Aguarde o sweep terminar antes de medir outro canal.",
-            statusCode: 409,
-            title: "Captura em andamento");
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"Error: {ex}");
-        return Results.Problem(ex.Message);
-    }
-});
 
 app.MapPost("/api/measure/check-level", async (MeasureRequest req, CancellationToken ct) =>
 {
@@ -359,6 +260,22 @@ public class MeasureRequest
 
     /// <summary>The round of the capture, e.g. "r1" (field <c>Rodada</c>).</summary>
     public string? Rodada { get; set; }
+
+    /// <summary>
+    /// What the capture is of: an acoustic path (the default) or a verification sum — the channels playing together
+    /// (Req. 23.1). A sum is identified by <see cref="Soma"/> and <see cref="Membros"/>, and is stored with the kind the
+    /// verification reads.
+    /// </summary>
+    public CaptureKind Kind { get; set; } = CaptureKind.Acoustic;
+
+    /// <summary>The predefined sum a verification capture measured, e.g. "System"; null for a channel or group by id.</summary>
+    public SumKind? Soma { get; set; }
+
+    /// <summary>The channels that played together in a verification sum, e.g. ["sub", "mb-l"].</summary>
+    public string[]? Membros { get; set; }
+
+    /// <summary>The group a sum by id belongs to, when it is not one of the four predefined sums.</summary>
+    public string? Grupo { get; set; }
 }
 
 public class SimulateCarRequest
