@@ -56,7 +56,10 @@ public static class LevelReader
         SortedDictionary<string, ChannelSetup> setups = Validate(channels, captures);
 
         int processorRate = profile.Grid.ProcessorSampleRateHz;
-        IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
+
+        // The rotation law is the profile's VERIFIED one, or null: a chain that dials a rotation on an unverified profile is
+        // refused below instead of being simulated with an assumed law (Req. 12.7).
+        IPhaseRotationLaw? law = ChainSimulator.VerifiedLawFor(profile);
         double bessel = ChainSimulator.BesselCornerScaleOf(profile);
 
         // The channels that can be read, with the chain they will play through.
@@ -216,7 +219,7 @@ public static class LevelReader
 
     // The proposed chain at 0 dB on the layout's bins, and where it sits at or below the −40 dB floor.
     private static Candidate CandidateResponse(
-        ChannelChain chain, WindowLayout layout, int processorRate, IPhaseRotationLaw law, double bessel)
+        ChannelChain chain, WindowLayout layout, int processorRate, IPhaseRotationLaw? law, double bessel)
     {
         ChannelChain unity = chain with { GainDb = 0.0 };
         Func<double, Complex> response = ChainSimulator.Response(unity, processorRate, law, bessel);
@@ -239,7 +242,7 @@ public static class LevelReader
         WindowLayout layout,
         Candidate candidate,
         int processorRate,
-        IPhaseRotationLaw law,
+        IPhaseRotationLaw? law,
         double bessel)
     {
         var buffer = new Complex[layout.FftSize];
@@ -280,20 +283,29 @@ public static class LevelReader
         return new LevelSpectrum(layout.BinWidthHz, Array.AsReadOnly(bins));
     }
 
-    // Why a chain cannot be simulated or divided out, with its code; null when it can (Req. 11.11, 12.7).
+    // Why a chain cannot be simulated or divided out, with its code; null when it can (Req. 11.11, 12.7). A rotation is
+    // refused when the profile's law is not verified (a null law) or when the verified law cannot realize the angle.
     private static (string Code, string Reason)? Unsimulable(
-        DeclaredPeqBank? bank, double? rotationDegrees, double rotationReferenceHz, int processorRate, IPhaseRotationLaw law)
+        DeclaredPeqBank? bank, double? rotationDegrees, double rotationReferenceHz, int processorRate, IPhaseRotationLaw? law)
     {
         if ((bank ?? DeclaredPeqBank.Unknown).State == PeqDeclarationState.Unknown)
         {
             return (LevelCodes.PeqUnknown, "o banco PEQ não foi declarado");
         }
 
-        if (rotationDegrees is { } degrees && degrees > 0.0 && rotationReferenceHz > 0.0 &&
-            ChainSimulator.RotationResponse(degrees, rotationReferenceHz, processorRate, law) is null)
+        if (rotationDegrees is { } degrees && degrees > 0.0 && rotationReferenceHz > 0.0)
         {
-            return (LevelCodes.ChainUnsimulable,
-                $"a rotação de {PtBr.Number(Math.Round(degrees, 2))}° não é realizada pela lei de rotação do perfil");
+            if (law is null)
+            {
+                return (LevelCodes.ChainUnsimulable,
+                    $"a rotação de {PtBr.Number(Math.Round(degrees, 2))}° exige uma lei de rotação verificada no perfil");
+            }
+
+            if (ChainSimulator.RotationResponse(degrees, rotationReferenceHz, processorRate, law) is null)
+            {
+                return (LevelCodes.ChainUnsimulable,
+                    $"a rotação de {PtBr.Number(Math.Round(degrees, 2))}° não é realizada pela lei de rotação do perfil");
+            }
         }
 
         return null;

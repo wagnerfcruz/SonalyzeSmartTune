@@ -262,11 +262,11 @@
           "key": "sub.cycleSkip",
           "label": "Subwoofer — salto de ciclo",
           "unit": "ms",
-          "value": 0,
+          "value": -6.2,
           "reason": null,
           "reasonCode": null,
-          "display": "0.00 ms",
-          "detail": "O atraso ajustado difere do melhor candidato em 0,00 ms, fora de um salto de ciclo inteiro, no cruzamento de 85 Hz.",
+          "display": "-6.20 ms",
+          "detail": "O atraso ajustado difere do melhor candidato em -6,20 ms, fora de um salto de ciclo inteiro, no cruzamento de 101 Hz.",
           "action": null
         }
       ]

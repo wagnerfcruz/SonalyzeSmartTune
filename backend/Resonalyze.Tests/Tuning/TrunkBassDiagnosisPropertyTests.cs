@@ -209,7 +209,7 @@ public sealed class TrunkBassDiagnosisPropertyTests
         Assert.Equal(DesignPriority(only.Cause), only.Priority);
         Assert.Matches(Numeric, only.Action);
         Assert.Contains("1 de 9 verificações concluídas", only.Action);
-        Assert.Contains("sem atraso residual medido", only.Action);
+        Assert.Contains("sem folga de delay medida no DSP", only.Action);
     }
 
     // Req. 19.12's fixed order, written out independently of the diagnosis's own table: subsônico não declarado, Salto_de_

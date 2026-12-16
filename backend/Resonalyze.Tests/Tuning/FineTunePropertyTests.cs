@@ -32,11 +32,13 @@ public sealed class FineTunePropertyTests
         FineTuneEvaluation evaluation = FineTuneEvaluator.Evaluate(new FineTuneInputs(
             request, sample.Config(), CursorHz: 70.0, RoundId: "r1", PointId: "p1", BaseConfigVersionId: "v0"));
 
-        // The engine's own entry point, called directly: the number the ranking and the sheet used.
+        // The engine's own entry point, called directly: the number the ranking and the sheet used. The curve is read at
+        // the point the evaluation plots — the one the user selected — while the metrics stay worst-case over every point
+        // (Req. 22.4, 22.8).
         RotationChoice? rotation = FineTuneEvaluator.ResolveRotation(
             profile, request, junction, sample.RotationDegrees);
         JunctionScore engine = SubIntegrationSolver.EvaluateAt(
-            request, sample.FrontShiftTicks, sample.SubInvert, sample.SubLevelDb, rotation);
+            request, sample.FrontShiftTicks, sample.SubInvert, sample.SubLevelDb, rotation, displayPointId: "p1");
 
         Assert.True(
             Math.Abs(evaluation.MarginOct - engine.MarginOct) <= WidthToleranceOct,
@@ -106,7 +108,10 @@ public sealed class FineTunePropertyTests
             RotationReferenceHz: referenceHz);
         var midChain = new ChannelChain(GainDb: frontGainDb, DelayMs: shiftMs + request.Left.SideDelayMs);
 
-        // Every point of both sides, simulated here with the same public functions and nothing else.
+        // Every point of both sides, simulated here with the same public functions and nothing else. The chain that dials a
+        // rotation must be simulated with the profile's VERIFIED law: passing none is refused by the simulator instead of
+        // being predicted at an assumed angle (Req. 12.7).
+        IPhaseRotationLaw? law = ChainSimulator.VerifiedLawFor(request.Profile);
         var points = new List<(PointSpectrum Sub, PointSpectrum Mid)>();
         foreach (JunctionSide side in new[] { request.Left, request.Right })
         {
@@ -114,9 +119,9 @@ public sealed class FineTunePropertyTests
             {
                 points.Add((
                     ChainSimulator.Simulate(
-                        point.Sub.Spectrum, subChain, request.Profile.Grid.ProcessorSampleRateHz),
+                        point.Sub.Spectrum, subChain, request.Profile.Grid.ProcessorSampleRateHz, law),
                     ChainSimulator.Simulate(
-                        point.Midbass.Spectrum, midChain, request.Profile.Grid.ProcessorSampleRateHz)));
+                        point.Midbass.Spectrum, midChain, request.Profile.Grid.ProcessorSampleRateHz, law)));
             }
         }
 

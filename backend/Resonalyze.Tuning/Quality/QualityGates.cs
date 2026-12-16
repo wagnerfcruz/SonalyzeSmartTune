@@ -197,7 +197,7 @@ public static class QualityGates
             capture.HighFrequencyHz > capture.LowFrequencyHz ? capture.HighFrequencyHz : DriverBand.Midbass.HighHz);
 
         CaptureMeasurements measurements = Measure(capture, context, band);
-        QualityVerdict verdict = Evaluate(measurements, band, context.Thresholds);
+        QualityVerdict verdict = Evaluate(measurements, band, context.Thresholds, HasSignal(capture.ImpulseResponse));
 
         // The driver's absolute polarity is reported as information on every capture (Req. 10.12): it never fails one,
         // and the engine takes relative polarities from the sum of the ways only (Req. 10.14).
@@ -260,8 +260,24 @@ public static class QualityGates
     }
 
     /// <summary>Evaluates measurements that were read elsewhere, such as a project's stored ones.</summary>
+    /// <param name="measurements">The numbers the checks read.</param>
+    /// <param name="band">The driver's band; the midbass's when null.</param>
+    /// <param name="thresholds">The limits; the acoustic ones when null.</param>
     public static QualityVerdict Evaluate(
-        CaptureMeasurements measurements, DriverBand? band = null, GateThresholds? thresholds = null)
+        CaptureMeasurements measurements,
+        DriverBand? band = null,
+        GateThresholds? thresholds = null) =>
+        Evaluate(measurements, band, thresholds, hasSignal: null);
+
+    /// <param name="hasSignal">Whether the impulse the measurements came from holds any energy at all. False fails the
+    /// signal-to-noise check with the reason that there is no signal, whatever the other measurements say: a capture of
+    /// digital silence carries no measurement of the driver, so no decision may rest on it. Null leaves the check to the
+    /// measured ratio alone.</param>
+    private static QualityVerdict Evaluate(
+        CaptureMeasurements measurements,
+        DriverBand? band,
+        GateThresholds? thresholds,
+        bool? hasSignal)
     {
         ArgumentNullException.ThrowIfNull(measurements);
 
@@ -271,13 +287,32 @@ public static class QualityGates
         {
             Loopback(measurements),
             Clipping(measurements),
-            SignalToNoise(measurements.SnrDb, resolvedBand, limits),
+            hasSignal == false
+                ? NoSignal(resolvedBand, limits)
+                : SignalToNoise(measurements.SnrDb, resolvedBand, limits),
             Coherence(measurements.CoherenceMedian, resolvedBand, limits),
             Drift(measurements.DriftMs),
             FiltersDeclared(measurements.FiltersDeclared)
         };
 
         return new QualityVerdict(Overall(checks), checks);
+    }
+
+    /// <summary>True when <paramref name="impulse"/> holds at least one finite sample that is not zero: a capture of
+    /// digital silence, such as an all-zero REW export, holds none.</summary>
+    public static bool HasSignal(IReadOnlyList<double> impulse)
+    {
+        ArgumentNullException.ThrowIfNull(impulse);
+
+        for (int i = 0; i < impulse.Count; i++)
+        {
+            if (impulse[i] != 0.0 && double.IsFinite(impulse[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Reads the numbers the gate needs from <paramref name="capture"/> (Req. 10.4, 10.6, 10.8).</summary>
@@ -561,6 +596,17 @@ public static class QualityGates
             : $"Sem clipping: pico de {Fr(value)} dBFS.";
         return new QualityCheck(ClippingCode, status, message, value, ClippingCeilingDbfs);
     }
+
+    // A capture of digital silence: the ratio is not low, it does not exist. Failing it keeps the verdict from resting on
+    // a capture that measured nothing (Req. 10.4).
+    private static QualityCheck NoSignal(DriverBand band, GateThresholds thresholds) =>
+        new(
+            SignalToNoiseCode,
+            CheckStatus.Failed,
+            $"A captura não tem sinal em {Fr(band.LowHz)} a {Fr(band.HighHz)} Hz: a resposta ao impulso é silêncio " +
+            "digital. Verifique o roteamento, o nível do canal e a referência de loopback e refaça a medição.",
+            null,
+            thresholds.SignalToNoiseMinimumDb);
 
     private static QualityCheck SignalToNoise(double? snrDb, DriverBand band, GateThresholds thresholds)
     {

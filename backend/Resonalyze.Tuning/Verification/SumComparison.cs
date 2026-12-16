@@ -58,18 +58,34 @@ public sealed record SumComparison(
     public string Key => Kind is { } kind ? kind.ToString() : ChannelOrGroupId ?? string.Empty;
 
     /// <summary>
-    /// True when every readable band stays at 1 dB or under AND no band is displaced past the profile's delay tolerance, and at
-    /// least one band was readable (Req. 23.2, 25.2). The displacement is part of the verdict because a common time shift is a
-    /// real mismatch the magnitude cannot express.
+    /// True when every junction band the sum covers was readable and each stays at 1 dB or under AND none is displaced past
+    /// the profile's delay tolerance (Req. 23.2, 25.2). The displacement is part of the verdict because a common time shift
+    /// is a real mismatch the magnitude cannot express.
     /// </summary>
+    /// <remarks>
+    /// A band with no reading is NOT a pass: a <c>System</c> sum whose upper junctions the capture never covered would
+    /// otherwise be approved on the single band it could read, reporting a whole-system verification that never happened.
+    /// Insufficient coverage is a different answer from a measured failure, and <see cref="UnreadableBands"/> says which.
+    /// </remarks>
     public bool MagnitudePassed =>
-        Bands.Any(band => band.RmsErrorDb is not null) &&
+        Bands.Count > 0 &&
+        Bands.All(band => band.RmsErrorDb is not null) &&
         Bands.All(band =>
             (band.RmsErrorDb is not { } error || error <= VerificationTolerances.ApprovalDb) &&
             (band.ArrivalDifferenceMs is not { } shift || Math.Abs(shift) <= VerificationTolerances.ArrivalToleranceMs));
 
     /// <summary>How many bands carried a reading.</summary>
     public int ReadableBands => Bands.Count(band => band.RmsErrorDb is not null);
+
+    /// <summary>
+    /// The junctions this sum covers that the capture could not be read in. Non-empty means the comparison is
+    /// incomplete — missing data, not a failure — and <see cref="MagnitudePassed"/> is false.
+    /// </summary>
+    public IReadOnlyList<string> UnreadableBands => Array.AsReadOnly(
+        Bands.Where(band => band.RmsErrorDb is null).Select(band => band.Junction).ToArray());
+
+    /// <summary>True when at least one band was readable and every band was: the comparison covers what it claims.</summary>
+    public bool HasFullCoverage => Bands.Count > 0 && ReadableBands == Bands.Count;
 }
 
 /// <summary>The numbers the verification decides with, in one place so the service and the tests cannot drift apart.</summary>

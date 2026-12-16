@@ -71,6 +71,8 @@ function loadSavedTarget(): SessionTargetCurve {
 
 function App() {
   const [area, setArea] = useState<AreaId>('measure');
+  // The tool another area asked Ajustar to open, e.g. the declaration the REW import needs before it can receive an IR.
+  const [adjustTool, setAdjustTool] = useState<'wizard' | 'studio' | 'time-alignment' | 'finetune' | null>(null);
   const [history, setHistory] = useState<MeasurementRecord[]>(loadSavedHistory);
   const [targetCurve, setTargetCurve] = useState<SessionTargetCurve>(loadSavedTarget);
   const [showTargetCurve, setShowTargetCurve] = useState<boolean>(true);
@@ -470,6 +472,14 @@ function App() {
             fingerprintCaptures={fingerprintCaptures}
             onFingerprintMeasure={fingerprintMeasure}
             onFingerprintFit={fingerprintFit}
+            onRewImported={() => void reloadCurves(smoothingCode)}
+            onDeclareBaseline={() => {
+              // The import needs a round, and a round comes from the declaration: the user is taken to the step instead of
+              // being told to go there. The import card reads the project again when they come back, so the upload
+              // resumes already identified by the channel and point the protocol points at.
+              setAdjustTool('wizard');
+              setArea('adjust');
+            }}
           />
         )}
 
@@ -485,6 +495,7 @@ function App() {
             onApplyDelay={(traceId, delayMs) =>
               setSimulations((prev) => ({ ...prev, [traceId]: delayMs }))
             }
+            openTool={adjustTool}
           />
         </div>
 
@@ -510,6 +521,8 @@ function App() {
             onToggleExcessPhase={setShowExcessPhase}
             onToggleCoherence={setShowCoherence}
             onSmoothingChange={reloadCurves}
+            audio={audioSelection}
+            settings={settings}
           />
         )}
       </main>

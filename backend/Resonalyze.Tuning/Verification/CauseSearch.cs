@@ -84,7 +84,7 @@ public static partial class CauseSearch
         // The scoring is done on the mean squared magnitude difference in dB², never on decibels directly: a fraction of an
         // error only exists in the square domain, and the mean is taken PER BIN so a candidate that read more bins does not win
         // by coverage.
-        Score baseline = Energy(inputs.Profile, plants, targets, override1: null);
+        Score baseline = Energy(inputs.Profile, plants, targets, override1: null, inputs.FrameworkDb);
         if (!double.IsFinite(baseline.MeanSquare))
         {
             return hypotheses;

@@ -182,7 +182,7 @@ public static class DistortionAnalyzer
             }
 
             warnings.Add(
-                $"Abaixo de {flatStart.Value:0.#} Hz a varredura está no fade de entrada: a distorção não é lida nessa faixa.");
+                $"Abaixo de {PtBr.Number(flatStart.Value, 1)} Hz a varredura está no fade de entrada: a distorção não é lida nessa faixa.");
         }
 
         double? flatEnd = geometry.FullAmplitudeEndFrequencyHz;

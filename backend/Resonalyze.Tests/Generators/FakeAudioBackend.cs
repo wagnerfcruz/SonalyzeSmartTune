@@ -12,6 +12,8 @@ namespace Resonalyze.Tests.Generators;
 /// <param name="ClippingLevel">Full-scale ceiling of the microphone; null for none.</param>
 /// <param name="LowCutHz">High-pass corner of the driver.</param>
 /// <param name="HighCutHz">Low-pass corner of the driver.</param>
+/// <param name="MicPeakDbfs">Peak the microphone channel is scaled to, dBFS; null keeps the synthesized level.</param>
+/// <param name="LoopbackPeakDbfs">Peak the loopback channel is scaled to, dBFS; null keeps the played level.</param>
 public sealed record FakeCaptureSpec(
     double ArrivalMs = 3.0,
     int BufferDelaySamples = 0,
@@ -20,7 +22,9 @@ public sealed record FakeCaptureSpec(
     double NoiseAmplitude = 0.0,
     double? ClippingLevel = null,
     double LowCutHz = 10.0,
-    double HighCutHz = 23_000.0);
+    double HighCutHz = 23_000.0,
+    double? MicPeakDbfs = null,
+    double? LoopbackPeakDbfs = null);
 
 /// <summary>
 /// The Backend_de_Audio_Falso of the design (Req. 26.1): an <see cref="IAudioBackend"/> that synthesizes what a real
@@ -34,6 +38,8 @@ public sealed record FakeCaptureSpec(
 public sealed class FakeAudioBackend(FakeCaptureSpec? spec = null) : IAudioBackend
 {
     private FakeCaptureSpec options = spec ?? new FakeCaptureSpec();
+    private FakeCaptureSpec[]? perRun;
+    private int runIndex;
 
     public AudioBackendDescriptor Descriptor { get; } = new(
         AudioBackend.PortAudioMac,
@@ -53,7 +59,38 @@ public sealed class FakeAudioBackend(FakeCaptureSpec? spec = null) : IAudioBacke
     public FakeAudioBackend With(FakeCaptureSpec updated)
     {
         options = updated;
+        perRun = null;
         return this;
+    }
+
+    /// <summary>
+    /// Gives each repetition of one capture its own options, in order: the first run uses the first spec, the second the
+    /// second, and the last spec repeats for any further run. This is what lets a test build a capture whose FIRST
+    /// repetition clips and whose last one does not — the case a level read from the last run alone would pass.
+    /// </summary>
+    public FakeAudioBackend WithRuns(params FakeCaptureSpec[] specs)
+    {
+        if (specs.Length == 0)
+        {
+            throw new ArgumentException("Informe ao menos uma especificação de captura.", nameof(specs));
+        }
+
+        perRun = specs;
+        runIndex = 0;
+        return this;
+    }
+
+    /// <summary>The options the next run uses: the per-run spec when one was given, otherwise the shared one.</summary>
+    private FakeCaptureSpec NextSpec()
+    {
+        if (perRun is null)
+        {
+            return options;
+        }
+
+        FakeCaptureSpec spec = perRun[Math.Min(runIndex, perRun.Length - 1)];
+        runIndex++;
+        return spec;
     }
 
     public ValueTask<IAudioDuplexSession> OpenDuplexAsync(
@@ -98,7 +135,7 @@ public sealed class FakeAudioBackend(FakeCaptureSpec? spec = null) : IAudioBacke
         public Task<AudioCaptureResult> PlayAndCaptureAsync(int captureTailSamples, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            FakeCaptureSpec spec = owner.options;
+            FakeCaptureSpec spec = owner.NextSpec();
 
             // The played signal and its own inverse filter: the capture deconvolves with the generator's filter, so the
             // fake backend has to hand the microphone the response to THAT sweep, not an unrelated signal.
@@ -135,10 +172,15 @@ public sealed class FakeAudioBackend(FakeCaptureSpec? spec = null) : IAudioBacke
                 capturedChannels[channel] = new float[length];
             }
 
-            Array.Copy(captured.Loopback, capturedChannels[Math.Max(loopback, 0)], Math.Min(length, captured.Loopback.Length));
-            Array.Copy(captured.Microphone, capturedChannels[mic], Math.Min(length, captured.Microphone.Length));
+            // A test that wants a specific level says so, in dBFS, instead of guessing what the synthesized driver peaks
+            // at: the sweep's own level depends on its length and band, and the level gates read the peak literally.
+            float[] microphoneSamples = ScaleToPeak(captured.Microphone, spec.MicPeakDbfs);
+            float[] loopbackSamples = ScaleToPeak(captured.Loopback, spec.LoopbackPeakDbfs);
 
-            bool clipped = spec.ClippingLevel is { } ceiling && captured.Microphone.Any(sample => Math.Abs(sample) >= ceiling - 1e-9);
+            Array.Copy(loopbackSamples, capturedChannels[Math.Max(loopback, 0)], Math.Min(length, loopbackSamples.Length));
+            Array.Copy(microphoneSamples, capturedChannels[mic], Math.Min(length, microphoneSamples.Length));
+
+            bool clipped = spec.ClippingLevel is { } ceiling && microphoneSamples.Any(sample => Math.Abs(sample) >= ceiling - 1e-9);
             var anomalies = clipped ? AudioCaptureAnomalies.SignalClipping : AudioCaptureAnomalies.None;
 
             var format = new AudioFormat(request.SampleRate, 32, channels, AudioSampleEncoding.IeeeFloat);
@@ -189,5 +231,38 @@ public sealed class FakeAudioBackend(FakeCaptureSpec? spec = null) : IAudioBacke
         }
 
         return result;
+    }
+
+    /// <summary>Copies the samples scaled so their peak is the requested dBFS; a null level returns them unchanged.</summary>
+    private static float[] ScaleToPeak(float[] samples, double? peakDbfs)
+    {
+        if (peakDbfs is not { } target)
+        {
+            return samples;
+        }
+
+        float maxAbs = 0f;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float magnitude = Math.Abs(samples[i]);
+            if (magnitude > maxAbs)
+            {
+                maxAbs = magnitude;
+            }
+        }
+
+        if (maxAbs <= 1e-9f)
+        {
+            return samples;
+        }
+
+        double scale = Math.Pow(10.0, target / 20.0) / maxAbs;
+        var scaled = new float[samples.Length];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            scaled[i] = (float)(samples[i] * scale);
+        }
+
+        return scaled;
     }
 }

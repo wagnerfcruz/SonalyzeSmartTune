@@ -11,15 +11,26 @@ import { ListeningStep } from './ListeningStep';
 import { ProfileStep } from './ProfileStep';
 import { ResultsStep } from './ResultsStep';
 import { SheetStep } from './SheetStep';
+import type { FineTuneContext } from '../finetune/context';
 import { toResultsInput } from './results';
 import { TargetStep } from './TargetStep';
 import { TopologyStep } from './TopologyStep';
 import { protocolProgress } from './protocolProgress';
+import { readWizardSession, writeWizardSession } from './session';
 import { canCapture, declared, emptyConfig, flat, steps } from './setup';
 import { useWizardRequest } from './useWizardRequest';
 import './wizard.css';
 
-type AudioProps = { audio: AudioSelection; settings: SweepSettings; onMeasured: (dto: MeasurementDto) => void };
+type AudioProps = {
+  audio: AudioSelection;
+  settings: SweepSettings;
+  onMeasured: (dto: MeasurementDto) => void;
+  /**
+   * Opens the junction fine tune from the sheet screen (Req. 22.1, 22.7), carrying the sheet's own context: the exported
+   * version, the preset and candidate, the round and the point.
+   */
+  onOpenFineTune?: (context: FineTuneContext) => void;
+};
 
 export function WizardShell(props: AudioProps) {
   const [initial, setInitial] = useState<{ setup: Setup; catalog: Profile[] } | null>(null);
@@ -36,20 +47,28 @@ export function WizardShell(props: AudioProps) {
   return <Wizard {...props} initial={initial.setup} catalog={initial.catalog} />;
 }
 
-function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & { initial: Setup; catalog: Profile[] }) {
+function Wizard({ initial, catalog, audio, settings, onMeasured, onOpenFineTune }: AudioProps & { initial: Setup; catalog: Profile[] }) {
+  // The step, the solution, the sheets and the applied candidate survive leaving the area and coming back: re-solving on
+  // every return would throw away the candidate the user applied and the sheet they were reading (Req. 21.3, 22.7).
+  const remembered = useMemo(() => readWizardSession(initial.projectId), [initial.projectId]);
   const [setup, setSetup] = useState(initial);
-  const [step, setStep] = useState(initial.baseline ? 5 : 0);
+  const [step, setStep] = useState(remembered?.step ?? (initial.baseline ? 5 : 0));
   const [car, setCar] = useState(initial.car);
   const [profile, setProfile] = useState(initial.profile);
   const [selection, setSelection] = useState<ProfileSelection>({ presetId: profile.id, edits: {} });
   const [target, setTarget] = useState(initial.target ?? flat);
   const [values, setValues] = useState<Record<string, ChannelConfig>>({});
   const [confirmed, confirm] = useState(initial.baseline?.note === 'Ausência de subsônico confirmada.');
-  const [solution, setSolution] = useState<SolveDto | null>(null);
-  const [driverSheet, setDriverSheet] = useState<DspSheetDto | null>(null);
-  const [bothSheet, setBothSheet] = useState<DspSheetDto | null>(null);
-  const [applied, setApplied] = useState<{ rank: number; confirmed: boolean } | null>(null);
+  const [solution, setSolution] = useState<SolveDto | null>(remembered?.solution ?? null);
+  const [driverSheet, setDriverSheet] = useState<DspSheetDto | null>(remembered?.driverSheet ?? null);
+  const [bothSheet, setBothSheet] = useState<DspSheetDto | null>(remembered?.bothSheet ?? null);
+  const [applied, setApplied] = useState<{ rank: number; confirmed: boolean } | null>(remembered?.applied ?? null);
   const { run, busy, error } = useWizardRequest();
+
+  // Every change of the wizard's own state is recorded for the project, so the next mount resumes exactly here.
+  useEffect(() => {
+    writeWizardSession(initial.projectId, { step, solution, driverSheet, bothSheet, applied });
+  }, [initial.projectId, step, solution, driverSheet, bothSheet, applied]);
   const configs = useMemo(() => car.channels.map(ch => values[ch.channelId] ?? emptyConfig(ch.channelId)), [values, car.channels]);
   const progress = useMemo(() => protocolProgress(setup.baseline ? setup.car : car, setup.captures), [setup, car]);
   const next = () => setStep(n => n + 1);
@@ -96,7 +115,7 @@ function Wizard({ initial, catalog, audio, settings, onMeasured }: AudioProps & 
       : <p role="status">Resolvendo a solução…</p>) :
     step === 7 ? (driverSheet
       ? <SheetStep driver={driverSheet} both={bothSheet} driverLoss={solution?.presets[0]?.driverLoss ?? null}
-          applied={applied} busy={busy} />
+          applied={applied} busy={busy} onOpenFineTune={onOpenFineTune} />
       : <p role="alert">Aplique um candidato na etapa de resultados para gerar a folha.</p>) :
     step === 5 ? <>
       {setup.baseline && !canCapture(setup, true) ? <p role="alert">A captura inicial exige uma rodada da v0 com filtros declarados e a v0 ativa.</p> :

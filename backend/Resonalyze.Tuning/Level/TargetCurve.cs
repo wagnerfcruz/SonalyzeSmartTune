@@ -52,6 +52,8 @@ public sealed record TargetCurve
     private const double EdgeTolerance = 1e-9;
 
     private static readonly Regex AscendAt = new(@"at (?<hz>[0-9.]+) Hz", RegexOptions.CultureInvariant);
+    private static readonly Regex NotPositiveAt = new(@"the frequency (?<hz>-?[0-9.]+) Hz is not positive", RegexOptions.CultureInvariant);
+    private static readonly Regex NonFiniteAt = new(@"the row at (?<hz>\S+) Hz", RegexOptions.CultureInvariant);
     private static readonly Regex QuotedLine = new("\"(?<line>.*)\"", RegexOptions.CultureInvariant);
     private static readonly char[] Separators = [' ', '\t', ';'];
 
@@ -210,8 +212,9 @@ public sealed record TargetCurve
     /// <summary>
     /// A target read from a REW frequency-response text file (Req. 18.1, 18.2). Refusals carry a stable code and the reason
     /// in Portuguese: an empty file, a row with NaN or infinity (REW's reader would drop it silently), REW's
-    /// impulse-response export, a column that is not in dB, frequencies that do not ascend, an unexpected line, fewer than
-    /// two rows, a curve that does not cover 1 kHz, or one that covers less than an octave of the Grade_Log.
+    /// impulse-response export, a column that is not in dB, a frequency that is not positive, frequencies that do not
+    /// ascend, an unexpected line, fewer than two rows, a curve that does not cover 1 kHz, or one that covers less than an
+    /// octave of the Grade_Log.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="text"/> is null.</exception>
     public static TargetCurveResult FromRewText(string text, string? name = null)
@@ -470,6 +473,22 @@ public sealed record TargetCurve
                 TargetCurveCodes.BadLine, $"O arquivo tem uma linha que não é \"frequência nível\" no meio dos dados{excerpt}.");
         }
 
+        if (NotPositiveAt.Match(reason) is { Success: true } notPositive &&
+            double.TryParse(notPositive.Groups["hz"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double zeroHz))
+        {
+            return TargetCurveResult.Refused(
+                TargetCurveCodes.NotPositive,
+                $"A frequência {Hz(zeroHz)} Hz do arquivo não é positiva: as frequências precisam ser maiores que zero.");
+        }
+
+        if (NonFiniteAt.Match(reason) is { Success: true } nonFinite &&
+            double.TryParse(nonFinite.Groups["hz"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double badHz))
+        {
+            return TargetCurveResult.Refused(
+                TargetCurveCodes.NonFinite,
+                $"A linha de {Hz(badHz)} Hz do arquivo tem um valor que não é número (NaN ou infinito).");
+        }
+
         if (reason.Contains("not a level in dB", StringComparison.OrdinalIgnoreCase))
         {
             return TargetCurveResult.Refused(
@@ -539,6 +558,7 @@ public static class TargetCurveCodes
     public const string IsImpulse = "TARGET_IS_IMPULSE";
     public const string NotDb = "TARGET_NOT_DB";
     public const string NotAscending = "TARGET_NOT_ASCENDING";
+    public const string NotPositive = "TARGET_NOT_POSITIVE";
     public const string BadLine = "TARGET_BAD_LINE";
     public const string TooFewPoints = "TARGET_TOO_FEW_POINTS";
     public const string NoAnchor = "TARGET_NO_ANCHOR";

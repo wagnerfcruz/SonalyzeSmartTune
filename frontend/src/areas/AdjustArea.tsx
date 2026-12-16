@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { MeasurementDto } from '../measurement/mapping';
 import { WizardShell } from '../features/wizard/WizardShell';
 import type { AudioSelection, SweepSettings } from '../measurement/sweepSettings';
@@ -7,12 +7,13 @@ import { Card } from '../components/ui/Card';
 import { AutomatedAlignmentStudio } from '../components/AutomatedAlignmentStudio';
 import { TargetCurveSelector } from '../components/TargetCurveSelector';
 import { TimeAlignmentPanel } from '../components/TimeAlignmentPanel';
-import { JunctionFineTune } from '../features/finetune/JunctionFineTune';
+import { FineTuneArea } from '../features/finetune/FineTuneArea';
+import type { FineTuneContext } from '../features/finetune/context';
 import type { SessionTargetCurve } from '../measurement/targetCurves';
 import type { MeasurementRecord } from '../measurement/types';
 
 /** The adjustment tools of the Ajustar area. */
-type AdjustTool = 'wizard' | 'studio' | 'finetune' | 'time-alignment';
+type AdjustTool = 'wizard' | 'studio' | 'time-alignment' | 'finetune';
 
 export function AdjustArea({
   audio,
@@ -23,6 +24,7 @@ export function AdjustArea({
   targetCurve,
   onTargetCurveChange,
   onApplyDelay,
+  openTool = null,
 }: {
   audio: AudioSelection;
   onMeasured: (dto: MeasurementDto) => void;
@@ -32,8 +34,24 @@ export function AdjustArea({
   targetCurve?: SessionTargetCurve;
   onTargetCurveChange?: (next: SessionTargetCurve) => void;
   onApplyDelay: (traceId: number, delayMs: number) => void;
+  /**
+   * The tool another area asked this one to open, e.g. the wizard's declaration when the user asked to import a REW IR
+   * with no v0 yet (Req. 3.1). A new value switches the tool; the area's own buttons still work as before.
+   */
+  openTool?: AdjustTool | null;
 }) {
-  const [tool, setTool] = useState<AdjustTool>(() => (history.length > 0 ? 'studio' : 'wizard'));
+  const [tool, setTool] = useState<AdjustTool>('wizard');
+  // The sheet's own context, when the fine tune is opened from it: the exported version, the preset and candidate, the
+  // round and the point. Opening the tool from the area's button leaves it null and the tool reads the project.
+  const [fineTuneContext, setFineTuneContext] = useState<FineTuneContext | null>(null);
+
+  // Another area's request to open one of this area's tools. The effect runs on the value, so the same request arriving
+  // twice does not fight the user's own choice of tool.
+  useEffect(() => {
+    if (openTool !== null) {
+      setTool(openTool);
+    }
+  }, [openTool]);
   const [isWide, setIsWide] = useState(false);
 
   return (
@@ -47,13 +65,6 @@ export function AdjustArea({
         </div>
         <div className="area-primary">
           <Button onClick={() => setTool('studio')} disabled={tool === 'studio'}>Estúdio automático</Button>
-          <Button
-            onClick={() => setTool('finetune')}
-            disabled={tool === 'finetune'}
-            title="Cockpit visual de 2 colunas com IR Filter, alças arrastáveis, EQ on MAG e delay em ms + cm."
-          >
-            Ajuste fino de junção
-          </Button>
           <Button onClick={() => setTool('wizard')} disabled={tool === 'wizard'}>Assistente de alinhamento</Button>
           <Button
             onClick={() => setTool('time-alignment')}
@@ -62,6 +73,16 @@ export function AdjustArea({
           >
             Alinhamento por par
           </Button>
+          <Button
+            onClick={() => {
+              setFineTuneContext(null);
+              setTool('finetune');
+            }}
+            disabled={tool === 'finetune'}
+            title="Ajusta a junção do grave no passo de delay do aparelho e grava a variante a partir da versão aplicada."
+          >
+            Ajuste fino da junção
+          </Button>
           {targetCurve && onTargetCurveChange && (
             <TargetCurveSelector value={targetCurve} onChange={onTargetCurveChange} />
           )}
@@ -69,11 +90,17 @@ export function AdjustArea({
       </header>
 
       <div className="area-body">
-        {tool === 'wizard' && <WizardShell onMeasured={onMeasured} audio={audio} settings={settings} />}
-        {tool === 'finetune' && (
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <JunctionFineTune history={history} targetCurve={targetCurve} onApplySessionDelay={onApplyDelay} />
-          </div>
+        {tool === 'finetune' && <FineTuneArea context={fineTuneContext} />}
+        {tool === 'wizard' && (
+          <WizardShell
+            onMeasured={onMeasured}
+            audio={audio}
+            settings={settings}
+            onOpenFineTune={(context) => {
+              setFineTuneContext(context);
+              setTool('finetune');
+            }}
+          />
         )}
         <Card
           title={tool === 'studio' ? 'Estúdio automático (6 fases)' : 'Alinhamento de tempo por par'}

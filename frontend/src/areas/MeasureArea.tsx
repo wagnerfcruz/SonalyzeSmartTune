@@ -9,6 +9,8 @@ import { PolarityPulseTester } from '../components/PolarityPulseTester';
 import type { ActiveAudioSummary } from '../components/AudioSettings';
 import { CAR_SPEAKER_SEQUENCE } from '../measurement/speakerSequence';
 import { FingerprintPanel } from '../features/fingerprint/FingerprintPanel';
+import { ProjectCard } from '../features/project/ProjectCard';
+import { RewImportCard } from '../features/rew/RewImportCard';
 import type { FingerprintCapture, FingerprintFitResult, FingerprintPlan } from '../features/fingerprint/types';
 import type { MeasurementRecord } from '../measurement/types';
 import type { LevelMeterState } from '../components/AudioStatusBar';
@@ -50,6 +52,8 @@ export function MeasureArea({
   fingerprintCaptures,
   onFingerprintMeasure,
   onFingerprintFit,
+  onRewImported,
+  onDeclareBaseline,
 }: {
   history: MeasurementRecord[];
   sequenceStepIdx: number;
@@ -96,6 +100,13 @@ export function MeasureArea({
   fingerprintCaptures: FingerprintCapture[];
   onFingerprintMeasure: (stepId: string) => Promise<void>;
   onFingerprintFit: () => Promise<FingerprintFitResult>;
+  /** Called after an IR is imported from the REW, so the shell re-reads the session it shows. */
+  onRewImported?: () => void;
+  /**
+   * Sends the user to the wizard's declaration, which is where a v0 and its round are created (Req. 3.1). The REW import
+   * calls it when the project has no round to receive an imported IR.
+   */
+  onDeclareBaseline?: () => void;
 }) {
   const [rewError, setRewError] = useState<string | null>(null);
   const preset = CAR_SPEAKER_SEQUENCE[sequenceStepIdx] ?? CAR_SPEAKER_SEQUENCE[0];
@@ -215,6 +226,13 @@ export function MeasureArea({
               setHpfSlope={(value: string) => onChangeSettings({ hpfSlope: value })}
             />
           </Card>
+
+          <RewImportCard
+            onImported={() => onRewImported?.()}
+            onDeclareBaseline={onDeclareBaseline}
+          />
+
+          <ProjectCard onOpened={() => onRewImported?.()} />
 
           <FingerprintPanel
             apiBase={fingerprintApiBase}

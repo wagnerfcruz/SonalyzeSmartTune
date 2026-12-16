@@ -153,7 +153,7 @@ public static class VerificationService
         {
             if (inputs.AppliedConfig(channelId) is { } applied)
             {
-                chains[channelId] = SumPredictor.ChainOf(applied, inputs.Profile);
+                chains[channelId] = SumPredictor.ChainOf(applied, inputs.Profile, inputs.RoleOf(channelId));
             }
         }
 
@@ -173,7 +173,7 @@ public static class VerificationService
         foreach (JunctionClass junction in crossing)
         {
             (double low, double high) = VerificationTolerances.BandOf(junction);
-            ErrorReading reading = VerificationErrorReader.Read(predicted.Spectrum, measured, low, high);
+            ErrorReading reading = VerificationErrorReader.Read(predicted.Spectrum, measured, low, high, inputs.FrameworkDb);
             double? error = reading.IsUnreadable ? null : reading.RmsErrorDb;
             bands.Add(new SumBand(
                 junction.Name,

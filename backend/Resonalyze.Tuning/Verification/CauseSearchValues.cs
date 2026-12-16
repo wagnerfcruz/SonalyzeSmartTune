@@ -75,7 +75,8 @@ public static partial class CauseSearch
         string? bestText = null;
         foreach (double candidate in candidates)
         {
-            Score score = Energy(inputs.Profile, plants, targets, (channelId, chain => change(chain, candidate)));
+            Score score = Energy(
+                inputs.Profile, plants, targets, (channelId, chain => change(chain, candidate)), inputs.FrameworkDb);
             if (!Score.TryExplained(baseline, score, out double explained) || !(explained > best + 1e-15))
             {
                 continue;
@@ -112,7 +113,8 @@ public static partial class CauseSearch
             Score score = Energy(inputs.Profile, plants, targets,
                 (channelId, chain => highPass
                     ? chain with { HighPass = chain.HighPass is { } highEdge ? highEdge with { FrequencyHz = frequency } : null }
-                    : chain with { LowPass = chain.LowPass is { } lowEdge ? lowEdge with { FrequencyHz = frequency } : null }));
+                    : chain with { LowPass = chain.LowPass is { } lowEdge ? lowEdge with { FrequencyHz = frequency } : null }),
+                inputs.FrameworkDb);
             if (!Score.TryExplained(baseline, score, out double explained) || !(explained > best + 1e-15))
             {
                 continue;

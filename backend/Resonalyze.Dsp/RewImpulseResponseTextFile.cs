@@ -157,8 +157,7 @@ public sealed class RewImpulseResponseTextFile
         private string? measurement;
         private string? source;
         private string? excitation;
-        private double? low;
-        private double? high;
+        private string? band;
 
         public RewImpulseParseResult? Error { get; private set; }
 
@@ -244,6 +243,15 @@ public sealed class RewImpulseResponseTextFile
             {
                 if (label.Equals(knownLabel, StringComparison.OrdinalIgnoreCase))
                 {
+                    // A recognised header that holds NaN or infinity is a corrupt file, never a value to carry on with:
+                    // refused here, before it reaches the dictionary, so a later line cannot overwrite it.
+                    if (!double.IsFinite(value))
+                    {
+                        Error = Failure(HeaderProblem(knownLabel),
+                            $"the header \"{knownLabel}\" holds a value that is not a finite number");
+                        return;
+                    }
+
                     values[knownLabel] = value;
                     break;
                 }
@@ -301,7 +309,8 @@ public sealed class RewImpulseResponseTextFile
             }
             else if (note.StartsWith("Response measured over:", StringComparison.OrdinalIgnoreCase))
             {
-                ReadBand(note["Response measured over:".Length..].ToString(), out low, out high);
+                // Read in Finish, where the sample rate the band must fit inside is known.
+                band = note["Response measured over:".Length..].Trim().ToString();
             }
         }
 
@@ -334,7 +343,8 @@ public sealed class RewImpulseResponseTextFile
                 Math.Abs(rate - roundedRate) > 1e-6 * Math.Max(1.0, rate))
             {
                 return Failure(RewImportProblem.FractionalRate,
-                    $"the sample interval states a rate of {rate:0.####} Hz, which is not a whole number of samples per second");
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"the sample interval states a rate of {rate:0.####} Hz, which is not a whole number of samples per second"));
             }
 
             int sampleRate = (int)roundedRate;
@@ -349,16 +359,16 @@ public sealed class RewImpulseResponseTextFile
                 Math.Round(declaredLength) != sampleCount)
             {
                 return Failure(RewImportProblem.Truncated,
-                    $"the header declares {Math.Round(declaredLength)} samples and the file " +
-                    $"holds {sampleCount}: the export is truncated or was edited");
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"the header declares {Math.Round(declaredLength)} samples and the file holds {sampleCount}: the export is truncated or was edited"));
             }
 
             double timeZero = -startTime * sampleRate;
             if (!(timeZero >= 0) || timeZero >= sampleCount)
             {
                 return Failure(RewImportProblem.TimeZeroOutsideBuffer,
-                    $"t = 0 falls at sample {timeZero:0.###} of {sampleCount}, outside the " +
-                    "buffer: these samples do not contain the reference arrival");
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"t = 0 falls at sample {timeZero:0.###} of {sampleCount}, outside the buffer: these samples do not contain the reference arrival"));
             }
 
             bool statesPeak = values.TryGetValue(PeakValueLabel, out double peak);
@@ -373,7 +383,9 @@ public sealed class RewImpulseResponseTextFile
             double roundedPeakIndex = Math.Round(peakIndex);
             if (declaresPeakIndex && (!(roundedPeakIndex >= 0) || roundedPeakIndex >= sampleCount))
             {
-                return Failure(RewImportProblem.Unreadable, "the header states a peak index outside the buffer");
+                return Failure(RewImportProblem.Unreadable,
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"the header states a peak index of {peakIndex:0.###} in a buffer of {sampleCount} samples"));
             }
 
             // Restore the REW scale while copying the sample blocks into the final contiguous buffer.
@@ -409,6 +421,7 @@ public sealed class RewImpulseResponseTextFile
             currentBlock = [];
 
             (int? sweepLength, int? sweepCount, double? sweepLevel) = ReadExcitation(excitation);
+            ReadBand(band, out double? low, out double? high);
             var file = new RewImpulseResponseTextFile(samples)
             {
                 SampleRate = sampleRate,
@@ -453,10 +466,20 @@ public sealed class RewImpulseResponseTextFile
         note.StartsWith(head, StringComparison.OrdinalIgnoreCase) &&
         note.Contains(tail, StringComparison.OrdinalIgnoreCase);
 
-    private static void ReadBand(string text, out double? low, out double? high)
+    // "20.000 to 200.000 Hz" is 20 Hz to 200 Hz: REW writes both ends of the band in the exporting machine's number
+    // format, so when both ends carry a separator, a lone separator is the decimal point and not a thousands group.
+    // "10 Hz to 30,000 Hz" keeps its established reading (10 Hz to 30 kHz): only one end carries a separator there.
+    // An unambiguous decimal on either end ("20.5", "200.1250") fixes the file's decimal separator: the same character
+    // on the other end is a decimal point, the other one a thousands group.
+    private static void ReadBand(string? text, out double? low, out double? high)
     {
         low = null;
         high = null;
+        if (text is null)
+        {
+            return;
+        }
+
         string trimmed = text.Replace("Hz", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
         int to = trimmed.IndexOf(" to ", StringComparison.OrdinalIgnoreCase);
         if (to < 0)
@@ -464,8 +487,12 @@ public sealed class RewImpulseResponseTextFile
             return;
         }
 
-        if (TryReadGrouped(trimmed[..to], out double parsedLow) &&
-            TryReadGrouped(trimmed[(to + 4)..], out double parsedHigh) &&
+        ReadOnlySpan<char> lowToken = trimmed.AsSpan(0, to).Trim();
+        ReadOnlySpan<char> highToken = trimmed.AsSpan(to + 4).Trim();
+        char? fixedSeparator = UnambiguousDecimalSeparator(lowToken) ?? UnambiguousDecimalSeparator(highToken);
+        bool bothEndsCarry = HasSeparator(lowToken) && HasSeparator(highToken);
+        if (TryReadGrouped(lowToken, fixedSeparator, bothEndsCarry, out double parsedLow) &&
+            TryReadGrouped(highToken, fixedSeparator, bothEndsCarry, out double parsedHigh) &&
             parsedLow > 0 && parsedHigh > parsedLow && double.IsFinite(parsedHigh))
         {
             low = parsedLow;
@@ -473,13 +500,62 @@ public sealed class RewImpulseResponseTextFile
         }
     }
 
-    /// <summary>Reads "19,999.9" or "19.999,9": the token decides the decimal point (rightmost of two; a lone separator
-    /// three digits from the end is a thousands group). No culture is the right authority for a foreign file.</summary>
-    private static bool TryReadGrouped(string token, out double value)
+    private static bool HasSeparator(ReadOnlySpan<char> token) =>
+        token.Contains('.') || token.Contains(',');
+
+    // The separator of a token that can only be a decimal ("20.5", "200,5", "19,999.9"); null when it does not decide.
+    private static char? UnambiguousDecimalSeparator(ReadOnlySpan<char> token)
+    {
+        ReadOnlySpan<char> trimmed = token.Trim();
+        int lastDot = trimmed.LastIndexOf('.');
+        int lastComma = trimmed.LastIndexOf(',');
+        if (lastDot >= 0 && lastComma >= 0)
+        {
+            return lastDot > lastComma ? '.' : ',';
+        }
+
+        if (lastDot < 0 && lastComma < 0)
+        {
+            return null;
+        }
+
+        char only = lastDot >= 0 ? '.' : ',';
+        if (trimmed.Count(only) > 1)
+        {
+            return null;
+        }
+
+        int at = lastDot >= 0 ? lastDot : lastComma;
+        return LoneSeparatorIsDecimal(trimmed, at) ? only : null;
+    }
+
+    // A lone separator is a decimal point unless its tail is exactly three digits: that is the one shape that can also
+    // be a thousands group ("30,000"), and the only one the band's format heuristic has to decide. A tail that is not
+    // all digits ("1,5e500") is a decimal too. Shared by the inference and the reading of each end, so both agree.
+    private static bool LoneSeparatorIsDecimal(ReadOnlySpan<char> token, int at)
+    {
+        ReadOnlySpan<char> tail = token[(at + 1)..];
+        foreach (char character in tail)
+        {
+            if (!char.IsAsciiDigit(character))
+            {
+                return true;
+            }
+        }
+
+        return tail.Length != 3;
+    }
+
+    /// <summary>Reads "19,999.9" or "19.999,9": the token decides the decimal point (rightmost of two). With a lone
+    /// separator, <see cref="LoneSeparatorIsDecimal"/> decides on its own unless the tail is exactly three digits;
+    /// then <paramref name="fixedSeparator"/> — the separator the other end of the band fixed — decides, and without
+    /// one, <paramref name="bothEndsCarry"/> does ("20.000 to 200.000" is 20–200 Hz, "10 Hz to 30,000" is 10 Hz to
+    /// 30 kHz). A repeated separator always groups thousands. No culture is the right authority for a foreign file.</summary>
+    private static bool TryReadGrouped(ReadOnlySpan<char> token, char? fixedSeparator, bool bothEndsCarry, out double value)
     {
         value = 0;
-        string trimmed = token.Trim();
-        if (trimmed.Length == 0)
+        ReadOnlySpan<char> trimmed = token.Trim();
+        if (trimmed.IsEmpty)
         {
             return false;
         }
@@ -494,11 +570,11 @@ public sealed class RewImpulseResponseTextFile
         else if (lastDot >= 0 || lastComma >= 0)
         {
             char only = lastDot >= 0 ? '.' : ',';
+            int occurrences = trimmed.Count(only);
             int at = lastDot >= 0 ? lastDot : lastComma;
-            int occurrences = trimmed.Count(character => character == only);
-            bool looksGrouped = occurrences > 1 ||
-                (occurrences == 1 && trimmed.Length - at - 1 == 3);
-            decimalSeparator = looksGrouped ? null : only;
+            bool decimalPoint = LoneSeparatorIsDecimal(trimmed, at) || fixedSeparator == only ||
+                (fixedSeparator is null && bothEndsCarry);
+            decimalSeparator = occurrences > 1 || !decimalPoint ? null : only;
         }
         else
         {
@@ -506,10 +582,10 @@ public sealed class RewImpulseResponseTextFile
         }
 
         string normalized = decimalSeparator is char separator
-            ? trimmed
+            ? trimmed.ToString()
                 .Replace(separator == '.' ? "," : ".", string.Empty, StringComparison.Ordinal)
                 .Replace(separator, '.')
-            : trimmed
+            : trimmed.ToString()
                 .Replace(".", string.Empty, StringComparison.Ordinal)
                 .Replace(",", string.Empty, StringComparison.Ordinal);
 
@@ -519,6 +595,14 @@ public sealed class RewImpulseResponseTextFile
             CultureInfo.InvariantCulture,
             out value);
     }
+
+    // The refusal a non-finite header earns: the one the same header earns when it is missing.
+    private static RewImportProblem HeaderProblem(string label) => label switch
+    {
+        SampleIntervalLabel => RewImportProblem.NoSampleInterval,
+        StartTimeLabel => RewImportProblem.NoStartTime,
+        _ => RewImportProblem.Unreadable
+    };
 
     // e.g. "512k Log Swept Sine, 1 sweep at -10.0 dBFS using a loopback as a timing reference"
     private static (int? Length, int? Count, double? LevelDbfs) ReadExcitation(string? excitation)
@@ -547,7 +631,8 @@ public sealed class RewImpulseResponseTextFile
         {
             string before = excitation[..dbfs].Trim();
             string token = before[(before.LastIndexOf(' ') + 1)..];
-            if (TryReadGrouped(token.TrimStart('-', '+'), out double magnitude) && double.IsFinite(magnitude))
+            if (TryReadGrouped(token.TrimStart('-', '+'), fixedSeparator: null, bothEndsCarry: true, out double magnitude) &&
+                double.IsFinite(magnitude))
             {
                 level = token.StartsWith('-') ? -magnitude : magnitude;
             }

@@ -116,9 +116,24 @@ public static class ElectricalFingerprintFitter
     private const int RotationGridPoints = 48;
 
     /// <summary>True when <paramref name="error"/> is within the approval limits (Req. 12.5).</summary>
+    /// <remarks>
+    /// The limits are only meaningful on a real measurement: a fit that produced no finite error, or a negative RMS — which
+    /// a square root of a negative sum or a NaN can hand up — is not "within half a decibel", it is a fit that failed. Both
+    /// are refused here, before the limits are compared, so a broken fit can never approve a fact.
+    /// </remarks>
     public static bool IsApproved(FitError error)
     {
         ArgumentNullException.ThrowIfNull(error);
+        if (!double.IsFinite(error.MagnitudeRmsDb) || !double.IsFinite(error.PhaseRmsDeg))
+        {
+            return false;
+        }
+
+        if (error.MagnitudeRmsDb < 0.0 || error.PhaseRmsDeg < 0.0)
+        {
+            return false;
+        }
+
         return error.MagnitudeRmsDb <= MagnitudeRmsLimitDb && error.PhaseRmsDeg <= PhaseRmsLimitDeg;
     }
 

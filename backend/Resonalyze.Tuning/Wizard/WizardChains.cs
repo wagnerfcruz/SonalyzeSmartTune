@@ -1,6 +1,7 @@
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
 
 namespace Resonalyze.Tuning.Wizard;
 
@@ -30,11 +31,18 @@ public static class WizardChains
     public static ChannelChain FixedFrontStages(WizardWay way) => new(
         PeqBank: way.Config?.PeqBank, Invert: way.Config?.Invert ?? false, GainDb: way.Config?.GainDb ?? 0,
         RotationDegrees: way.Config?.RotationDegrees, AllPass: way.Config?.AllPass,
-        RotationReferenceHz: way.Config?.HighPass?.FrequencyHz ?? way.Config?.LowPass?.FrequencyHz ?? 0);
+        // The rotation's reference is the one the declared chain states: the channel's crossover, with the subwoofer read at
+        // its LOW-pass and every other way at its high-pass (Req. 12.7). Reading the high-pass first would state a
+        // subwoofer's rotation at its 20 Hz subsonic instead of the 70 Hz crossing it was dialled at.
+        RotationReferenceHz: way.Config is { } config
+            ? DeclaredChain.RotationReferenceOf(config, way.Role)
+            : 0.0);
 
     public static PointSpectrum Simulate(PointSpectrum plant, ChannelChain chain, DeviceProfile profile) =>
+        // The VERIFIED law, never the assumed model: a chain that dials a rotation on a profile whose law is not verified is
+        // refused by the simulator instead of being predicted at the Helix model's angle (Req. 12.7).
         ChainSimulator.Simulate(plant, chain, profile.Grid.ProcessorSampleRateHz,
-            ChainSimulator.LawFor(profile), ChainSimulator.BesselCornerScaleOf(profile));
+            ChainSimulator.VerifiedLawFor(profile), ChainSimulator.BesselCornerScaleOf(profile));
 
     public static FrontWay ForRefiner(WizardWay way, DeviceProfile profile, int seedTicks)
     {

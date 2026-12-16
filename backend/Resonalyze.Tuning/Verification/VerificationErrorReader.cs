@@ -35,17 +35,21 @@ public static class VerificationErrorReader
     /// <param name="measured">The sum the microphone recorded.</param>
     /// <param name="lowHz">The band's lower edge, in Hz.</param>
     /// <param name="highHz">The band's upper edge, in Hz.</param>
+    /// <param name="frameworkDb">The bar of <see cref="VerificationInputs.FrameworkDb"/>: a bin whose measured level sits
+    /// this far below the PREDICTION'S PEAK in the band has no level to compare, and the band is reported as unavailable
+    /// rather than as a 0 dB error. The default keeps the reader exercisable without building the whole inputs.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     public static ErrorReading Read(
         PointSpectrum predicted,
         PointSpectrum measured,
         double lowHz,
-        double highHz)
+        double highHz,
+        double frameworkDb = FrameworkFloorDb)
     {
         ArgumentNullException.ThrowIfNull(predicted);
         ArgumentNullException.ThrowIfNull(measured);
 
-        (double squaredDb, int bins) = MagnitudeRatios(predicted, measured, lowHz, highHz);
+        (double squaredDb, int bins) = MagnitudeRatios(predicted, measured, lowHz, highHz, frameworkDb);
         if (bins < VerificationTolerances.MinimumBins)
         {
             return ErrorReading.Unreadable;
@@ -55,8 +59,43 @@ public static class VerificationErrorReader
         // the one the approval compares with its bar (Req. 23.1, 23.2). It is never negative: it is a root of squares.
         double error = ToDb(squaredDb, bins);
 
-        double? shift = BestDisplacement(predicted, measured, lowHz, highHz);
+        double? shift = BestDisplacement(predicted, measured, lowHz, highHz, frameworkDb);
         return new ErrorReading(error, error, shift, bins);
+    }
+
+    /// <summary>
+    /// The level, in dB, below which a bin carries no level to compare: the PREDICTION'S PEAK in the band less
+    /// <paramref name="frameworkDb"/>. Every reading of the band — the magnitude RMS, the displacement search and the
+    /// complex ratios — must use this same floor, or the three disagree about which bins the band is made of: an absolute
+    /// floor lets a −200 dB noise bin enter the complex readings, and a floor above a legitimately quiet band's peak throws
+    /// away every bin of it.
+    /// </summary>
+    /// <param name="predicted">The predicted sum, whose peak in the band sets the reference.</param>
+    /// <param name="lowHz">The band's lower edge, in Hz.</param>
+    /// <param name="highHz">The band's upper edge, in Hz.</param>
+    /// <param name="frameworkDb">How far below the predicted peak a bin stops carrying a level.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="predicted"/> is null.</exception>
+    public static double FloorDb(PointSpectrum predicted, double lowHz, double highHz, double frameworkDb)
+    {
+        ArgumentNullException.ThrowIfNull(predicted);
+
+        double peakDb = double.NegativeInfinity;
+        for (int i = 0; i < predicted.Count; i++)
+        {
+            double hz = predicted.FrequenciesHz[i];
+            if (hz < lowHz || hz > highHz || predicted.Values[i] is not { } value)
+            {
+                continue;
+            }
+
+            double db = 20.0 * Math.Log10(value.Magnitude);
+            if (db > peakDb)
+            {
+                peakDb = db;
+            }
+        }
+
+        return double.IsFinite(peakDb) ? peakDb + frameworkDb : frameworkDb;
     }
 
     /// <summary>
@@ -69,9 +108,11 @@ public static class VerificationErrorReader
         PointSpectrum predicted,
         PointSpectrum measured,
         double lowHz,
-        double highHz)
+        double highHz,
+        double frameworkDb)
     {
         int count = Math.Min(predicted.Count, measured.Count);
+        double floorDb = FloorDb(predicted, lowHz, highHz, frameworkDb);
         var indices = new List<int>();
         for (int i = 0; i < count; i++)
         {
@@ -81,7 +122,7 @@ public static class VerificationErrorReader
                 continue;
             }
 
-            if (TryPair(predicted, measured, i, out _, out _))
+            if (TryPair(predicted, measured, i, floorDb, out _, out _))
             {
                 indices.Add(i);
             }
@@ -156,12 +197,14 @@ public static class VerificationErrorReader
         PointSpectrum predicted,
         PointSpectrum measured,
         double lowHz,
-        double highHz)
+        double highHz,
+        double frameworkDb = FrameworkFloorDb)
     {
         ArgumentNullException.ThrowIfNull(predicted);
         ArgumentNullException.ThrowIfNull(measured);
 
         int count = Math.Min(predicted.Count, measured.Count);
+        double floorDb = FloorDb(predicted, lowHz, highHz, frameworkDb);
         double squared = 0.0;
         int bins = 0;
         for (int i = 0; i < count; i++)
@@ -172,7 +215,7 @@ public static class VerificationErrorReader
                 continue;
             }
 
-            if (!TryPair(predicted, measured, i, out Complex a, out Complex b))
+            if (!TryPair(predicted, measured, i, floorDb, out Complex a, out Complex b))
             {
                 continue;
             }
@@ -208,14 +251,20 @@ public static class VerificationErrorReader
         PointSpectrum predicted,
         PointSpectrum measured,
         double lowHz,
-        double highHz)
+        double highHz,
+        double frameworkDb = FrameworkFloorDb)
     {
         ArgumentNullException.ThrowIfNull(predicted);
         ArgumentNullException.ThrowIfNull(measured);
 
-        int count = Math.Min(predicted.Count, measured.Count);
+        // The bar is RELATIVE TO THE PREDICTED PEAK in the band: the prediction is the reference the measured sum is compared
+        // with, so "this far below the prediction's peak" is the level the band was predicted to carry. A fixed absolute floor
+        // would let a quiet-but-honest band read against a prediction that never promised that level, and a band the prediction
+        // itself has nothing in is not a band the comparison can lose.
+        double floorDb = FloorDb(predicted, lowHz, highHz, frameworkDb);
         double squared = 0.0;
         int bins = 0;
+        int count = Math.Min(predicted.Count, measured.Count);
         for (int i = 0; i < count; i++)
         {
             double hz = predicted.FrequenciesHz[i];
@@ -224,7 +273,7 @@ public static class VerificationErrorReader
                 continue;
             }
 
-            if (!TryPair(predicted, measured, i, out Complex a, out Complex b))
+            if (!TryPair(predicted, measured, i, floorDb, out Complex a, out Complex b))
             {
                 continue;
             }
@@ -247,7 +296,7 @@ public static class VerificationErrorReader
         bins > 0 && double.IsFinite(squaredDb) ? Math.Sqrt(squaredDb / bins) : double.NaN;
 
     private static bool TryPair(
-        PointSpectrum predicted, PointSpectrum measured, int index, out Complex a, out Complex b)
+        PointSpectrum predicted, PointSpectrum measured, int index, double floorDb, out Complex a, out Complex b)
     {
         a = Complex.Zero;
         b = Complex.Zero;
@@ -258,8 +307,7 @@ public static class VerificationErrorReader
 
         double magnitudeA = predictedValue.Magnitude;
         double magnitudeB = measuredValue.Magnitude;
-        if (!(magnitudeA > 0.0) || !(magnitudeB > 0.0) ||
-            !double.IsFinite(magnitudeA) || !double.IsFinite(magnitudeB))
+        if (!IsReadable(magnitudeA, floorDb) || !IsReadable(magnitudeB, floorDb))
         {
             return false;
         }
@@ -268,4 +316,16 @@ public static class VerificationErrorReader
         b = measuredValue;
         return true;
     }
+
+    /// <summary>The framework's own floor, in dB: a bin this far down carries no level to compare (Req. 23.1). It is the default
+    /// of <see cref="VerificationInputs.FrameworkDb"/> (−120 dB), kept here so the reader can be exercised without building
+    /// the whole inputs.</summary>
+    public const double FrameworkFloorDb = -120.0;
+
+    // A magnitude the reading may use: positive, finite, and at or above the band's own floor. A bin below the floor is
+    // noise, not signal, and comparing it with its partner divides two numbers that are both noise — the earlier "any
+    // magnitude above zero" test let a −200 dB bin enter and report a 0 dB "match" of two absences.
+    private static bool IsReadable(double magnitude, double floorDb) =>
+        magnitude > 0.0 && double.IsFinite(magnitude) &&
+        20.0 * Math.Log10(magnitude) >= floorDb;
 }

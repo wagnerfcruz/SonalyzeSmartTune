@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Runtime.InteropServices;
 using PortAudioSharp;
+using Resonalyze.Api.Services;
 using Resonalyze.Audio;
 
 namespace Resonalyze.Audio.Mac;
@@ -62,8 +63,11 @@ public class PortAudioDuplexSession : IAudioDuplexSession
         int numInputChannels = hardwareChannelsToOpen;
 
         int targetOutputChannel = (int)_request.PlaybackChannel;
-        int maxOutHardware = Math.Clamp(outInfo.maxOutputChannels, 1, 8);
-        int numOutputChannels = Math.Clamp(Math.Max(2, targetOutputChannel + 1), 1, maxOutHardware);
+        // The same rule the capture validates with, so a selection it accepts is one this stream can play: the stream opens
+        // the dual pair for a negative selection, the named channel plus everything below it otherwise, and never more than
+        // the interface announces.
+        int numOutputChannels = AudioStreamLimits.OpenedOutputChannels(
+            _request.PlaybackChannel, outInfo.maxOutputChannels);
         int sampleRate = _signal.SampleRate > 0 ? _signal.SampleRate : 48000;
 
         int maxRequestedChannelIndex = _request.Routing.LoopbackChannel.HasValue
@@ -71,6 +75,17 @@ public class PortAudioDuplexSession : IAudioDuplexSession
             : _request.Routing.MicrophoneChannel;
 
         int requestedLogicalChannels = maxRequestedChannelIndex + 1;
+
+        // A channel the interface does not carry is refused, never served by another one (Req. 8.1): copying physical
+        // input 0 into the slot the user asked for records a different signal under the requested name, and nothing
+        // downstream can tell. The capture service validates this before the sweep; this is the last line of defence.
+        if (requestedLogicalChannels > numInputChannels)
+        {
+            throw new InvalidOperationException(
+                $"A interface tem {numInputChannels} entrada(s) e a captura pede {requestedLogicalChannels}. " +
+                "Escolha canais que existam na interface.");
+        }
+
         float[][] capturedChannels = new float[requestedLogicalChannels][];
         for (int i = 0; i < requestedLogicalChannels; i++)
         {
@@ -163,8 +178,10 @@ public class PortAudioDuplexSession : IAudioDuplexSession
                 {
                     for (int ch = 0; ch < requestedLogicalChannels; ch++)
                     {
-                        int sourceCh = ch < numInputChannels ? ch : 0;
-                        float s = inScratch[i * numInputChannels + sourceCh];
+                        // Every requested channel exists on the interface — checked before the stream was opened — so
+                        // there is no substitution here: the slot the user asked for carries that input, or the capture
+                        // never starts.
+                        float s = inScratch[i * numInputChannels + ch];
                         if (Math.Abs(s) >= 0.999f)
                         {
                             clippingDetected = true;
@@ -203,25 +220,34 @@ public class PortAudioDuplexSession : IAudioDuplexSession
         }
 
         System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
-        stream.Start();
 
-        DateTime startTime = DateTime.UtcNow;
-        double maxWaitSeconds = (totalFramesToRecord / 44100.0) + 5.0;
-
-        while ((currentPlayFrame < totalSamplesToPlay || currentRecordFrame < totalFramesToRecord) && !cancellationToken.IsCancellationRequested)
+        // The stream is released on EVERY way out — a normal end, a Start that throws, a timeout and the client's own
+        // cancellation — so the device is never left open and the next capture can start (Req. 8.1).
+        try
         {
-            await Task.Delay(10, cancellationToken);
-            if ((DateTime.UtcNow - startTime).TotalSeconds > maxWaitSeconds)
-            {
-                try { stream.Abort(); } catch { }
-                throw new TimeoutException("Audio Hardware Timeout: The soundcard stopped sending callbacks. The CoreAudio driver likely panicked.");
-            }
-        }
+            stream.Start();
 
-        sw.Stop();
-        stream.Stop();
-        stream.Close();
-        stream.Dispose();
+            DateTime startTime = DateTime.UtcNow;
+            double maxWaitSeconds = (totalFramesToRecord / 44100.0) + 5.0;
+
+            while ((currentPlayFrame < totalSamplesToPlay || currentRecordFrame < totalFramesToRecord) && !cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(10, cancellationToken);
+                if ((DateTime.UtcNow - startTime).TotalSeconds > maxWaitSeconds)
+                {
+                    throw new TimeoutException("Audio Hardware Timeout: The soundcard stopped sending callbacks. The CoreAudio driver likely panicked.");
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            sw.Stop();
+            try { stream.Stop(); } catch { }
+            try { stream.Close(); } catch { }
+            try { stream.Dispose(); } catch { }
+        }
 
         double elapsedSecs = Math.Max(0.001, sw.Elapsed.TotalSeconds);
         double measuredRate = totalFramesToRecord / elapsedSecs;

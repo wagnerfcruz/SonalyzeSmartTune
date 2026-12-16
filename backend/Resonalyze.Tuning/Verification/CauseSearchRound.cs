@@ -48,7 +48,7 @@ public static partial class CauseSearch
             foreach (JunctionClass junction in target.Bands)
             {
                 (double low, double high) = VerificationTolerances.BandOf(junction);
-                ErrorReading reading = VerificationErrorReader.Read(sum.Spectrum, target.Measured, low, high);
+                ErrorReading reading = VerificationErrorReader.Read(sum.Spectrum, target.Measured, low, high, inputs.FrameworkDb);
                 if (reading.ArrivalDisplaced && reading.ArrivalDifferenceMs is { } shift)
                 {
                     shifts.Add(shift);
@@ -84,7 +84,7 @@ public static partial class CauseSearch
         // inversion in the bass turns the phase by a CONSTANT π — which no −ωτ can subtract — so it must not be credited as a
         // round either. The shift is compared over the same bins and on the same per-bin relative scale the search uses, once
         // with and once without it, so the fraction means "how much of the complex disagreement this shift took away".
-        if (!TryShiftCredit(inputs.Profile, plants, targets, median, out double explained))
+        if (!TryShiftCredit(inputs.Profile, plants, targets, median, inputs.FrameworkDb, out double explained))
         {
             return;
         }
@@ -132,6 +132,7 @@ public static partial class CauseSearch
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
         double shiftMs,
+        double frameworkDb,
         out double explained)
     {
         explained = 0.0;
@@ -149,7 +150,9 @@ public static partial class CauseSearch
             foreach (JunctionClass junction in target.Bands)
             {
                 (double low, double high) = VerificationTolerances.BandOf(junction);
-                if (!TryShiftedComplexRatio(sum.Spectrum, target.Measured, low, high, shiftMs, out double bandBefore, out double bandAfter, out int bandBins))
+                if (!TryShiftedComplexRatio(
+                        sum.Spectrum, target.Measured, low, high, shiftMs, frameworkDb,
+                        out double bandBefore, out double bandAfter, out int bandBins))
                 {
                     continue;
                 }
@@ -182,12 +185,27 @@ public static partial class CauseSearch
     /// genuine round shift subtracts the phase it carries and a CONSTANT phase offset — a polarity inversion's π in the
     /// bass — does not.
     /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    internal static bool TryShiftedComplexRatioForTest(
+        PointSpectrum predicted,
+        PointSpectrum measured,
+        double lowHz,
+        double highHz,
+        double shiftMs,
+        double frameworkDb,
+        out double unshifted,
+        out double shifted,
+        out int bins) =>
+        TryShiftedComplexRatio(predicted, measured, lowHz, highHz, shiftMs, frameworkDb,
+            out unshifted, out shifted, out bins);
+
     private static bool TryShiftedComplexRatio(
         PointSpectrum predicted,
         PointSpectrum measured,
         double lowHz,
         double highHz,
         double shiftMs,
+        double frameworkDb,
         out double unshifted,
         out double shifted,
         out int bins)
@@ -195,6 +213,11 @@ public static partial class CauseSearch
         unshifted = 0.0;
         shifted = 0.0;
         bins = 0;
+
+        // The SAME floor the magnitude reading and the displacement search use: relative to the predicted peak in the band.
+        // An absolute floor let a −200 dB noise bin enter both sums, and a floor above a legitimately quiet band's peak threw
+        // away every bin of it — either way the credit was read over bins the band is not made of.
+        double floorDb = VerificationErrorReader.FloorDb(predicted, lowHz, highHz, frameworkDb);
         int count = Math.Min(predicted.Count, measured.Count);
         for (int i = 0; i < count; i++)
         {
@@ -215,6 +238,11 @@ public static partial class CauseSearch
                 continue;
             }
 
+            if (!Readable(a.Magnitude, floorDb) || !Readable(b.Magnitude, floorDb))
+            {
+                continue;
+            }
+
             Complex delayed = b * Complex.FromPolarCoordinates(1.0, Math.Tau * hz * shiftMs / 1000.0);
             Complex plainDifference = a - b;
             Complex shiftedDifference = a - delayed;
@@ -225,4 +253,9 @@ public static partial class CauseSearch
 
         return bins >= VerificationTolerances.MinimumBins;
     }
+
+    // The reader's own readability test, restated here because the reader keeps it private: a magnitude the reading may use
+    // is positive, finite and at or above the band's floor.
+    private static bool Readable(double magnitude, double floorDb) =>
+        magnitude > 0.0 && double.IsFinite(magnitude) && 20.0 * Math.Log10(magnitude) >= floorDb;
 }

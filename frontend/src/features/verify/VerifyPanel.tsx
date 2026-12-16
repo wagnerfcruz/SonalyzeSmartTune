@@ -11,6 +11,7 @@ import {
   junctionLabel,
   rankedCauses,
   requiredSumStates,
+  unreadableLine,
   sumLabel,
   sumOutcome,
   verdictLine
@@ -128,6 +129,10 @@ function RequiredSums({ report }: { report: VerifyDto | null }) {
                 <Badge tone="fail" title="Chega em outro instante que a previsão.">capturada · deslocada</Badge>
               ) : state.outcome === 'level' ? (
                 <Badge tone="fail" title="Alguma banda passa de 1 dB.">capturada · reprovada</Badge>
+              ) : state.outcome === 'incomplete' ? (
+                <Badge tone="warn" title="A captura não cobre todas as junções que esta soma nomeia.">
+                  capturada · cobertura incompleta
+                </Badge>
               ) : (
                 <Badge tone="neutral" title="Nenhuma banda pôde ser lida.">capturada · sem leitura</Badge>
               )}
@@ -138,9 +143,11 @@ function RequiredSums({ report }: { report: VerifyDto | null }) {
                     ? 'As magnitudes batem, mas as somas chegam em outro instante: refaça a captura nesta rodada.'
                     : state.outcome === 'level'
                       ? `Erro de ${formatDb(sum.worstRmsErrorDb, 2)}: confira os valores aplicados no DSP.`
-                      : state.outcome === 'unreadable'
-                        ? 'Nenhuma banda desta soma pôde ser lida; repita a captura.'
-                        : `Pior banda em ${formatDb(sum.worstRmsErrorDb, 2)}.`}
+                      : state.outcome === 'incomplete'
+                        ? unreadableLine(sum)
+                        : state.outcome === 'unreadable'
+                          ? 'Nenhuma banda desta soma pôde ser lida; repita a captura.'
+                          : `Pior banda em ${formatDb(sum.worstRmsErrorDb, 2)}.`}
               </span>
             </li>
           );

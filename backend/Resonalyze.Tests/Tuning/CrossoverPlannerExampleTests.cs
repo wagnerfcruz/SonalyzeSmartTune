@@ -177,20 +177,27 @@ public sealed class CrossoverPlannerExampleTests
     }
 
     [Fact]
-    public void TheWarningBand_IsCentredOn250Hz_SoA24dBLinkwitzRileyLowPassAt250HzFires()
+    public void TheWarningReadsTheHighPass_SoAValidLowPassAt250HzDoesNotFire()
     {
-        // Req. 15.9: the top band of the 130–250 Hz warning must be CENTRED on 250 Hz, [222.72 .. 280.62], whose median
-        // sits at 250 Hz — where a 24 dB/oct Linkwitz-Riley low-pass at 250 Hz measures −3.01 dB, past the 3 dB limit.
-        // Clipped to [231.63 .. 250.00] instead, the same filter's band median sits at 240.64 Hz and reads only about
-        // −2.4 dB, so the warning silently never fires for the very filter shape it is meant to catch. The midbass is a
-        // FLAT plant, so the only shape in the response is the low-pass itself.
+        // Req. 15.9: the rule asks whether the midbass is cut too much BETWEEN 130 and 250 Hz by the chain the plan hands
+        // it — and the low-pass's own skirt is the crossover doing its job, not a cut. An LR24 at 250 Hz is −3 dB at 250 Hz
+        // and −12 dB at 183 Hz by design; charging that to the warning made every legitimate 250 Hz crossover look like a
+        // gutted midbass. The warning therefore reads the response WITHOUT the candidate's low-pass, so the same low-pass
+        // over a flat high-pass stays silent while a real high-pass cut in the band still fires.
         PlannerInputs inputs = FlatMidbassInputs();
         var lowPassAt250 = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 250.0);
         var flatHighPass = new FilterSetting(CrossoverFilterFamily.Butterworth, 6, 30.0);
+        var cutHighPass = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 220.0);
 
-        Assert.True(
+        Assert.False(
             CrossoverPlanner.MidbassTooCut(flatHighPass, lowPassAt250, inputs, Profile),
-            "a 24 dB/oct low-pass at 250 Hz must trip the 130–250 Hz warning");
+            "a valid 24 dB/oct low-pass at 250 Hz must NOT trip the 130–250 Hz warning");
+
+        // The same low-pass with a high-pass that really guts the band: the warning still fires, so the rule did not simply
+        // stop looking at 250 Hz.
+        Assert.True(
+            CrossoverPlanner.MidbassTooCut(cutHighPass, lowPassAt250, inputs, Profile),
+            "a high-pass at 220 Hz under the same low-pass must still trip the warning");
     }
 
     [Fact]
@@ -934,9 +941,31 @@ public sealed class CrossoverPlannerExampleTests
         var plan = CrossoverPlanner.Plan(MinimalInputs() with { MidTweeter = upper }, profile,
             new PlannerOptions(BassFullEvaluations: 0), PinnedUpperPair(lp.FrequencyHz, hp.FrequencyHz, lp.Family));
         var candidate = Assert.Single(Junction(plan, CrossoverPlanner.MidrangeTweeter));
+
+        // The published sum is read at the SAME alignment `ScoreUpper` scored it at: the pair is asymmetric (Bessel 24 at
+        // 1600 Hz against LR 24 at 4500 Hz), so the search finds a nonzero relative delay and `MedianSumOf(pairs, alignmentMs)`
+        // applies it once. Comparing the curve against a ZERO-shift reference measured a different chain and read 0.34 dB
+        // off. The reference must carry the same shift, and the assertion must still fail if the Bessel corner scale is not
+        // the verified 0.8 — which it does, because the shift is read from the plan's own plants and the filters below are
+        // built at the scaled corner.
+        DeviceGrid grid = profile.Grid;
+        double[] frequencies = JunctionReader.GridOf(JunctionClass.MidTweeter);
+        var pair = (
+            new PointSpectrum(Array.AsReadOnly(frequencies),
+                Array.AsReadOnly(frequencies
+                    .Select(hz => (System.Numerics.Complex?)CrossoverFilter.Response(low, hz, rate))
+                    .ToArray()), rate),
+            new PointSpectrum(Array.AsReadOnly(frequencies),
+                Array.AsReadOnly(frequencies
+                    .Select(hz => (System.Numerics.Complex?)CrossoverFilter.Response(high, hz, rate))
+                    .ToArray()), rate));
+        int alignmentTicks = CrossoverPlanner.BestAlignmentTicksForTest(
+            new[] { pair }, JunctionClass.MidTweeter, grid);
+        double alignmentMs = grid.DelayMs(alignmentTicks);
         var point = candidate.PredictedSum.MinBy(p => Math.Abs(p.X - lp.FrequencyHz))!;
         double db = 20 * Math.Log10((CrossoverFilter.Response(low, point.X, rate) +
-            CrossoverFilter.Response(high, point.X, rate)).Magnitude);
+            CrossoverFilter.Response(high, point.X, rate) *
+            System.Numerics.Complex.FromPolarCoordinates(1.0, -Math.Tau * point.X * alignmentMs / 1000.0)).Magnitude);
         Assert.True(point.Y.HasValue);
         Assert.InRange(Math.Abs(point.Y.Value - db), 0, 0.02);
     }

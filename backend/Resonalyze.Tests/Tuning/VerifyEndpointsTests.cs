@@ -374,7 +374,7 @@ public sealed class VerifyEndpointsTests
         string channelId, double arrivalMs, CaptureKind kind, SumKind? sum, IReadOnlyList<string>? members)
     {
         var backend = new FakeAudioBackend(new FakeCaptureSpec(ArrivalMs: arrivalMs, Hd2Db: -120.0, Hd3Db: -120.0));
-        var service = new NativeCaptureService(backend);
+        var service = new NativeCaptureService(backend, FakeAudioDeviceProbe.TwoInTwoOut());
 
         NativeCaptureResult result = await service.CaptureAsync(
             new NativeCaptureRequest(

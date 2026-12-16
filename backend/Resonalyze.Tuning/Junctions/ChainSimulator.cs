@@ -61,8 +61,10 @@ public static class ChainSimulator
     /// <param name="plant">The way's plant: its capture with the declared chain already removed.</param>
     /// <param name="chain">The chain the candidate dials.</param>
     /// <param name="processorSampleRateHz">The rate the DSP's filters run at.</param>
-    /// <param name="law">The rotation law to realize a rotation with; null uses the profile's Helix model (Req. 12.7).</param>
+    /// <param name="law">The rotation law to realize a rotation with. Null is only allowed for a chain with NO rotation: a
+    /// chain that asks for one and gets no law is refused rather than simulated at 0° (Req. 12.7).</param>
     /// <exception cref="ArgumentNullException"><paramref name="plant"/> or <paramref name="chain"/> is null.</exception>
+    /// <exception cref="ArgumentException">The chain asks for a rotation but no verified law was supplied.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
     public static PointSpectrum Simulate(
         PointSpectrum plant,
@@ -79,6 +81,7 @@ public static class ChainSimulator
                 nameof(processorSampleRateHz), processorSampleRateHz, "The processor sample rate must be positive.");
         }
 
+        RequireLawForRotation(chain, law);
         Func<double, Complex> response = Response(
             chain, processorSampleRateHz, law ?? HelixLaw.Instance, besselCornerScale);
         var values = new Complex?[plant.Count];
@@ -141,26 +144,34 @@ public static class ChainSimulator
     /// corner is its dialled corner times the verified <paramref name="besselCornerScale"/>, so the synthesis runs the same
     /// corner the division removed (Req. 12.2, 11.12).
     /// </summary>
-    /// <exception cref="ArgumentNullException"><paramref name="chain"/> or <paramref name="law"/> is null.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="chain"/> is null.</exception>
+    /// <exception cref="ArgumentException">The chain dials a rotation and <paramref name="law"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The processor's rate is not positive.</exception>
     public static Complex ResponseAt(
         double frequencyHz,
         ChannelChain chain,
         int processorSampleRateHz,
         IPhaseRotationLaw? law = null,
-        double besselCornerScale = 1.0) =>
-        Response(chain, processorSampleRateHz, law ?? HelixLaw.Instance, besselCornerScale)(frequencyHz);
+        double besselCornerScale = 1.0)
+    {
+        RequireLawForRotation(chain, law);
+        return Response(chain, processorSampleRateHz, law ?? HelixLaw.Instance, besselCornerScale)(frequencyHz);
+    }
 
     /// <summary>
     /// The product a candidate's chain multiplies each bin by, as a function of frequency. It is built once and reused for
-    /// every bin, so the biquads and the crossover's sections are computed once, not once per point.
+    /// every bin, so the biquads and the crossover's sections are computed once, not once per point. A chain that dials a
+    /// rotation must be given the profile's verified law: <paramref name="law"/> null is only valid for a chain with no
+    /// rotation (Req. 12.7).
     /// </summary>
-    /// <exception cref="ArgumentNullException"><paramref name="chain"/> or <paramref name="law"/> is null.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="chain"/> is null.</exception>
+    /// <exception cref="ArgumentException">The chain dials a rotation and <paramref name="law"/> is null.</exception>
     public static Func<double, Complex> Response(
-        ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw law, double besselCornerScale = 1.0)
+        ChannelChain chain, int processorSampleRateHz, IPhaseRotationLaw? law, double besselCornerScale = 1.0)
     {
         ArgumentNullException.ThrowIfNull(chain);
-        ArgumentNullException.ThrowIfNull(law);
+        RequireLawForRotation(chain, law);
+        law ??= HelixLaw.Instance;
 
         DeclaredChain declared = chain.AsDeclared();
         double scale = double.IsFinite(besselCornerScale) && besselCornerScale > 0.0 ? besselCornerScale : 1.0;
@@ -259,8 +270,48 @@ public static class ChainSimulator
     }
 
     /// <summary>
+    /// The rotation law a profile's VERIFIED fact realizes, or null when the law is not verified (Req. 12.7). This is the
+    /// law every simulation of a chain that dials a rotation must use: <see cref="LawFor"/> keeps the Helix model only for
+    /// chains with NO rotation, and a rotation handed to <see cref="Simulate"/> without a verified law is refused instead of
+    /// being predicted at an assumed angle.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="profile"/> is null.</exception>
+    public static IPhaseRotationLaw? VerifiedLawFor(DeviceProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return profile.CanProposeRotation && profile.RotationLaw.Value is { } fact
+            ? PhaseRotationLaws.FromFact(fact)
+            : null;
+    }
+
+    /// <summary>
+    /// Refuses a chain that dials a rotation when no law can realize it: the angle would otherwise be predicted at 0° (or at
+    /// an assumed law), which is a chain the DSP does not run (Req. 12.7).
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="chain"/> is null.</exception>
+    /// <exception cref="ArgumentException">The chain dials a rotation and <paramref name="law"/> is null.</exception>
+    public static void RequireLawForRotation(ChannelChain chain, IPhaseRotationLaw? law)
+    {
+        ArgumentNullException.ThrowIfNull(chain);
+        if (DialsRotation(chain) && law is null)
+        {
+            throw new ArgumentException(
+                "A cadeia pede uma rotação de fase, mas a lei de rotação do perfil não está verificada (Req. 12.7).",
+                nameof(law));
+        }
+    }
+
+    /// <summary>True when the chain asks the DSP for a phase rotation: an angle above zero at a positive reference.</summary>
+    public static bool DialsRotation(ChannelChain chain)
+    {
+        ArgumentNullException.ThrowIfNull(chain);
+        return chain.RotationDegrees is { } degrees && degrees > 0.0 && chain.RotationReferenceHz > 0.0;
+    }
+
+    /// <summary>
     /// The rotation law a profile's verified fact realizes, or the Helix model when nothing was verified: a rotation may be
-    /// simulated with the assumed law only for a channel with no rotation (Req. 12.7).
+    /// simulated with the assumed law only for a channel with no rotation (Req. 12.7). A chain that dials a rotation must be
+    /// simulated with <see cref="VerifiedLawFor"/>; <see cref="RequireLawForRotation"/> refuses the assumed law otherwise.
     /// </summary>
     public static IPhaseRotationLaw LawFor(DeviceProfile profile)
     {

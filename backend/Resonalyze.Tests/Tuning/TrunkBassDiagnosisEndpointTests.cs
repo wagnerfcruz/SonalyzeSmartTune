@@ -12,6 +12,7 @@ using Resonalyze.Api.Services;
 using Resonalyze.Tuning;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Diagnosis;
+using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -273,6 +274,211 @@ public sealed class TrunkBassDiagnosisEndpointTests
         Assert.Equal(DiagnosisCause.SubsonicUndeclared, dto.Findings[0].Cause);
         Assert.Equal(1, dto.Findings[0].Priority);
     }
+
+    [Theory]
+    [InlineData(70, 250, false)]
+    [InlineData(150, 400, true)]
+    public void DiagnosisReadsMidbassBeforeTheLowPass(int hpHz, int lpHz, bool expectedCut)
+    {
+        double[] impulse = new double[8192];
+        impulse[96] = 1.0;
+        string flat = Float32Base64.Encode(impulse);
+        WizardSessionState state = Baseline(
+            profile: DiagnosisTestProfile(),
+            mutate: captures => captures.Select(capture => capture.ChannelId is "mb-l" or "mb-r"
+                ? capture with { ImpulseFloat32Base64 = flat, PeakIndex = 96, LowFrequencyHz = 20, HighFrequencyHz = 3000 }
+                : capture).ToArray(),
+            configureCurrent: config => config.ChannelId is "mb-l" or "mb-r"
+                ? config with { HighPass = Lr24(hpHz), LowPass = Lr24(lpHz) }
+                : config);
+
+        var result = WizardEndpoints.DiagnoseTrunkBass(new(), state);
+        var dto = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(result.Result).Value!;
+        Assert.Equal(expectedCut, dto.Findings.Any(f => f.Cause == DiagnosisCause.MidbassCut));
+    }
+
+    [Fact]
+    public void DiagnosisPublishesFrontHeadroomIndependentlyOfRearFillAndResidualGroupDelay()
+    {
+        WizardSessionState state = Baseline(profile: DiagnosisTestProfile(), configureCurrent: config => config.ChannelId switch
+        {
+            "tw-l" => config with { DelayMs = 12.0 },
+            "rear-l" => config with { DelayMs = 18.0 },
+            _ => config
+        });
+        Assert.Contains(state.GetSnapshot().CurrentConfigVersion!.Channels,
+            channel => channel.ChannelId == "rear-l" && channel.DelayMs == 18.0);
+
+        SubSolveRequest? seen = null;
+        var result = WizardEndpoints.DiagnoseTrunkBass(new(), state, request => seen = request);
+        var dto = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(result.Result).Value!;
+        Assert.Equal(12.0, seen!.Front.LargestInternalDelayMs);
+        Assert.Equal(8.0, dto.FrontDelayHeadroomMs);
+        var best = SubIntegrationSolver.Solve(seen).Top[0];
+        Assert.Equal(double.IsFinite(best.ResidualGroupDelayMs) ? (double?)best.ResidualGroupDelayMs : null,
+            dto.ResidualGroupDelayMs);
+        Assert.Equal(best.ResidualGroupDelayReason, dto.ResidualGroupDelayReason);
+    }
+
+    [Theory]
+    [InlineData("sub", false)]
+    [InlineData("mb-r", true)]
+    public void DiagnosisRefusesRotationWithoutVerifiedLawOnTheCurrentVersion(string channelId, bool userProvided)
+    {
+        var profile = DiagnosisTestProfile();
+        if (userProvided)
+        {
+            profile = profile.WithUserValue(DeviceFactKeys.RotationLaw, TestRotationLaw);
+        }
+
+        var state = Baseline(profile: profile, configureCurrent: config => config.ChannelId == channelId
+            ? config with { HighPass = Lr24(25), LowPass = Lr24(80), RotationDegrees = 90 }
+            : config);
+        var problem = Assert.IsType<ProblemHttpResult>(WizardEndpoints.DiagnoseTrunkBass(new(), state).Result).ProblemDetails;
+        Assert.Equal(400, problem.Status);
+        Assert.Contains(channelId, problem.Detail);
+        Assert.Contains("rotação", problem.Detail);
+    }
+
+    [Fact]
+    public void DiagnosisSimulatesVerifiedSubRotationAtItsLowPassCorner()
+    {
+        var fit = new FitError(0.1, 0.2, 1, 2);
+        DeviceProfile profile = DiagnosisTestProfile().WithFingerprint(DeviceFactKeys.RotationLaw, TestRotationLaw, fit);
+        double[] impulse = new double[8192];
+        impulse[96] = 1.0;
+        string flat = Float32Base64.Encode(impulse);
+        var state = Baseline(profile: profile, mutate: captures => captures.Select(c =>
+            c.ChannelId is "sub" or "mb-l" or "mb-r"
+                ? c with { ImpulseFloat32Base64 = flat, PeakIndex = 96, LowFrequencyHz = 20, HighFrequencyHz = 3000 }
+                : c).ToArray(), configureCurrent: config => config.ChannelId switch
+            {
+                "sub" => config with { HighPass = Lr24(25), LowPass = Lr24(80), RotationDegrees = 90 },
+                "mb-l" or "mb-r" => config with { HighPass = Lr24(80), DelayMs = 1.5 },
+                _ => config
+            });
+
+        SubSolveRequest? seen = null;
+        var result = WizardEndpoints.DiagnoseTrunkBass(new(), state, request => seen = request);
+        var dto = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(result.Result).Value!;
+        Assert.NotNull(seen);
+        Assert.Equal(80.0, seen.Filters.SubLowPass!.FrequencyHz);
+        Assert.Equal(25.0, seen.Filters.SubHighPass!.FrequencyHz);
+
+        // A fixed-reference law pins each independent prediction, bypassing the selection of the channel corner.
+        double WidthAt(double hz)
+        {
+            var law = new RotationLawFact(RotationLawKind.FixedReference, 2, 1, RotationReference.FixedFrequency, hz);
+            var fixedRequest = seen with { Profile = profile.WithFingerprint(DeviceFactKeys.RotationLaw, law, fit) };
+            return SubIntegrationSolver.EvaluateAt(fixedRequest, 0, false, 0, RotationChoice.Of(90)).WorstWidthOct;
+        }
+
+        double at80 = WidthAt(80);
+        double at25 = WidthAt(25);
+        double atZero = SubIntegrationSolver.EvaluateAt(seen, 0, false, 0, rotation: null).WorstWidthOct;
+        Assert.InRange(at80, 0.1, TrunkBassDiagnosis.NarrowWidthOct - 0.001);
+        Assert.True(Math.Abs(at80 - at25) > 0.05 && Math.Abs(at80 - atZero) > 0.05,
+            $"widths at 80 Hz, 25 Hz and without rotation: {at80}, {at25}, {atZero}");
+        var finding = Assert.Single(dto.Findings, item => item.Cause == DiagnosisCause.NarrowWidth);
+        Assert.Contains($"configuração atual é de {PtBr.Number(at80, 3)} oitava", finding.Detail);
+    }
+
+    [Fact]
+    public void DiagnosisAcceptsASheetWithoutRotationOnAUserProvidedLaw()
+    {
+        // The control for the refusal above: a profile whose rotation law is only UserProvided (not Verified) still answers
+        // 200 OK when the current version dials NO rotation. The refusal is the rotation's, not the law's status.
+        DeviceProfile profile = DiagnosisTestProfile()
+            .WithUserValue(DeviceFactKeys.RotationLaw, TestRotationLaw);
+        Assert.False(profile.CanProposeRotation);
+
+        var state = Baseline(profile: profile, configureCurrent: config => config.ChannelId == "sub"
+            ? config with { HighPass = Lr24(25), LowPass = Lr24(80), RotationDegrees = null }
+            : config);
+
+        var result = WizardEndpoints.DiagnoseTrunkBass(new(), state);
+        Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(result.Result);
+    }
+
+    [Fact]
+    public void DiagnosisSimulatesTheCurrentSubAllPass()
+    {
+        // The audit's finding: the route read the current configuration's rotation but NOT its all-pass, so the width it
+        // published described a sub without the all-pass the user dialled. With the all-pass law verified and the setting
+        // active on the sub, the route's NarrowWidth must be the width of the chain WITH the all-pass — the exact value
+        // `EvaluateAt(..., rotation: null, allPass: currentAllPass)` reads, and clearly apart from the all-pass-free one.
+        //
+        // The geometry is the one the rotation test pins (a flat impulse), with a FIRST-order all-pass at 70 Hz and the
+        // midbasses at 1,00 ms: that combination is where the synthetic car holds the 30° window open, so the all-pass's own
+        // phase is what moves the width — measured at 0,885 octave with it against 0,000 without. The all-pass's width is
+        // BELOW the 1,0-octave limit, so the route's NarrowWidth finding fires and carries the number it read; a route that
+        // ignored the all-pass would have read the all-pass-free 0,000 and published that instead.
+        var fit = new FitError(0.1, 0.2, 1, 2);
+        var allPassSetting = new AllPassSetting(1, 70, 0.707);
+        DeviceProfile profile = DiagnosisTestProfile()
+            .WithFingerprint(DeviceFactKeys.AllPassLaw, new AllPassLawFact(2, 0.707, 1.0), fit);
+        Assert.True(profile.CanProposeAllPass, "the test needs the all-pass lane verified or it asserts nothing");
+
+        double[] impulse = new double[8192];
+        impulse[96] = 1.0;
+        string flat = Float32Base64.Encode(impulse);
+        var state = Baseline(profile: profile, mutate: captures => captures.Select(c =>
+            c.ChannelId is "sub" or "mb-l" or "mb-r"
+                ? c with { ImpulseFloat32Base64 = flat, PeakIndex = 96, LowFrequencyHz = 20, HighFrequencyHz = 3000 }
+                : c).ToArray(), configureCurrent: config => config.ChannelId switch
+            {
+                "sub" => config with { HighPass = Lr24(25), LowPass = Lr24(80), AllPass = allPassSetting },
+                "mb-l" or "mb-r" => config with { HighPass = Lr24(80), DelayMs = 1.0 },
+                _ => config
+            });
+
+        SubSolveRequest? seen = null;
+        var result = WizardEndpoints.DiagnoseTrunkBass(new(), state, request => seen = request);
+        var dto = Assert.IsType<JsonHttpResult<TrunkBassDiagnosisDto>>(result.Result).Value!;
+        Assert.NotNull(seen);
+
+        // The same request the route built, scored by the solver's own exact evaluation: with the all-pass, and without it.
+        var currentAllPass = new AllPassChoice(allPassSetting, Filter: null, CostMs: 0.0);
+        double withAllPass = SubIntegrationSolver.EvaluateAt(
+            seen, 0, false, 0, rotation: null, allPass: currentAllPass).WorstWidthOct;
+        double withoutAllPass = SubIntegrationSolver.EvaluateAt(
+            seen, 0, false, 0, rotation: null, allPass: null).WorstWidthOct;
+        Assert.True(Math.Abs(withAllPass - withoutAllPass) > 0.05,
+            $"the all-pass must change the width or the test asserts nothing: {withAllPass} vs {withoutAllPass}");
+
+        // The route's own answer reads the width WITH the all-pass: the finding's detail carries that number, which a route
+        // that ignored the all-pass would have published as the all-pass-free 0,000.
+        var finding = Assert.Single(dto.Findings, item => item.Cause == DiagnosisCause.NarrowWidth);
+        Assert.Contains($"configuração atual é de {PtBr.Number(withAllPass, 3)} oitava", finding.Detail);
+    }
+
+    [Fact]
+    public void DiagnosisRefusesAnAllPassWithoutVerifiedLaw()
+    {
+        // The symmetric refusal to the rotation's: an all-pass dialled on a profile whose all-pass law is not verified cannot
+        // be simulated, so the route answers 400 with the refusal code instead of predicting an assumed model (Req. 12.7).
+        DeviceProfile profile = DiagnosisTestProfile();
+        Assert.False(profile.CanProposeAllPass);
+
+        var state = Baseline(profile: profile, configureCurrent: config => config.ChannelId == "sub"
+            ? config with { HighPass = Lr24(25), LowPass = Lr24(80), AllPass = new AllPassSetting(2, 70, 0.707) }
+            : config);
+
+        var problem = Assert.IsType<ProblemHttpResult>(
+            WizardEndpoints.DiagnoseTrunkBass(new(), state).Result).ProblemDetails;
+        Assert.Equal(400, problem.Status);
+        Assert.Equal(WizardEndpoints.RefusedSumCode, problem.Extensions["codigo"]);
+        Assert.Contains("all-pass", problem.Detail);
+    }
+
+    private static DeviceProfile DiagnosisTestProfile() => DeviceProfile.FromPreset("steg-ss-dsp12")
+        .WithUserValue(DeviceFactKeys.DelayStepMs, 0.5)
+        .WithUserValue(DeviceFactKeys.RotationStepDegrees, 90.0);
+
+    private static RotationLawFact TestRotationLaw => new(RotationLawKind.AllPassAtReference, 2, 1.0,
+        RotationReference.ChannelCrossover, null);
+
+    private static FilterSetting Lr24(int hz) => new(CrossoverFilterFamily.LinkwitzRiley, 24, hz);
 
     [Fact]
     public void TheDelayBudgetComesFromTheCurrentConfigurationVersion()
@@ -586,7 +792,8 @@ public sealed class TrunkBassDiagnosisEndpointTests
         double? currentVersionTweeterDelayMs = null,
         double? rawTweeterDelayMs = null,
         DeclaredPeqBank? subPeq = null,
-        DeclaredPeqBank? rightMidbassPeq = null)
+        DeclaredPeqBank? rightMidbassPeq = null,
+        Func<ChannelConfig, ChannelConfig>? configureCurrent = null)
     {
         IReadOnlyList<CaptureDocument> documents = WizardSolveProject.Captures(
             StegTrunkCarFactory.DefaultSeed, includePassenger: false);
@@ -597,7 +804,7 @@ public sealed class TrunkBassDiagnosisEndpointTests
 
         var state = new WizardSessionState(new InMemoryCaptureSession());
         state.LoadDocument(Document(
-            documents, currentSubGainDb, profile, currentVersionTweeterDelayMs, rawTweeterDelayMs, subPeq, rightMidbassPeq));
+            documents, currentSubGainDb, profile, currentVersionTweeterDelayMs, rawTweeterDelayMs, subPeq, rightMidbassPeq, configureCurrent));
         return state;
     }
 
@@ -608,7 +815,8 @@ public sealed class TrunkBassDiagnosisEndpointTests
         double? currentVersionTweeterDelayMs = null,
         double? rawTweeterDelayMs = null,
         DeclaredPeqBank? subPeq = null,
-        DeclaredPeqBank? rightMidbassPeq = null)
+        DeclaredPeqBank? rightMidbassPeq = null,
+        Func<ChannelConfig, ChannelConfig>? configureCurrent = null)
     {
         var channels = captures
             .Select(capture => capture.ChannelId)
@@ -644,7 +852,7 @@ public sealed class TrunkBassDiagnosisEndpointTests
         // must read.
         var versions = new List<ConfigVersion> { raw };
         bool hasCurrent = currentSubGainDb is not null || currentVersionTweeterDelayMs is not null ||
-                          subPeq is not null || rightMidbassPeq is not null;
+                          subPeq is not null || rightMidbassPeq is not null || configureCurrent is not null;
         if (hasCurrent)
         {
             var tunedConfigs = channels
@@ -663,6 +871,7 @@ public sealed class TrunkBassDiagnosisEndpointTests
                         : channel.ChannelId == "mb-r"
                             ? rightMidbassPeq ?? DeclaredPeqBank.ConfirmedEmpty
                             : DeclaredPeqBank.ConfirmedEmpty))
+                .Select(config => configureCurrent?.Invoke(config) ?? config)
                 .ToArray();
             versions.Add(new ConfigVersion(
                 "v1", 1, ConfigKind.Manual, DateTimeOffset.UtcNow, "v1", null, Array.AsReadOnly(tunedConfigs)));

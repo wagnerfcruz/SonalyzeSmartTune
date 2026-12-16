@@ -42,7 +42,7 @@ public static class WizardSheetEvaluation
         WayPlant Simulated(WizardWay way, string point, int omitTicks)
         {
             var row = rows[way.ChannelId];
-            double reference = (way.Role == ChannelRole.Subwoofer ? row.LowPass : row.HighPass ?? row.LowPass)?.FrequencyHz ?? 0;
+            double reference = WizardLevels.RotationReferenceOf(row.HighPass, row.LowPass, way.Role);
             var chain = new ChannelChain(row.HighPass, row.LowPass, row.PeqBank, row.Invert, row.GainDb,
                 row.DelayMs - grid.DelayMs(omitTicks), row.RotationDegrees, reference, row.AllPass);
             var plant = WizardChains.Simulate(way.Measurements[point].Spectra[band], chain, profile);
@@ -85,7 +85,10 @@ public static class WizardSheetEvaluation
             [nameof(SumKind.SubMidbassLeft)] = Ids(w => w.Role == ChannelRole.Subwoofer || w.Role == ChannelRole.Midbass && w.Side == ChannelSide.Left),
             [nameof(SumKind.SubMidbassRight)] = Ids(w => w.Role == ChannelRole.Subwoofer || w.Role == ChannelRole.Midbass && w.Side == ChannelSide.Right),
             [nameof(SumKind.FrontLeftRight)] = Ids(w => w.Role is not (ChannelRole.Rear or ChannelRole.Subwoofer)),
-            [nameof(SumKind.System)] = Ids(_ => true)
+            // The system's sum is the front block plus the subwoofer — the same composition MembersOf(SumKind.System) states
+            // (Req. 16.5, 23.5). Including the rear fill here made the sheet's "System" group hold channels the verification
+            // never sums, so a rear channel's level could move a group the user compares against the front stage.
+            [nameof(SumKind.System)] = Ids(w => w.Role != ChannelRole.Rear)
         };
     }
 }

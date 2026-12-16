@@ -258,6 +258,43 @@ public sealed class DisplayCurvePropertyTests
             new(25.0, 180.0)
         ];
         Assert.Equal(2, DisplayCurveBuilder.WrapWithBreaks(atTheLimit).Count);
+
+        // The deterministic case the old oracle missed: 10° and 370° wrap to the same 10°, so comparing the wrapped
+        // values finds nothing, yet the unwrapped phase crossed the cut. The independent oracle must agree with the
+        // builder here — it used to predict zero breaks and now predicts one.
+        CurveValue[] sameWrappedValue =
+        [
+            new(20.0, 10.0),
+            new(25.0, 370.0)
+        ];
+        Assert.Equal(1, CountWraps(sameWrappedValue));
+        Assert.Equal(3, DisplayCurveBuilder.WrapWithBreaks(sameWrappedValue).Count);
+    }
+
+    // Feature: car-audio-alignment-wizard, Property 7: Quebras de embrulho no backend
+    // **Validates: Requirements 5.4**
+    // The oracle and the production code read the same five pairs, so a divergence in either direction shows up here
+    // rather than only inside a random draw.
+    [Fact]
+    public void TheOracleAndTheBuilderAgreeOnTheBoundaryPairs()
+    {
+        double justAboveMinusHalfATurn = Math.BitIncrement(-180.0);
+        (string Name, CurveValue[] Pair, int Expected)[] cases =
+        [
+            ("0° → 180°", [new(20.0, 0.0), new(25.0, 180.0)], 0),
+            ("180° → 181°", [new(20.0, 180.0), new(25.0, 181.0)], 1),
+            ("10° → 370°", [new(20.0, 10.0), new(25.0, 370.0)], 1),
+            ("370° → 10°", [new(20.0, 370.0), new(25.0, 10.0)], 1),
+            ("−180⁺° → −179°", [new(20.0, justAboveMinusHalfATurn), new(25.0, -179.0)], 0)
+        ];
+
+        foreach ((string name, CurveValue[] pair, int expected) in cases)
+        {
+            Assert.Equal(expected, CountWraps(pair));
+
+            IReadOnlyList<CurveValue> wrapped = DisplayCurveBuilder.WrapWithBreaks(pair);
+            Assert.Equal(pair.Length + expected, wrapped.Count);
+        }
     }
 
     // Feature: car-audio-alignment-wizard, Property 8: Group delay de atraso puro
@@ -600,8 +637,8 @@ public sealed class DisplayCurvePropertyTests
             double low = Math.Sqrt(grid[band - 1] * grid[band]);
             double high = Math.Sqrt(grid[band] * grid[band + 1]);
 
-            double rmsSum = 0.0;
-            Complex vectorSum = Complex.Zero;
+            double rmsPowerSum = 0.0;
+            double vectorPowerSum = 0.0;
             int valid = 0;
             for (int bin = 1; bin < spectra[0].Length / 2; bin++)
             {
@@ -625,12 +662,10 @@ public sealed class DisplayCurvePropertyTests
                     continue;
                 }
 
-                // Each bin contributes its own reading; the cell is the mean of those readings.
-                rmsSum += 10.0 * Math.Log10(meanPower);
+                // The cell aggregates the bins in power and only then reads decibels (Req. 5.11).
+                rmsPowerSum += meanPower;
                 Complex meanResponse = sum / spectra.Count;
-                vectorSum += meanResponse.Magnitude > 0.0
-                    ? new Complex(20.0 * Math.Log10(meanResponse.Magnitude), 0.0)
-                    : new Complex(-400.0, 0.0);
+                vectorPowerSum += meanResponse.Magnitude * meanResponse.Magnitude;
                 valid++;
             }
 
@@ -640,8 +675,8 @@ public sealed class DisplayCurvePropertyTests
                 continue;
             }
 
-            double expectedRms = rmsSum / valid;
-            double expectedVector = vectorSum.Real / valid;
+            double expectedRms = 10.0 * Math.Log10(rmsPowerSum / valid);
+            double expectedVector = 10.0 * Math.Log10(vectorPowerSum / valid);
 
             CurveValue rms = average.Rms[band];
             CurveValue vector = average.Vectorial[band];
@@ -707,31 +742,66 @@ public sealed class DisplayCurvePropertyTests
         return points;
     }
 
-    // Independent oracle for the wrap count: a wrap is a pair of neighbouring non-null points more than 180° apart once
-    // the first value is brought into (−180°, 180°]. Written here rather than read from the builder, so the count does
-    // not come from the code under test.
+    // Independent oracle for the wrap count, written here without calling any production helper. A break is drawn
+    // between two neighbouring non-null points when either of two things holds, and each pair counts at most once:
+    //   1. a branch cut c = 180 + 360k lies in [min(a, b), max(a, b)) — the unwrapped phase changed turns between them,
+    //      including the case where both wrapped values coincide, as 10° and 370° do;
+    //   2. the segment as drawn would jump more than 180°, the protection that keeps a steep stretch from being drawn as
+    //      a straight line across the chart.
+    // The cut is compared with the original phases, so 0° → 180° (which ends exactly on the cut) counts nothing while
+    // 180° → 181° counts one. A null in the input interrupts the comparison.
     private static int CountWraps(IReadOnlyList<CurveValue> curve)
     {
         int wraps = 0;
-        double? previous = null;
+        double? previousUnwrapped = null;
+        double? previousWrapped = null;
         foreach (CurveValue point in curve)
         {
             if (!point.HasValue)
             {
-                previous = null;
+                previousUnwrapped = null;
+                previousWrapped = null;
                 continue;
             }
 
-            double value = WrapIntoHalfTurn(point.Y!.Value);
-            if (previous is { } before && Math.Abs(value - before) > 180.0)
+            double unwrapped = point.Y!.Value;
+            double wrapped = WrapIntoHalfTurn(unwrapped);
+            if (previousUnwrapped is { } beforeUnwrapped && previousWrapped is { } beforeWrapped)
             {
-                wraps++;
+                bool crossedTheCut = CrossesACut(beforeUnwrapped, unwrapped);
+                bool segmentWouldJump = Math.Abs(wrapped - beforeWrapped) > 180.0;
+                if (crossedTheCut || segmentWouldJump)
+                {
+                    wraps++;
+                }
             }
 
-            previous = value;
+            previousUnwrapped = unwrapped;
+            previousWrapped = wrapped;
         }
 
         return wraps;
+    }
+
+    // True when some cut 180 + 360k lies in [min(a, b), max(a, b)): a cut exactly at the lower end is crossed, one
+    // exactly at the upper end is not, which is the (−180°, 180°] convention of the wrapped curve.
+    private static bool CrossesACut(double first, double second)
+    {
+        double low = Math.Min(first, second);
+        double high = Math.Max(first, second);
+        if (!(high > low))
+        {
+            return false;
+        }
+
+        // The first cut at or above the lower end, then compared with the exclusive upper one.
+        double cut = 360.0 * Math.Floor(low / 360.0) + 180.0;
+        if (cut < low)
+        {
+            cut += 360.0;
+        }
+
+        return cut < high;
     }
 
     private static double WrapIntoHalfTurn(double degrees)

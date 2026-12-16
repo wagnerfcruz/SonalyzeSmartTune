@@ -80,7 +80,8 @@ public static partial class CauseSearch
         DeviceProfile profile,
         IReadOnlyList<ChannelPlant> plants,
         IReadOnlyList<CauseTarget> targets,
-        (string? ChannelId, Func<ChannelChain, ChannelChain> Change)? override1)
+        (string? ChannelId, Func<ChannelChain, ChannelChain> Change)? override1,
+        double frameworkDb = VerificationErrorReader.FrameworkFloorDb)
     {
         double squared = 0.0;
         double ratio = 0.0;
@@ -109,7 +110,7 @@ public static partial class CauseSearch
             foreach (JunctionClass junction in target.Bands)
             {
                 (double low, double high) = VerificationTolerances.BandOf(junction);
-                if (!TryBand(sum.Spectrum, target.Measured, junction, out double bandSquared, out double bandRatio, out int bandBins))
+                if (!TryBand(sum.Spectrum, target.Measured, junction, frameworkDb, out double bandSquared, out double bandRatio, out int bandBins))
                 {
                     continue;
                 }
@@ -132,13 +133,14 @@ public static partial class CauseSearch
         PointSpectrum predicted,
         PointSpectrum measured,
         JunctionClass junction,
+        double frameworkDb,
         out double squaredDb,
         out double squaredRatio,
         out int bins)
     {
         (double low, double high) = VerificationTolerances.BandOf(junction);
-        (squaredDb, bins) = VerificationErrorReader.MagnitudeRatios(predicted, measured, low, high);
-        (squaredRatio, _) = VerificationErrorReader.ComplexRatios(predicted, measured, low, high);
+        (squaredDb, bins) = VerificationErrorReader.MagnitudeRatios(predicted, measured, low, high, frameworkDb);
+        (squaredRatio, _) = VerificationErrorReader.ComplexRatios(predicted, measured, low, high, frameworkDb);
         return bins >= VerificationTolerances.MinimumBins;
     }
     // ---------------------------------------------------------------------------------------------------------------
@@ -170,10 +172,16 @@ public static partial class CauseSearch
     }
 
     /// <summary>
-    /// The value with its last two digits swapped, when that yields a different number: 1.38 → 1.83, 250 → 205. Null when the
-    /// value has fewer than two digits to swap.
+    /// The value with its last two digits swapped, when that yields a different number: 1.38 → 1.83, 1.20 → 2.10,
+    /// 250 → 205. Null when the value has fewer than two digits to swap.
     /// </summary>
     /// <param name="value">The value to swap.</param>
+    /// <remarks>
+    /// The swap is done on the value's NATURAL decimal representation, not on a fixed hundredths scale: multiplying by 100
+    /// first turned 250 into 25000 and swapped the two zeros of the padding, so a whole-hertz crossover typo was never
+    /// generated at all. The digits are read from the shortest round-trip text, the last two are exchanged, and the result is
+    /// parsed back — so 250 → 205, 1.38 → 1.83 and 1.20 → 2.10 all fall out of the same rule.
+    /// </remarks>
     internal static double? DigitSwap(double value)
     {
         if (!double.IsFinite(value))
@@ -181,20 +189,37 @@ public static partial class CauseSearch
             return null;
         }
 
-        int hundredths = (int)Math.Round(Math.Abs(value) * 100.0);
-        if (hundredths < 10)
+        double magnitude = Math.Abs(value);
+        string text = magnitude.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        if (text.Contains('E', StringComparison.OrdinalIgnoreCase))
+        {
+            // A value written in exponent form has no natural digit string to swap; the typo search simply skips it.
+            return null;
+        }
+
+        int dot = text.IndexOf('.', StringComparison.Ordinal);
+        string digits = dot < 0 ? text : text.Remove(dot, 1);
+        if (digits.Length < 2)
         {
             return null;
         }
 
-        int last = hundredths % 10;
-        int previous = hundredths / 10 % 10;
+        char last = digits[^1];
+        char previous = digits[^2];
         if (last == previous)
         {
             return null;
         }
 
-        int swapped = hundredths - (previous * 10 + last) + (last * 10 + previous);
-        return swapped / 100.0;
+        string swappedDigits = digits[..^2] + last + previous;
+        string swappedText = dot < 0
+            ? swappedDigits
+            : swappedDigits.Insert(dot, ".");
+
+        return double.TryParse(
+            swappedText, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out double swapped) && double.IsFinite(swapped)
+                ? swapped
+                : null;
     }
 }

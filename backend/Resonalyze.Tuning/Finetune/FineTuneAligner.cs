@@ -300,18 +300,22 @@ public static class FineTuneAligner
             return Array.Empty<int>();
         }
 
-        double periodMs = 1000.0 / crossingHz;
-        int periodTicks = grid.ToDelayTicks(periodMs);
-        if (periodTicks <= 0)
-        {
-            return Array.Empty<int>();
-        }
-
+        // Each mark is n cycles quantized ONCE, not the period quantized and then multiplied: at 120 Hz the period is
+        // 8,3333 ms, which the 0,01 ms grid rounds to 833 ticks, and two cycles of that are 1666 — a tick short of the
+        // 1667 the two cycles really are. The error grows with n, so the labels would drift off the nulls they name.
         var marks = new List<int>();
         for (int cycles = 1; ; cycles++)
         {
-            int above = referenceTicks + cycles * periodTicks;
-            int below = referenceTicks - cycles * periodTicks;
+            int offset = grid.ToDelayTicks(cycles * 1000.0 / crossingHz);
+            if (offset <= 0)
+            {
+                // A crossing so high that a cycle is below one device tick has no mark to land on; stopping here keeps the
+                // loop from adding the reference itself forever.
+                break;
+            }
+
+            int above = referenceTicks + offset;
+            int below = referenceTicks - offset;
             bool any = false;
             if (above <= grid.MaxDelayTicks)
             {

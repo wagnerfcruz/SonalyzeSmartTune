@@ -98,13 +98,19 @@ public sealed record DiagnosisFinding(
 /// <param name="FrontShiftMs">The front's delay relative to the sub, in ms; the sub sits at 0.</param>
 /// <param name="WorstWidthOct">The worst-case Largura_30, in octaves; NaN when it was not read.</param>
 /// <param name="CrossingHz">The measured acoustic crossing, in Hz; NaN when the ways do not cross.</param>
-public sealed record DiagnosisCandidate(double FrontShiftMs, double WorstWidthOct, double CrossingHz)
+/// <param name="SubInvert">The polarity the subwoofer is dialled with on this configuration. Two configurations of
+/// OPPOSITE polarity are not one cycle apart: their sums differ by 180°, and a delay that closes a whole period between
+/// them says nothing about the car (Req. 14.5). A caller that does not state it is read as non-inverted, which is the
+/// sheet's own default.</param>
+public sealed record DiagnosisCandidate(
+    double FrontShiftMs, double WorstWidthOct, double CrossingHz, bool SubInvert = false)
 {
     /// <summary>The view of a solved candidate.</summary>
     public static DiagnosisCandidate From(SubCandidate candidate)
     {
         ArgumentNullException.ThrowIfNull(candidate);
-        return new DiagnosisCandidate(candidate.FrontShiftMs, candidate.WorstWidthOct, candidate.CrossingHz);
+        return new DiagnosisCandidate(
+            candidate.FrontShiftMs, candidate.WorstWidthOct, candidate.CrossingHz, candidate.SubInvert);
     }
 }
 
@@ -119,11 +125,19 @@ public sealed record DiagnosisCandidate(double FrontShiftMs, double WorstWidthOc
 /// <param name="SubsonicSlopeDbPerOctave">The slope the detector measured between 12 and 20 Hz, in dB/oct; null when unread.</param>
 /// <param name="ResidualGroupDelayMs">The residual group delay of the worst side, in ms; NaN when unavailable (Req. 19.14).</param>
 /// <param name="ResidualGroupDelayReason">Why the residual group delay is unavailable, in Portuguese; null when it is.</param>
+/// <param name="MaxDelayMs">The profile's delay ceiling, in ms; null when the caller has no profile. With
+/// <paramref name="FrontDelayMs"/> it gives the DSP's spare delay — the budget a delay action spends, which is a different
+/// number from the junction's residual group delay.</param>
+/// <param name="FrontDelayMs">The delay the front's channels already dial, in ms; null when unknown.</param>
 /// <param name="MidbassRawDb">The midbass's RAW response, before its own filters, on the bass grid, in dB.</param>
 /// <param name="TargetDb">The target curve on the same grid, in dB; null where it has no value.</param>
 /// <param name="MidbassFilteredDb">The midbass's response through the chain the configuration dials, on the same grid, in
 /// dB; null where it has no value. The 130–250 Hz check reads this, never the raw response.</param>
 /// <param name="Location">Whether the frontal localization is a prediction or is confirmed by listening (Req. 19.14).</param>
+/// <param name="MidbassHighPassOnlyDb">The midbass's response through its HIGH-PASS alone, without the candidate's low-pass,
+/// on the same grid. The 130–250 Hz check reads this when it is supplied: the low-pass's own skirt is the crossover doing
+/// its job, not a cut, and charging it to the warning made a valid LR24 at 250 Hz look like a gutted midbass. Null falls back
+/// to <paramref name="MidbassFilteredDb"/>, which is the old behaviour for a caller that has only the full chain.</param>
 public sealed record DiagnosisInputs(
     DiagnosisCandidate? Current,
     DiagnosisCandidate? Best,
@@ -137,7 +151,10 @@ public sealed record DiagnosisInputs(
     IReadOnlyList<CurveValue> MidbassRawDb,
     IReadOnlyList<double?> TargetDb,
     IReadOnlyList<CurveValue> MidbassFilteredDb,
-    DiagnosisLocation Location = DiagnosisLocation.Undetermined);
+    DiagnosisLocation Location = DiagnosisLocation.Undetermined,
+    double? MaxDelayMs = null,
+    double? FrontDelayMs = null,
+    IReadOnlyList<CurveValue>? MidbassHighPassOnlyDb = null);
 
 /// <summary>
 /// The trunk-bass diagnosis (Diagnóstico_Grave_Traseiro, Req. 19, design C6): it runs the nine checks of Req. 19.1 over the
@@ -251,12 +268,26 @@ public static class TrunkBassDiagnosis
         var findings = new List<DiagnosisFinding>(9);
         var log = new CheckLog();
 
-        // Req. 19.14: the residual delay available to the front, reported whatever the checks find, because it is the
-        // budget every delay action below spends from.
-        string residual = inputs.ResidualGroupDelayReason is { } reason && reason.Length > 0
-            ? $"atraso residual indisponível ({reason})"
-            : $"atraso residual disponível de {PtBr.Number(inputs.ResidualGroupDelayMs, 2)} ms";
+        // Req. 19.14: the residual group delay of the junction, reported whatever the checks find. It is a MEASUREMENT of
+        // the phase at the crossing — not the DSP's spare delay — so it is never printed as a budget the front could spend.
+        // An unavailable reading is stated as such; a NaN never reaches the text as "NaN ms".
+        string residual = double.IsFinite(inputs.ResidualGroupDelayMs)
+            ? $"atraso de grupo residual da junção de {PtBr.Number(inputs.ResidualGroupDelayMs, 2)} ms"
+            : inputs.ResidualGroupDelayReason is { Length: > 0 } reason
+                ? $"atraso de grupo residual da junção indisponível ({reason})"
+                : "atraso de grupo residual da junção indisponível";
         log.Verified.Add(residual);
+
+        // The DSP's own spare delay is a DIFFERENT number — the ceiling minus the front's current delay — and it is the one
+        // a delay action spends. It is reported separately, and only when the caller supplied both halves.
+        if (inputs.MaxDelayMs is { } ceiling && inputs.FrontDelayMs is { } front)
+        {
+            double slack = ceiling - front;
+            log.Verified.Add(double.IsFinite(slack)
+                ? $"folga de delay no DSP de {PtBr.Number(Math.Max(0.0, slack), 2)} ms " +
+                  $"(teto de {PtBr.Number(ceiling, 2)} ms menos {PtBr.Number(front, 2)} ms já usados pela frente)"
+                : "folga de delay no DSP indisponível");
+        }
 
         CheckSubsonic(inputs, findings, log);
         CheckCycleSkip(inputs, findings, log);
@@ -287,10 +318,12 @@ public static class TrunkBassDiagnosis
             else
             {
                 // Req. 19.11: even the clean case carries a number to act on — the number of checks that really ran, and
-                // the residual delay the front still has, which is the budget every delay action would spend from.
-                string budget = double.IsFinite(inputs.ResidualGroupDelayMs)
-                    ? $"com o atraso residual de {PtBr.Number(inputs.ResidualGroupDelayMs, 2)} ms ainda disponível para a frente"
-                    : "sem atraso residual medido para a frente";
+                // the DSP's spare delay, which is the budget every delay action would spend from. The junction's residual
+                // group delay is a measurement of the phase, not a budget, so it is never offered as one.
+                string budget = inputs.MaxDelayMs is { } maxDelay && inputs.FrontDelayMs is { } frontDelay &&
+                                double.IsFinite(maxDelay - frontDelay)
+                    ? $"com {PtBr.Number(Math.Max(0.0, maxDelay - frontDelay), 2)} ms de folga de delay no DSP para a frente"
+                    : "sem folga de delay medida no DSP para a frente";
                 findings.Add(DiagnosisFinding.WithoutHarmonics(
                     DiagnosisCause.NoCauseFound,
                     Priorities[DiagnosisCause.NoCauseFound],
@@ -371,18 +404,34 @@ public static class TrunkBassDiagnosis
             return;
         }
 
+        // The period a cycle is counted in is the LEADER's own measured crossing — the candidate the label is stated
+        // against — never the current configuration's. The two configurations cross at different frequencies, and dividing
+        // the same delay by the current one's period labels a car that is not the one being compared: a leader crossing at
+        // 80 Hz (12.5 ms per cycle) against a current one at 50 Hz turns a whole cycle into 0.63 of one and the finding
+        // disappears.
         if (!double.IsFinite(current.FrontShiftMs) || !double.IsFinite(best.FrontShiftMs) ||
-            !double.IsFinite(current.CrossingHz))
+            !double.IsFinite(best.CrossingHz))
         {
             return;
         }
 
         log.Read++;
 
+        // Two configurations of OPPOSITE polarity are not one cycle apart: their sums differ by 180°, and a delay that
+        // closes a whole period between them is a comparison of two different junctions. There is no label at all in that
+        // case, not even "no cycle skip" — the check was not applicable.
+        if (current.SubInvert != best.SubInvert)
+        {
+            log.Verified.Add(
+                "a polaridade do subwoofer difere entre a configuração atual e o melhor candidato, então o salto de ciclo " +
+                "não é comparável");
+            return;
+        }
+
         // Δτ = τ_atual − τ_melhor, in the design's own sense: a NEGATIVE difference means the current front is EARLIER than
         // the best one, so its sub is LATE (Req. 14.5).
         double deltaMs = current.FrontShiftMs - best.FrontShiftMs;
-        CycleSkip skip = SubIntegrationSolver.LabelCycleSkipAt(deltaMs, current.CrossingHz);
+        CycleSkip skip = SubIntegrationSolver.LabelCycleSkipAt(deltaMs, best.CrossingHz);
         if (!skip.IsCycleSkip)
         {
             log.Verified.Add($"o atraso da frente atual difere do melhor candidato em {PtBr.Number(deltaMs, 2)} ms, " +
@@ -410,8 +459,8 @@ public static class TrunkBassDiagnosis
             Priorities[DiagnosisCause.CycleSkip],
             Severity(Math.Abs(deltaMs), 1.0),
             $"A configuração atual está a {PtBr.Number(skip.Cycles)} ciclo(s) do melhor candidato.",
-            $"Na frequência de cruzamento de {PtBr.Number(current.CrossingHz)} Hz, o período de um ciclo é de " +
-            $"{PtBr.Number(1000.0 / current.CrossingHz, 2)} ms e a diferença de atraso é de {PtBr.Number(deltaMs, 2)} ms: " +
+            $"Na frequência de cruzamento do melhor candidato, de {PtBr.Number(best.CrossingHz)} Hz, o período de um ciclo " +
+            $"é de {PtBr.Number(1000.0 / best.CrossingHz, 2)} ms e a diferença de atraso é de {PtBr.Number(deltaMs, 2)} ms: " +
             $"{direction} em relação ao melhor candidato.",
             action));
     }
@@ -737,10 +786,16 @@ public static class TrunkBassDiagnosis
 
     private static void CheckMidbassCut(DiagnosisInputs inputs, List<DiagnosisFinding> findings, CheckLog log)
     {
-        // Req. 19.9: the FILTERED midbass, through the chain the configuration dials, more than 3 dB below the levelled
-        // target between 130 and 250 Hz. This is the cut the DSP itself applies, not a driver that cannot reach the band.
+        // Req. 19.9: the FILTERED midbass, through the chain the configuration dials, more than 3 dB below the levelled target
+        // between 130 and 250 Hz. This is the cut the DSP itself applies, not a driver that cannot reach the band.
+        //
+        // The reading is taken WITHOUT the candidate's low-pass when the caller supplied that response: the low-pass's own
+        // skirt (an LR24 at 250 Hz is −3 dB at 250 Hz and −12 dB at 183 Hz by design) is the crossover doing its job, and
+        // charging it to this check made a perfectly valid crossover read as a gutted midbass. The full filtered response is
+        // still what the other readings use.
+        IReadOnlyList<CurveValue> cutResponse = inputs.MidbassHighPassOnlyDb ?? inputs.MidbassFilteredDb;
         ThirdOctaveReading reading = WorstThirdOctaveDeficit(
-            inputs.MidbassFilteredDb, inputs.TargetDb, MidbassCutBand, LevellingBand, MidbassCutLimitDb);
+            cutResponse, inputs.TargetDb, MidbassCutBand, LevellingBand, MidbassCutLimitDb);
 
         // Same rule as the raw check: a comparison that never happened is neither a pass nor a read (Req. 19.13).
         if (reading.BandsCompared == 0)
@@ -790,11 +845,13 @@ public static class TrunkBassDiagnosis
             return null;
         }
 
-        return targetDb.Value + LevellingOffsetDb(response, target, LevellingBand);
+        double offset = LevellingOffsetDb(response, target, LevellingBand);
+        return double.IsFinite(offset) ? targetDb.Value + offset : null;
     }
 
     /// <summary>
-    /// The offset between the response and the target over the levelling band, in dB; 0 without data. The band's own median
+    /// The offset between the response and the target over the levelling band, in dB; NaN when the band carries no finite
+    /// reading — an unmeasured level is never a 0 dB one. The band's own median
     /// is the reference UNLESS the band sits entirely on a ramp — a midbass low-passed at 250 Hz has nothing flat between
     /// 300 Hz and 3 kHz, and levelling on that ramp's median reads the ramp itself as a cut. When no bin of the band comes
     /// within <see cref="PlateauToleranceDb"/> of the response's own plateau, the plateau is the passband the driver really
@@ -827,15 +884,24 @@ public static class TrunkBassDiagnosis
             }
         }
 
+        // Not a single bin of the levelling band carries a finite reading: the offset was not measured, and returning 0 dB
+        // would level the whole comparison against a level the capture never had. NaN says "unavailable", and it reaches
+        // the sub-level reading as such — the excess is then null instead of a number levelled against nothing (Req. 19.4).
         if (offsets.Count == 0 || whole.Count == 0)
         {
-            return 0.0;
+            return double.NaN;
         }
 
         // The plateau: the response's own passband level, read as a high percentile so a single peak does not set it.
         var sorted = whole.ToArray();
         Array.Sort(sorted);
         double plateau = sorted[(int)Math.Min(sorted.Length - 1, Math.Floor(sorted.Length * 0.9))];
+
+        // The band's own level is used only when some bin of it really reaches the plateau. The MAXIMUM is what tests that,
+        // not the median: a narrow PEQ cut inside the band drags the median down while the rest of the band is untouched, and
+        // reading that as "the band is on a ramp" would level the whole comparison against the cut and hide it — the sub-level
+        // check would then stop seeing a cut the user dialled. A band that really sits on a low-pass's ramp has no bin near
+        // the plateau at all, which is the case this guard exists for.
         double bandMax = double.NegativeInfinity;
         foreach (double offset in offsets)
         {
@@ -931,6 +997,13 @@ public static class TrunkBassDiagnosis
         }
 
         double offset = LevellingOffsetDb(response, target, levelling);
+        if (!double.IsFinite(offset))
+        {
+            // The levelling band carries no reading, so nothing in this band can be compared against a level: the check was
+            // not performed, and it says so instead of reporting every band as inside the limit.
+            return default;
+        }
+
         int compared = 0;
         bool hasDeficit = false;
         double worst = 0.0;

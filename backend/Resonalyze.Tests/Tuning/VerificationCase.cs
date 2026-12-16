@@ -54,7 +54,7 @@ internal static class VerificationCase
             ArrivalMs: way.ArrivalMs,
             BufferDelaySamples: bufferDelaySamples,
             NoiseAmplitude: 0.0));
-        var service = new NativeCaptureService(backend);
+        var service = new NativeCaptureService(backend, FakeAudioDeviceProbe.TwoInTwoOut());
 
         NativeCaptureResult result = await service.CaptureAsync(
             new NativeCaptureRequest(

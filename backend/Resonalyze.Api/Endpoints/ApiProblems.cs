@@ -26,4 +26,18 @@ public static class ApiProblems
                 [CodeKey] = code,
                 [MessageKey] = message
             });
+
+    /// <summary>
+    /// The problem a refused capture answers with: the status, the stable code and the reason the service already carries.
+    /// Every endpoint that runs a capture maps it through here, so the busy refusal, an invalid channel and a hardware
+    /// failure read the same on <c>/api/measure</c> and on <c>/api/fingerprint/measure</c> instead of one of them guessing
+    /// from an exception message the audio layer no longer throws.
+    /// </summary>
+    /// <param name="refusal">The refusal the capture service raised.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="refusal"/> is null.</exception>
+    public static ProblemHttpResult FromCapture(Services.CaptureException refusal)
+    {
+        ArgumentNullException.ThrowIfNull(refusal);
+        return Create(refusal.StatusCode, refusal.Title, refusal.Code, refusal.Message);
+    }
 }

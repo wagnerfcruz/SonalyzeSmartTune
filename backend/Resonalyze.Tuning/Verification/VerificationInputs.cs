@@ -17,6 +17,12 @@ namespace Resonalyze.Tuning.Verification;
 /// <param name="TargetSumIds">
 /// The captures the user asked to verify, by id; null or empty verifies every verification sum of the round.
 /// </param>
+/// <param name="PlantRoundId">
+/// The round the PLANTS are read from: the acquisition round, whose individual captures measured the cabin before the
+/// sheet was applied. Null means the verification round itself. The sums always come from
+/// <see cref="VerificationContext.RoundId"/>; a project that applied a sheet records its sums in a new round, and reading
+/// the plants from THAT round would leave the prediction with no cabin at all.
+/// </param>
 /// <param name="FrameworkDb">
 /// The bar, in dB, a measured sum must reach for the comparison to be read at all: a band whose measured level sits this far
 /// below the prediction's peak in its band has no level to compare, and the band is reported as unavailable rather than as a
@@ -30,11 +36,18 @@ public sealed record VerificationInputs(
     Profiles.DeviceProfile Profile,
     IReadOnlyList<VariantDocument> Variants,
     IReadOnlyList<string>? TargetSumIds = null,
-    double FrameworkDb = -120.0)
+    double FrameworkDb = -120.0,
+    string? PlantRoundId = null)
 {
     /// <summary>The car's channels, ordered by id.</summary>
     public IReadOnlyList<ChannelSetup> OrderedChannels =>
         Project.Car.Channels.OrderBy(channel => channel.ChannelId, StringComparer.Ordinal).ToArray();
+
+    /// <summary>
+    /// The round the plants are read from: the acquisition round when the caller names one, otherwise the round the sums
+    /// belong to. The two are the same in a project that has not applied a sheet yet.
+    /// </summary>
+    public string PlantRound => string.IsNullOrWhiteSpace(PlantRoundId) ? Context.RoundId : PlantRoundId;
 
     /// <summary>The applied settings of <paramref name="channelId"/>; null when the version says nothing about it.</summary>
     public ChannelConfig? AppliedConfig(string channelId) =>

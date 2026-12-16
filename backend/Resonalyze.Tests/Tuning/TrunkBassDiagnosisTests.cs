@@ -238,7 +238,9 @@ public sealed class TrunkBassDiagnosisTests
             subLevelOverTargetDb: 0.5,
             subsonicSlope: 6.0,
             midbassRaw: Curve(_ => 0.0),
-            midbassFiltered: Curve(_ => 0.0));
+            midbassFiltered: Curve(_ => 0.0),
+            maxDelayMs: 20.0,
+            frontDelayMs: 3.5);
 
         IReadOnlyList<DiagnosisFinding> findings = TrunkBassDiagnosis.Run(inputs);
 
@@ -251,9 +253,10 @@ public sealed class TrunkBassDiagnosisTests
         Assert.Contains("0,5 dB", only.Detail);
         Assert.Contains("6,0 dB/oct", only.Detail);
         Assert.Contains("-30,0 dB", only.Detail);
-        Assert.Contains("atraso residual disponível de 3,50 ms", only.Detail);
-        // Even the clean case carries a number to act on (Req. 19.11).
-        Assert.Contains("3,50 ms", only.Action);
+        Assert.Contains("atraso de grupo residual da junção de 3,50 ms", only.Detail);
+        // Even the clean case carries a number to act on (Req. 19.11): the DSP's spare delay, which is the budget a delay
+        // action would spend from — a different number from the junction's residual group delay, which is a phase reading.
+        Assert.Contains("folga de delay no DSP", only.Action);
     }
 
     [Fact]
@@ -273,8 +276,8 @@ public sealed class TrunkBassDiagnosisTests
         DiagnosisInputs available = Inputs(residualMs: 4.25);
         DiagnosisInputs unavailable = Inputs(residualMs: double.NaN, residualReason: "a fase não sustentou a leitura");
 
-        Assert.Contains("atraso residual disponível de 4,25 ms", Top(available).Detail);
-        Assert.Contains("atraso residual indisponível", Top(unavailable).Detail);
+        Assert.Contains("atraso de grupo residual da junção de 4,25 ms", Top(available).Detail);
+        Assert.Contains("atraso de grupo residual da junção indisponível", Top(unavailable).Detail);
         Assert.Contains("a fase não sustentou a leitura", Top(unavailable).Detail);
     }
 
@@ -342,7 +345,7 @@ public sealed class TrunkBassDiagnosisTests
         Assert.Equal(DiagnosisCause.NotVerified, only.Cause);
         Assert.DoesNotContain("Nenhuma causa encontrada", only.Title);
         Assert.DoesNotContain("Nada a ajustar", only.Action);
-        Assert.Contains("atraso residual disponível de 2,00 ms", only.Detail);
+        Assert.Contains("atraso de grupo residual da junção de 2,00 ms", only.Detail);
         // Nothing else was verified, so nothing else is claimed.
         Assert.DoesNotContain("Largura_30", only.Detail);
         Assert.DoesNotContain("vazamento", only.Detail);
@@ -361,10 +364,12 @@ public sealed class TrunkBassDiagnosisTests
     public void AMidbassThatWasComparedAndFitsIsACleanRun()
     {
         // The control: the same response, now with a target that covers it. The comparison happens, every band fits, and
-        // the run is a legitimate clean pass that names what it verified.
+        // the run is a legitimate clean pass that names what it verified. The response is finite across the LEVELLING band
+        // too — the offset the comparison is levelled against is read there, and a band with no reading at all leaves the
+        // comparison unavailable rather than levelled against a 0 dB that was never measured.
         DiagnosisInputs inputs = Inputs(
-            midbassRaw: Curve(hz => hz is >= 150.0 and <= 170.0 ? 0.0 : double.NaN),
-            midbassFiltered: Curve(hz => hz is >= 150.0 and <= 170.0 ? 0.0 : double.NaN),
+            midbassRaw: Curve(hz => hz is >= 150.0 and <= 170.0 or >= 300.0 and <= 3_000.0 ? 0.0 : double.NaN),
+            midbassFiltered: Curve(hz => hz is >= 150.0 and <= 170.0 or >= 300.0 and <= 3_000.0 ? 0.0 : double.NaN),
             targetAt: _ => 0.0);
 
         DiagnosisFinding only = Assert.Single(TrunkBassDiagnosis.Run(inputs));
@@ -402,7 +407,7 @@ public sealed class TrunkBassDiagnosisTests
         DiagnosisFinding noCause = Top(clean);
         Assert.Equal(DiagnosisCause.NoCauseFound, noCause.Cause);
         Assert.Contains("1 de 9 verificações concluídas", noCause.Action);
-        Assert.Contains("sem atraso residual medido", noCause.Action);
+        Assert.Contains("sem folga de delay medida no DSP", noCause.Action);
     }
 
     // A response that is finite only around 160 Hz with a target that never covers it: nothing can be compared.
@@ -476,7 +481,9 @@ public sealed class TrunkBassDiagnosisTests
         IReadOnlyList<CurveValue>? midbassRaw = null,
         IReadOnlyList<CurveValue>? midbassFiltered = null,
         DiagnosisLocation location = DiagnosisLocation.Undetermined,
-        Func<double, double?>? targetAt = null)
+        Func<double, double?>? targetAt = null,
+        double? maxDelayMs = null,
+        double? frontDelayMs = null)
     {
         IReadOnlyList<CurveValue> raw = midbassRaw ?? Array.Empty<CurveValue>();
         IReadOnlyList<CurveValue> filtered = midbassFiltered ?? Array.Empty<CurveValue>();
@@ -503,7 +510,9 @@ public sealed class TrunkBassDiagnosisTests
             MidbassRawDb: raw,
             TargetDb: target,
             MidbassFilteredDb: filtered,
-            Location: location);
+            Location: location,
+            MaxDelayMs: maxDelayMs,
+            FrontDelayMs: frontDelayMs);
     }
 
     // A response on a 1/12-octave ladder from 20 Hz to 4 kHz, so the levelling band (300 Hz–3 kHz) and every band the

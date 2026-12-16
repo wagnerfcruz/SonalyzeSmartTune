@@ -715,7 +715,15 @@ namespace Resonalyze.Dsp
 
         /// <summary>Lanczos main-lobe mean over a uniform grid (FFT bins), octave-wide; non-finite samples pass through and
         /// stay out of every mean.</summary>
-        public static List<SignalPoint> SmoothLinear(List<SignalPoint> input, double smoothingOctaves = 1.0 / 6.0)
+        public static List<SignalPoint> SmoothLinear(List<SignalPoint> input, double smoothingOctaves = 1.0 / 6.0) =>
+            SmoothCurve(input, smoothingOctaves, IsLogGrid(input));
+
+        /// <summary>Smooths a display grid. With only two frequencies the caller supplies the log-grid convention;
+        /// for longer grids the spacing distinguishes geometric and non-geometric input.</summary>
+        public static List<SignalPoint> SmoothLogGrid(List<SignalPoint> input, double smoothingOctaves) =>
+            SmoothCurve(input, smoothingOctaves, input.Count == 2 || IsLogGrid(input));
+
+        private static List<SignalPoint> SmoothCurve(List<SignalPoint> input, double smoothingOctaves, bool logGrid)
         {
             if (input.Count < 2)
             {
@@ -728,7 +736,7 @@ namespace Resonalyze.Dsp
                 values[i] = input[i].Y;
             }
 
-            double[] smoothed = SmoothLinearChannels(input, smoothingOctaves, values)[0];
+            double[] smoothed = SmoothChannels(input, smoothingOctaves, logGrid, values)[0];
             var output = new List<SignalPoint>(input.Count);
             for (int i = 0; i < smoothed.Length; i++)
             {
@@ -740,35 +748,76 @@ namespace Resonalyze.Dsp
 
         /// <summary><see cref="SmoothLinear"/> of several value sets on one grid, sharing each kernel.</summary>
         internal static double[][] SmoothLinearChannels(
-            List<SignalPoint> grid, double smoothingOctaves, params double[][] channels)
+            List<SignalPoint> grid, double smoothingOctaves, params double[][] channels) =>
+            SmoothChannels(grid, smoothingOctaves, IsLogGrid(grid), channels);
+
+        private static double[][] SmoothChannels(
+            List<SignalPoint> grid, double smoothingOctaves, bool logGrid, params double[][] channels)
         {
             const double a = 2.0;
             int count = grid.Count;
             double frequencyRatio = Math.Pow(2.0, smoothingOctaves * 0.5);
-            double fStep = grid[1].X - grid[0].X;
+            double firstStep = grid[1].X - grid[0].X;
             var results = new double[channels.Length][];
             for (int channel = 0; channel < channels.Length; channel++)
             {
                 results[channel] = new double[count];
             }
 
+            // On a log grid the width is a fraction of the frequency, so the support is measured in octaves from the
+            // centre and stops exactly at the requested half width: reading a fixed number of bins instead would let
+            // samples beyond the half width reach the centre.
+
             // Indexed by bin distance: the kernel is even.
             double[] weights = new double[64];
             for (int i = 0; i < count; i++)
             {
-                double halfDeltaFrequency = Math.Max(grid[i].X * (frequencyRatio - 1), fStep * a);
-                int win = (int)Math.Max(2, Math.Ceiling(halfDeltaFrequency / fStep));
-                // The kernel stops at the grid's ends and the weight sum renormalises: repeating the last bin for every
-                // virtual bin past the top would weight it up to the whole half-width over near Nyquist.
-                int first = Math.Max(i - win, 0);
-                int last = Math.Min(i + win, count - 1);
+                int first;
+                int last;
+                double kernelStep;
+                if (logGrid)
+                {
+                    double halfWidthOctaves = smoothingOctaves * 0.5;
+                    double octaveStep = Math.Log2(grid[1].X / grid[0].X);
+                    double octaveRatio = Math.Pow(2.0, halfWidthOctaves);
+                    int win = (int)Math.Floor(halfWidthOctaves / octaveStep);
+                    first = i;
+                    while (first > 0 && grid[first - 1].X >= grid[i].X / octaveRatio)
+                    {
+                        first--;
+                    }
+
+                    last = i;
+                    while (last + 1 < count && grid[last + 1].X <= grid[i].X * octaveRatio)
+                    {
+                        last++;
+                    }
+
+                    // The octave distance per tap is constant on a log grid, so the kernel keeps its shape.
+                    kernelStep = win > 0 ? octaveStep / halfWidthOctaves : 1.0;
+                }
+                else
+                {
+                    // The width in Hz is a fraction of the frequency, so the reach in bins follows the grid's own step
+                    // at this point: on a grid whose step grows, reading every bin with the first step would make the
+                    // window far too wide at the top of the band.
+                    double fStep = LocalStep(grid, i, firstStep);
+                    double halfDeltaFrequency = Math.Max(grid[i].X * (frequencyRatio - 1), fStep * a);
+                    int win = (int)Math.Max(2, Math.Ceiling(halfDeltaFrequency / fStep));
+                    // The kernel stops at the grid's ends and the weight sum renormalises: repeating the last bin for
+                    // every virtual bin past the top would weight it up to the whole half-width over near Nyquist.
+                    first = Math.Max(i - win, 0);
+                    last = Math.Min(i + win, count - 1);
+                    kernelStep = fStep / halfDeltaFrequency;
+                }
+
                 int reach = Math.Max(i - first, last - i);
                 if (weights.Length <= reach)
                 {
                     weights = new double[2 * reach + 1];
                 }
 
-                FillLanczos2Weights(weights, reach, fStep / halfDeltaFrequency);
+                FillLanczos2Weights(weights, reach, kernelStep);
                 for (int channel = 0; channel < channels.Length; channel++)
                 {
                     double[] values = channels[channel];
@@ -800,6 +849,47 @@ namespace Resonalyze.Dsp
             }
 
             return results;
+        }
+
+        // True when the grid's steps are the log grid's: each one a fixed ratio over its predecessor, equal to a part in
+        // a million. A uniform grid, the FFT bins the spectrum smoothing reads, is not one.
+        private static bool IsLogGrid(List<SignalPoint> grid)
+        {
+            if (grid.Count < 3 || !(grid[0].X > 0.0))
+            {
+                return false;
+            }
+
+            double ratio = grid[1].X / grid[0].X;
+            if (!(ratio > 1.0) || !double.IsFinite(ratio))
+            {
+                return false;
+            }
+
+            for (int i = 2; i < grid.Count; i++)
+            {
+                if (Math.Abs(grid[i].X / grid[i - 1].X - ratio) > ratio * 1e-6)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // The grid's step around <paramref name="index"/>: half the distance between its two neighbours, or the one-sided
+        // difference at an end. A uniform grid always yields the first step.
+        private static double LocalStep(List<SignalPoint> grid, int index, double firstStep)
+        {
+            double step = index > 0 && index + 1 < grid.Count
+                ? 0.5 * (grid[index + 1].X - grid[index - 1].X)
+                : index > 0
+                    ? grid[index].X - grid[index - 1].X
+                    : index + 1 < grid.Count
+                        ? grid[index + 1].X - grid[index].X
+                        : firstStep;
+
+            return step > 0.0 && double.IsFinite(step) ? step : firstStep;
         }
 
         // LanczosKernel(d * step, 2) for d = 0..reach. With phi = pi x / 2 the kernel is sin^2(phi) cos(phi) / phi^2, and

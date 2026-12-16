@@ -8,7 +8,6 @@ using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Quality;
 using Resonalyze.Tuning.Projects;
-using Resonalyze.Tuning.Quality;
 using HttpJsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
 
 namespace Resonalyze.Api.Endpoints;
@@ -129,6 +128,9 @@ public static class FingerprintEndpoints
 
     /// <summary>Problem code of a capture the quality gates refused.</summary>
     public const string RejectedCaptureCode = "REJECTED_CAPTURE";
+
+    /// <summary>Problem code of a capture taken at another plan entry than the one the fit names.</summary>
+    public const string StepMismatchCode = "FINGERPRINT_STEP_MISMATCH";
 
     /// <summary>The wiring instruction the panel shows (Req. 12.1).</summary>
     public const string Wiring =
@@ -263,13 +265,19 @@ public static class FingerprintEndpoints
         {
             captured = await capture.CaptureAsync(captureRequest, cancellationToken).ConfigureAwait(false);
         }
-        catch (InvalidOperationException exception) when (exception.Message == "CAPTURE_BUSY")
+        catch (CaptureException refusal)
         {
-            return ApiProblems.Create(
-                StatusCodes.Status409Conflict,
-                "Captura em andamento",
-                "CAPTURE_BUSY",
-                "Já existe uma captura em andamento. Aguarde o sweep terminar antes de medir outra configuração.");
+            // The capture's own contract, mapped exactly as /api/measure maps it: the busy gate is a 409 with its code, an
+            // invalid channel a 400, and the hardware a 502. The old route caught the audio layer's bare
+            // InvalidOperationException("CAPTURE_BUSY"), which the service has not thrown since it started refusing with
+            // CaptureException — so a fingerprint measured during another sweep was reported as a hardware failure.
+            return ApiProblems.FromCapture(refusal);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The client's own cancellation is not a refusal of the capture: it propagates untouched, and the gate was
+            // already released by the service's finally, so the next capture can start.
+            throw;
         }
 
         QualityVerdict verdict = QualityGates.Evaluate(
@@ -378,6 +386,19 @@ public static class FingerprintEndpoints
                     "Captura reprovada",
                     RejectedCaptureCode,
                     $"A captura '{record.Id}' foi reprovada e não pode verificar um fato: {reason}");
+            }
+
+            // The capture records the plan entry it was taken at, and the fit must name THAT entry: a 90° capture sent as
+            // the 180° step would verify the rotation law with the wrong measurement and approve a fact the device does
+            // not have. The mismatch is refused before the profile is touched.
+            if (!string.Equals(record.PointId, entry.StepId, StringComparison.Ordinal))
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "Captura de outra configuração",
+                    StepMismatchCode,
+                    $"A captura '{record.Id}' foi medida na configuração '{record.PointId}' e não pode verificar a " +
+                    $"configuração '{entry.StepId}'. Envie cada captura com a configuração em que ela foi medida.");
             }
 
             captures.Add(new FingerprintCapture(

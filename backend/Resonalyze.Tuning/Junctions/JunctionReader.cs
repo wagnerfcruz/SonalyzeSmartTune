@@ -227,21 +227,35 @@ public static class JunctionReader
             // Choosing per bin would let the 1/6-octave average straddle the transition, where the two windows disagree.
             bool shortWindow = UsesShortWindow(junctionClass);
             (Complex[] window, int start) = Window(ir, sampleRateHz, peak, shortWindow);
+            // No bin AT or ABOVE Nyquist is published: at f = rate/2 the transform degenerates to a real alternating sum
+            // with no phase, and past it the bin is an alias of a lower frequency. A 32 kHz capture therefore ends its
+            // reading at 16 kHz, whatever the class's own grid reaches.
+            double nyquist = sampleRateHz / 2.0;
             for (int i = 0; i < grid.Length; i++)
             {
-                raw[i] = Transform(window, sampleRateHz, grid[i], start);
+                raw[i] = grid[i] < nyquist ? Transform(window, sampleRateHz, grid[i], start) : null;
             }
         }
 
         return raw;
     }
 
-    // The published reading: the class's grid with the raw bins averaged over the 1/6-octave window.
+    // The published reading: the class's grid with the raw bins averaged over the 1/6-octave window. A centre at or above
+    // Nyquist is not published at all — the reading ends where the capture does, whatever the class's own grid reaches.
     private static PointSpectrum Finish(Complex?[] raw, JunctionClass junctionClass, int sampleRateHz)
     {
         double[] grid = GridOf(junctionClass);
-        return new PointSpectrum(
-            Array.AsReadOnly(grid), Array.AsReadOnly(AverageOverOctave(grid, raw)), sampleRateHz);
+        Complex?[] averaged = AverageOverOctave(grid, raw);
+        double nyquist = sampleRateHz / 2.0;
+        for (int i = 0; i < grid.Length; i++)
+        {
+            if (!(grid[i] < nyquist))
+            {
+                averaged[i] = null;
+            }
+        }
+
+        return new PointSpectrum(Array.AsReadOnly(grid), Array.AsReadOnly(averaged), sampleRateHz);
     }
 
     /// <summary>
@@ -281,11 +295,20 @@ public static class JunctionReader
         var raw = new Complex?[grid.Length];
 
         // The source is on its own grid, not on the 96-point ladder, so each grid point takes the samples inside its own
-        // 1/6-octave window: the same window the impulse path averages over, at whatever resolution the source has.
+        // 1/6-octave window: the same window the impulse path averages over, at whatever resolution the source has. A
+        // centre at or above Nyquist is not published, and neither is a sample above it folded into a lower centre's
+        // window — that would put an aliased level inside a real bin.
         double halfRatio = Math.Pow(2.0, JunctionConstants.AverageOctaves / 2.0);
+        double nyquist = sampleRateHz / 2.0;
         for (int i = 0; i < grid.Length; i++)
         {
             double centre = grid[i];
+            if (!(centre < nyquist))
+            {
+                raw[i] = null;
+                continue;
+            }
+
             double low = centre / halfRatio;
             double high = centre * halfRatio;
             Complex sum = Complex.Zero;
@@ -293,7 +316,7 @@ public static class JunctionReader
             for (int j = 0; j < frequenciesHz.Count; j++)
             {
                 double hz = frequenciesHz[j];
-                if (hz < low || hz > high)
+                if (hz < low || hz > high || !(hz < nyquist))
                 {
                     continue;
                 }
@@ -403,27 +426,22 @@ public static class JunctionReader
         return peak;
     }
 
-    /// <summary>The class's grid: 96 points per octave from its low edge to its high one.</summary>
+    /// <summary>The class's grid: 96 points per octave from its low edge to its high one, and never PAST it — the last
+    /// point is the last one at or below <see cref="JunctionClass.Grid"/>'s upper edge, so a class read on 20–630 Hz does
+    /// not publish a bin at 630.82 Hz that its own limit does not cover.</summary>
     public static double[] GridOf(JunctionClass junctionClass)
     {
         ArgumentNullException.ThrowIfNull(junctionClass);
 
         double ratio = Math.Pow(2.0, 1.0 / JunctionConstants.PointsPerOctave);
-        int points = 1;
-        for (double cursor = junctionClass.Grid.Lo; cursor <= junctionClass.Grid.Hi; cursor *= ratio)
+        double limit = junctionClass.Grid.Hi;
+        var grid = new List<double>(512);
+        for (double value = junctionClass.Grid.Lo; value <= limit; value *= ratio)
         {
-            points++;
+            grid.Add(value);
         }
 
-        var grid = new double[points];
-        double value = junctionClass.Grid.Lo;
-        for (int i = 0; i < points; i++)
-        {
-            grid[i] = value;
-            value *= ratio;
-        }
-
-        return grid;
+        return grid.ToArray();
     }
 
     private static Complex?[] AverageOverOctave(double[] grid, Complex?[] raw)

@@ -39,6 +39,10 @@ public static class AuditService
     /// <summary>The project's profile could not be rebuilt.</summary>
     public const string ProfileInvalidCode = "AUDIT_PROFILE_INVALID";
 
+    public const string UnverifiedRotationCode = "UNVERIFIED_ROTATION";
+    private const string UnverifiedAllPassCode = "UNVERIFIED_ALLPASS";
+    private const string PhaseAction = "Verifique a lei do controle no fingerprint ou retire o controle da folha.";
+
     /// <summary>The stable keys of the sections, in the order the report writes them (Req. 24.2).</summary>
     public const string SummabilityKey = "summability";
     public const string JunctionLossKey = "junction-loss";
@@ -135,6 +139,42 @@ public static class AuditService
         }
 
         return $"A folha de configuração não cobre todo o carro: falta {PtBr.List(missing.ToList(), "e")}.";
+    }
+
+    // The audit's regression hook: the SubSolveRequest the Salto_de_Ciclo section hands the solver, reachable so a test can
+    // prove the sides carry the SHEET's internal delays — not the round's raw v0 — and that the junction's shift is not
+    // counted twice. Null when the request cannot be built (no subwoofer, no midbasses, an infeasible sheet).
+    internal static SubSolveRequest? BassRequestForTest(
+        ProjectDocument project, DspSheet sheet, DeviceProfile profile, string roundId)
+    {
+        RoundDocument? round = project.Rounds.FirstOrDefault(r => string.Equals(r.Id, roundId, StringComparison.Ordinal));
+        if (round is null)
+        {
+            return null;
+        }
+
+        var snapshot = new ProjectSnapshot(
+            project.Car, project.Rounds, project.ConfigVersions, Array.Empty<ProtocolCapture>());
+        IReadOnlyList<WizardWay> ways = WizardPlantReader.Read(
+            snapshot, project.Captures, round.Id, round.ConfigVersionId, profile, Enum.GetValues<ChannelRole>(),
+            refusals: null);
+        var inputs = new WizardInputs(
+            snapshot, round.Id, round.ConfigVersionId, profile, project.Car.ListeningPosition, IncludeRearFill: true,
+            Target: project.Target);
+        WizardWay? sub = ways.FirstOrDefault(way => way.Role == ChannelRole.Subwoofer);
+        IReadOnlyList<WizardWay> front = Array.AsReadOnly(
+            ways.Where(way => way.Role is not (ChannelRole.Subwoofer or ChannelRole.Rear)).ToArray());
+        if (sub is null)
+        {
+            return null;
+        }
+
+        PlannerInputs? planner = WizardPlannerInputs.Build(inputs, front, sub, ways, project.Captures);
+        var rows = sheet.Ordered().Rows.ToDictionary(row => row.ChannelId, StringComparer.Ordinal);
+        var sheetRows = sheet.Ordered().Rows.Select(ToWizardRow).ToArray();
+        var context = new Context(project, profile, ways, rows, sheetRows, sub, planner);
+        int? shiftTicks = ConfiguredShiftTicks(profile, ways, rows, sub);
+        return shiftTicks is null ? null : BassRequest(context, shiftTicks.Value);
     }
 
     private static AuditReport Audit(
@@ -351,7 +391,7 @@ public static class AuditService
                 continue;
             }
 
-            JunctionReport? report = Evaluate(context, junction, shiftTicks);
+            JunctionReport? report = Evaluate(context, junction, shiftTicks, out var refusal);
             string name = JunctionName(junction);
             if (report is null)
             {
@@ -360,9 +400,9 @@ public static class AuditService
                     $"{junction}.loss", name + " — perda de soma",
                     SheetMetric.Unavailable(
                         $"{junction}.loss", "Perda de soma", "dB",
-                        "A junção não pôde ser relida a partir das capturas desta rodada.", "JUNCTION_UNREADABLE"),
-                    $"A junção {name} não foi avaliada: falta a captura de um ponto ou a cadeia declarada.",
-                    "Refaça as capturas da junção nos pontos p1–p9 e declare os filtros da via."));
+                        refusal?.Reason ?? "A junção não pôde ser relida a partir das capturas desta rodada.", refusal?.Code ?? "JUNCTION_UNREADABLE"),
+                    refusal?.Reason ?? $"A junção {name} não foi avaliada: falta a captura de um ponto ou a cadeia declarada.",
+                    refusal.HasValue ? PhaseAction : "Refaça as capturas da junção nos pontos p1–p9 e declare os filtros da via."));
                 continue;
             }
 
@@ -418,9 +458,16 @@ public static class AuditService
     // The junction replayed from the sheet: the same evaluation the API's sheet view performs (Req. 21.10, 24.3). The bass
     // junction is read at the configured front shift relative to the sub; an upper junction at the smallest delay of its
     // upper way, which is the common factor the sheet view removes before evaluating.
-    private static JunctionReport? Evaluate(Context context, string junction, int? shiftTicks)
+    private static JunctionReport? Evaluate(
+        Context context, string junction, int? shiftTicks, out (string Code, string Reason)? refusal)
     {
         (ChannelRole lowerRole, ChannelRole upperRole, JunctionClass band) = WizardChains.Roles(junction);
+        refusal = PhaseRefusal(context, lowerRole, upperRole);
+        if (refusal.HasValue)
+        {
+            return null;
+        }
+
         if (lowerRole == ChannelRole.Subwoofer && context.Sub is null)
         {
             return null;
@@ -470,6 +517,31 @@ public static class AuditService
         var candidates = new JunctionCandidates(junction, JunctionName(junction), Array.Empty<CrossoverCandidate>());
         return WizardSheetEvaluation.Read(
             candidates, context.SheetRows, context.Ways, ListeningPresetEvaluator.DriverPoints, context.Profile, common);
+    }
+
+    private static (string Code, string Reason)? PhaseRefusal(Context context, ChannelRole lower, ChannelRole upper)
+    {
+        foreach (ChannelSetup channel in context.Project.Car.Channels)
+        {
+            if ((channel.Role != lower && channel.Role != upper) ||
+                !context.Rows.TryGetValue(channel.ChannelId, out DspSheetRow? row))
+            {
+                continue;
+            }
+
+            if (row.RotationDegrees is > 0 && !context.Profile.CanProposeRotation &&
+                WizardLevels.RotationReferenceOf(row.HighPass, row.LowPass, channel.Role) > 0)
+            {
+                return (UnverifiedRotationCode, $"A lei de rotação de fase do perfil não está verificada para '{row.ChannelId}'.");
+            }
+
+            if (row.AllPass is not null && !context.Profile.CanProposeAllPass)
+            {
+                return (UnverifiedAllPassCode, $"A lei de all-pass do perfil não está verificada para '{row.ChannelId}'.");
+            }
+        }
+
+        return null;
     }
 
     private static bool Covers(Context context, string junction)
@@ -569,16 +641,16 @@ public static class AuditService
             bool upperInvert = InvertOf(context, upperRole);
             double relative = lowerInvert == upperInvert ? 0.0 : 180.0;
 
-            JunctionReport? report = Evaluate(context, junction, shiftTicks);
+            JunctionReport? report = Evaluate(context, junction, shiftTicks, out var refusal);
             if (report is null)
             {
                 status = Worse(status, AuditStatus.NotEvaluated);
                 items.Add(new AuditItem(
                     $"{junction}.polarity", name + " — polaridade",
                     SheetMetric.Unavailable($"{junction}.polarity", "Polaridade relativa", "graus",
-                        "A junção não pôde ser relida, então a polaridade não foi conferida.", "JUNCTION_UNREADABLE"),
-                    $"A polaridade relativa ajustada é de {PtBr.Number(relative, 0)}°, mas a junção não pôde ser lida.",
-                    "Refaça as capturas da junção para conferir a polaridade."));
+                        refusal?.Reason ?? "A junção não pôde ser relida, então a polaridade não foi conferida.", refusal?.Code ?? "JUNCTION_UNREADABLE"),
+                    refusal?.Reason ?? $"A polaridade relativa ajustada é de {PtBr.Number(relative, 0)}°, mas a junção não pôde ser lida.",
+                    refusal.HasValue ? PhaseAction : "Refaça as capturas da junção para conferir a polaridade."));
                 continue;
             }
 
@@ -683,14 +755,14 @@ public static class AuditService
         }
 
         SubSolveRequest? request = BassRequest(context, shiftTicks.Value);
-        JunctionReport? configured = Evaluate(context, CrossoverPlanner.SubMidbass, shiftTicks);
+        JunctionReport? configured = Evaluate(context, CrossoverPlanner.SubMidbass, shiftTicks, out var refusal);
         if (request is null || configured is null)
         {
             return Unavailable(
                 CycleSkipKey, "Salto de ciclo do subwoofer", "Salto de ciclo", "ms",
-                "A configuração atual não pôde ser lida na junção do grave.", "JUNCTION_UNREADABLE",
-                "A junção do grave não pôde ser relida a partir da folha de configuração.",
-                "Confira os filtros e os atrasos da via do grave na folha.");
+                refusal?.Reason ?? "A configuração atual não pôde ser lida na junção do grave.", refusal?.Code ?? "JUNCTION_UNREADABLE",
+                refusal?.Reason ?? "A junção do grave não pôde ser relida a partir da folha de configuração.",
+                refusal.HasValue ? PhaseAction : "Confira os filtros e os atrasos da via do grave na folha.");
         }
 
         SubSolveResult solved = SubIntegrationSolver.Solve(request);
@@ -703,10 +775,57 @@ public static class AuditService
                 "Confira o teto de delay e os filtros da via.");
         }
 
-        SubCandidate best = solved.Top[0];
+        // The leader is the best candidate of the SAME polarity as the sheet. Two configurations of OPPOSITE polarity are
+        // not one cycle apart: their sums differ by 180°, and a delay closing a whole period between them compares two
+        // different junctions. Comparing against the overall best would either label a car that is not the one dialled or
+        // throw the check away whenever the solver's winner happens to be inverted — so the leader is picked inside the
+        // sheet's own polarity, and only a solver that delivered nothing there leaves the section unavailable.
+        bool configuredInvert = SubInvertOf(context);
+        SubCandidate? leader = null;
+        foreach (SubCandidate candidate in solved.Top)
+        {
+            if (candidate.SubInvert == configuredInvert)
+            {
+                leader = candidate;
+                break;
+            }
+        }
+
+        if (leader is null)
+        {
+            string polarity = $"O solucionador não entregou nenhum candidato com a polaridade da folha " +
+                              $"({PtBr.Number(configuredInvert ? 180 : 0, 0)}°): o salto de ciclo só é comparável entre " +
+                              "configurações de mesma polaridade.";
+            return new AuditSection(
+                CycleSkipKey, "Salto de ciclo do subwoofer", AuditStatus.NotEvaluated,
+                Array.AsReadOnly(new[]
+                {
+                    new AuditItem(
+                        "sub.cycleSkip", "Subwoofer — salto de ciclo",
+                        SheetMetric.Unavailable("sub.cycleSkip", "Diferença para o melhor candidato", "ms", polarity,
+                            "POLARITY_MISMATCH"),
+                        polarity,
+                        "Refaça a captura com a polaridade que a folha declara.")
+                }));
+        }
+
+        if (!double.IsFinite(leader.CrossingHz) || leader.CrossingHz <= 0.0)
+        {
+            return Unavailable(
+                CycleSkipKey, "Salto de ciclo do subwoofer", "Salto de ciclo", "ms",
+                "O candidato líder não tem cruzamento acústico medido.", "NO_LEADER_CROSSING",
+                "Sem a frequência de cruzamento do líder não há período para comparar os atrasos.",
+                "Confira a sobreposição entre subwoofer e midbasses.");
+        }
+
         double configuredMs = context.Profile.Grid.DelayMs(shiftTicks.Value);
-        double deltaMs = configuredMs - best.FrontShiftMs;
-        CycleSkip skip = SubIntegrationSolver.LabelCycleSkipAt(deltaMs, configured.Score.CrossingHz);
+        double deltaMs = configuredMs - leader.FrontShiftMs;
+
+        // The cycle is counted in the LEADER's own measured crossing — the candidate the label is stated against — never in
+        // the configured junction's. The two cross at different frequencies, and dividing the same delay by the configured
+        // one's period labels a car that is not the one being compared.
+        double crossingHz = leader.CrossingHz;
+        CycleSkip skip = SubIntegrationSolver.LabelCycleSkipAt(deltaMs, crossingHz);
 
         return new AuditSection(
             CycleSkipKey, "Salto de ciclo do subwoofer",
@@ -718,15 +837,20 @@ public static class AuditService
                     SheetMetric.Read("sub.cycleSkip", "Diferença para o melhor candidato", "ms", deltaMs),
                     skip.IsCycleSkip
                         ? $"{skip.Message} O atraso ajustado é de {PtBr.Number(configuredMs, 2)} ms e o melhor " +
-                          $"candidato pede {PtBr.Number(best.FrontShiftMs, 2)} ms, no cruzamento de " +
-                          $"{PtBr.Number(configured.Score.CrossingHz, 0)} Hz."
+                          $"candidato pede {PtBr.Number(leader.FrontShiftMs, 2)} ms, no cruzamento de " +
+                          $"{PtBr.Number(crossingHz, 0)} Hz."
                         : $"O atraso ajustado difere do melhor candidato em {PtBr.Number(deltaMs, 2)} ms, fora de um " +
-                          $"salto de ciclo inteiro, no cruzamento de {PtBr.Number(configured.Score.CrossingHz, 0)} Hz.",
+                          $"salto de ciclo inteiro, no cruzamento de {PtBr.Number(crossingHz, 0)} Hz.",
                     skip.IsCycleSkip
                         ? $"Mude o atraso da frente em {PtBr.Number(-deltaMs, 2)} ms e confirme a escuta antes de aplicar."
                         : null)
             }));
     }
+
+    // The polarity the SHEET dials on the subwoofer, so the cycle skip is only stated between two configurations of the
+    // same polarity. A row that is missing reads as non-inverted, which is the sheet's own default.
+    private static bool SubInvertOf(Context context) =>
+        context.Sub is { } sub && context.Rows.TryGetValue(sub.ChannelId, out DspSheetRow? row) && row.Invert;
 
     private static SubSolveRequest? BassRequest(Context context, int shiftTicks)
     {
@@ -772,14 +896,51 @@ public static class AuditService
             MidbassLowPass: leftRow.LowPass,
             SubLevelHighDb: context.Profile.Grid.Gain.MaxDb);
 
+        // The chain the SHEET dials on each midbass, not the round's raw v0: the sheet's own filters and the sheet's own
+        // internal delay relative to the sub. The solver adds its common shift on top of each side's own delay, so handing
+        // it the round's delays would compare the Salto_de_Ciclo against a chain nobody dialled — the sheet's offsets are
+        // what the user reads, and the audit must not disagree with the sheet view about the same car (Req. 24.3).
+        //
+        // The base the internal delay is measured from is the sub PLUS the shift the junction is read at, because the solver
+        // simulates each midbass at `shift + SideDelayMs`: measuring from the sub alone would count the shift twice, and a
+        // sheet with the sub at 0,00 ms and the midbasses at 1,50/2,00 ms read at a 1,50 ms shift would be scored at
+        // 3,00/3,50 ms — a car nobody dialled.
+        DeviceGrid grid = context.Profile.Grid;
+        int subTicks = grid.ToDelayTicks(subRow.DelayMs);
+        int frontBaseTicks = subTicks + shiftTicks;
+        JunctionSide left = SheetSide(planner.BassLeft, leftRow, frontBaseTicks, grid);
+        JunctionSide right = SheetSide(planner.BassRight, rightRow, frontBaseTicks, grid);
+        if (left.Points.Count == 0 || right.Points.Count == 0)
+        {
+            return null;
+        }
+
         return new SubSolveRequest(
-            Left: planner.BassLeft,
-            Right: planner.BassRight,
+            Left: left,
+            Right: right,
             Filters: filters,
             Profile: context.Profile,
-            Front: new FrontBlock(context.Profile.Grid.DelayMs(Math.Max(0, largestFront - shiftTicks))),
+            Front: new FrontBlock(context.Profile.Grid.DelayMs(Math.Max(0, largestFront - frontBaseTicks))),
             JunctionClass: JunctionClass.Bass,
-            TopN: 1);
+
+            // Two candidates, not one: the cycle skip is only stated against a leader of the SHEET's own polarity, and the
+            // solver's single best is often the inverted one. Asking for one would leave the section unavailable on a car
+            // whose delay is perfectly comparable — the check would be thrown away by the polarity of the winner.
+            TopN: 2);
+    }
+
+    // One midbass side as the sheet dials it: the planner's own plants (the captures are the round's) with the sheet's
+    // filters and the sheet's internal delay relative to the base the solver measures from — the sub plus the junction's
+    // shift — quantized on the device's grid and clamped at zero. A sheet whose midbass arrives before that base has no
+    // negative delay to dial, and the solver's own search covers the rest.
+    private static JunctionSide SheetSide(JunctionSide plannerSide, DspSheetRow row, int frontBaseTicks, DeviceGrid grid)
+    {
+        int internalTicks = Math.Max(0, grid.ToDelayTicks(row.DelayMs) - frontBaseTicks);
+        return plannerSide with
+        {
+            SideDelayMs = grid.DelayMs(internalTicks),
+            Filters = new MidbassFilters(row.HighPass, row.LowPass)
+        };
     }
 
     private static DspSheetRow? RowOf(Context context, ChannelRole role, ChannelSide side)

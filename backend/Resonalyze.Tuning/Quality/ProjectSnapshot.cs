@@ -59,7 +59,7 @@ public sealed record ProjectSnapshot(
     public DeclaredChain DeclaredChainFor(string? roundId, string? channelId)
     {
         ChannelConfig? config = ChannelConfigFor(ConfigVersionOfRound(roundId)?.Id, channelId);
-        return config is null ? DeclaredChain.Transparent : DeclaredChain.From(config);
+        return config is null ? DeclaredChain.Transparent : DeclaredChain.From(config, role: Channel(channelId)?.Role);
     }
 
     /// <summary>

@@ -37,6 +37,27 @@ export interface Filter {
   slopeDbPerOctave: number;
   frequencyHz: number;
 }
+/** How far a channel's PEQ bank is known (Req. 11.11). `Unknown` is never the same as `ConfirmedEmpty`. */
+export type PeqDeclarationState = 'Unknown' | 'ConfirmedEmpty' | 'Known';
+
+/** One PEQ slot as declared for a channel (Req. 11.11). */
+export interface DeclaredPeqSlot {
+  slot: number;
+  type: string;
+  frequencyHz: number;
+  gainDb: number;
+  q: number;
+  convention: string;
+  bypassed: boolean;
+  declarationSource: string;
+}
+
+/** A channel's declared PEQ bank: the state that says whether it is known at all, and the slots in device order. */
+export interface DeclaredPeqBank {
+  state: PeqDeclarationState;
+  slots: DeclaredPeqSlot[];
+}
+
 export interface ChannelConfig {
   channelId: string;
   delayMs: number;
@@ -47,6 +68,8 @@ export interface ChannelConfig {
   rotationDegrees: number | null;
   allPass: { order: number; frequencyHz: number; q: number } | null;
   filtersDeclared: boolean;
+  /** The declared PEQ bank; null when the channel carries none, which is NOT the same as a confirmed-empty bank. */
+  peqBank?: DeclaredPeqBank | null;
 }
 export interface TargetPoint { frequencyHz: number; levelDb: number }
 export interface Parametric { lfCornerHz: number; lfBoostDb: number; tiltDbPerDecade: number }
@@ -69,7 +92,14 @@ export interface Setup {
   target: Target | null;
   baseline: { id: string; kind: string; note: string | null; channels: ChannelConfig[] } | null;
   currentVersion: string | null;
+  /** The channels the current version dials; null when the project has no version yet. */
+  currentChannels: ChannelConfig[] | null;
+  /** The round the captures belong to: the current version's when it has one, otherwise the raw v0's. */
   round: Round | null;
+  /** The v0 round, where the initial captures were taken; null before the baseline is declared. */
+  rawRound?: Round | null;
+  /** Every round of the project, so a screen can offer the one the applied version belongs to. */
+  rounds?: Round[];
   captures: Capture[];
 }
 export interface BaselineRequest {
@@ -103,8 +133,12 @@ export interface SumComparisonDto {
   worstRmsErrorDb: number | null;
   measuredArrivalMs: number | null;
   measurementId: string;
-  /** The backend's own verdict for this sum: every readable band at or under 1 dB AND none displaced past 0,10 ms. */
+  /** The backend's own verdict for this sum: every band it covers was readable, each at or under 1 dB, none displaced. */
   passed: boolean;
+  /** The junctions this sum covers that the capture could not be read in. */
+  unreadableBands: string[];
+  /** False when the capture covers fewer junctions than the sum claims: missing data, not a measured failure. */
+  coverageComplete: boolean;
 }
 
 /** One suspected cause, best first (Req. 23.3). */
@@ -450,6 +484,14 @@ export interface AlignAtCursorDto {
   reason: string | null;
 }
 
+/** The round a verification runs in, as `POST /api/verify/round` answers it (Req. 23.1). */
+export interface VerificationRoundDto {
+  round: Round;
+  configVersionId: string;
+  /** True when this call created it; false when the version already had one and it was reused. */
+  created: boolean;
+}
+
 /** What `POST /api/variants` sends (Req. 22.7). */
 export interface SaveVariantRequest {
   name?: string | null;
@@ -465,4 +507,34 @@ export interface VariantDto {
   baseConfigVersionId: string;
   origin: string;
   channels: ChannelConfig[];
+}
+
+/** One saved project as `GET /api/project` lists it (Req. 4.7). */
+export interface ProjectListing {
+  projectId: string;
+  lastWriteUtc: string;
+}
+
+/** What `POST /api/project/save` answers once the project is written (Req. 4.2). */
+export interface SaveProjectResponse {
+  projectId: string;
+  name: string;
+  createdUtc: string;
+  updatedUtc: string;
+  currentConfigVersionId: string | null;
+  captureCount: number;
+}
+
+/** The open project as `POST /api/project/load` and `GET /api/project/current` answer it (Req. 4.2, 4.7). */
+export interface CurrentProjectDto {
+  projectId: string | null;
+  name: string;
+  createdUtc: string | null;
+  updatedUtc: string | null;
+  profileId: string;
+  currentConfigVersion: { id: string; sequence: number; kind: string } | null;
+  configVersions: { id: string; sequence: number; kind: string }[];
+  rounds: Round[];
+  variants: VariantDto[];
+  totalCaptures: number;
 }

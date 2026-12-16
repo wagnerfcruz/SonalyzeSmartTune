@@ -39,8 +39,12 @@ public sealed record DeclaredChain(
 
     /// <summary>The chain of <paramref name="config"/>, with <paramref name="rotationReferenceHz"/> the corner the
     /// rotation is stated at.</summary>
+    /// <param name="config">The channel's settings.</param>
+    /// <param name="rotationReferenceHz">The corner the rotation is stated at; when null it follows the channel's role.</param>
+    /// <param name="role">The channel's role: a subwoofer states its rotation at its LOW-pass (the corner it is listed next
+    /// to on the DSP), every other way at its high-pass. Null keeps the high-pass-first default.</param>
     /// <exception cref="ArgumentException"><paramref name="config"/> is null.</exception>
-    public static DeclaredChain From(ChannelConfig config, double? rotationReferenceHz = null)
+    public static DeclaredChain From(ChannelConfig config, double? rotationReferenceHz = null, ChannelRole? role = null)
     {
         ArgumentNullException.ThrowIfNull(config);
 
@@ -51,12 +55,24 @@ public sealed record DeclaredChain(
             GainDb: config.GainDb,
             DelayMs: config.DelayMs,
             RotationDegrees: config.RotationDegrees,
-            RotationReferenceHz: rotationReferenceHz
-                ?? config.HighPass?.FrequencyHz
-                ?? config.LowPass?.FrequencyHz
-                ?? 0.0,
+            RotationReferenceHz: rotationReferenceHz ?? RotationReferenceOf(config, role),
             AllPass: config.AllPass,
             PeqBank: config.PeqBank);
+    }
+
+    /// <summary>
+    /// The corner a channel's rotation is stated at (Req. 12.7): a subwoofer's LOW-pass, because that is the corner the
+    /// control is listed next to on the DSP and the one its band is bounded by; every other way's high-pass, or its low-pass
+    /// when it has none. Reading the high-pass first on a subwoofer put the rotation at its subsonic corner (say 20 Hz) and
+    /// made the engine report an artificial 145.5° error at the 70 Hz crossing.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="config"/> is null.</exception>
+    public static double RotationReferenceOf(ChannelConfig config, ChannelRole? role)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return role == ChannelRole.Subwoofer
+            ? config.LowPass?.FrequencyHz ?? config.HighPass?.FrequencyHz ?? 0.0
+            : config.HighPass?.FrequencyHz ?? config.LowPass?.FrequencyHz ?? 0.0;
     }
 
     /// <summary>True when the chain does nothing: no filter, unity gain, no delay, normal polarity, and a bank that is
