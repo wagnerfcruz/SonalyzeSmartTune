@@ -7,7 +7,6 @@ import type { SessionTargetCurve } from '../../measurement/targetCurves';
 import type { MeasurementRecord } from '../../measurement/types';
 import { Button } from '../../components/ui/Button';
 import {
-<<<<<<< HEAD
   clampTicks,
   delayMarks,
   delayMsOf,
@@ -17,9 +16,6 @@ import {
   parseDelayInput,
   SPEED_OF_SOUND_CM_PER_MS,
   ticksNearest
-=======
-  clampTicks, delayMarks, formatDelayMs, maxDelayTicks, parseDelayInput
->>>>>>> main
 } from './deviceGridInput';
 import type { DelayGrid, DelayMark } from './deviceGridInput';
 import {
@@ -254,22 +250,14 @@ interface AutoPhaseCandidate {
 }
 
 export interface JunctionFineTuneProps {
-<<<<<<< HEAD
-  grid?: DelayGrid & { gainMinDb: number; gainMaxDb: number; gainStepDb: number };
-  roundId?: string | null;
-  baseConfigVersionId?: string | null;
-  channelIds?: { sub: string; left: string; right: string } | null;
-  initial?: { frontShiftTicks: number; subInvert: boolean; subLevelDb: number; rotationDegrees: number | null };
-  candidateMarks?: { ticks: number; label: string }[];
-=======
   /** The device's own grid, from `Setup.profile.grid` and the profile's gain facts. */
-  grid: DelayGrid & { gainMinDb: number; gainMaxDb: number; gainStepDb: number };
+  grid?: DelayGrid & { gainMinDb: number; gainMaxDb: number; gainStepDb: number };
   /** The round the junction is read from; null when the project has none. */
-  roundId: string | null;
+  roundId?: string | null;
   /** The version the tool's "Salvar variante" derives from (Req. 22.7). */
-  baseConfigVersionId: string | null;
+  baseConfigVersionId?: string | null;
   /** The channel ids the variant is recorded with; the subwoofer and the two midbasses. */
-  channelIds: { sub: string; left: string; right: string } | null;
+  channelIds?: { sub: string; left: string; right: string } | null;
   /**
    * The channels the base version dials, exactly as the project stores them. The variant starts from these and changes
    * only the controls the tool edits, so the crossover, the PEQ bank and the declared filters survive a polarity flip
@@ -296,7 +284,6 @@ export interface JunctionFineTuneProps {
   /** The candidate the sheet was applied from, so the evaluation reports the configuration it actually scored. */
   candidateId?: string | null;
   /** Called with the saved variant, so the owner can show it or hand it to the A/B. */
->>>>>>> main
   onVariantSaved?: (variant: VariantDto) => void;
   /** Optional active session measurements (REW .txt / 10-ch demo / live captures). */
   history?: MeasurementRecord[];
@@ -309,13 +296,15 @@ export interface JunctionFineTuneProps {
 }
 
 export function JunctionFineTune({
-<<<<<<< HEAD
   grid = DEFAULT_GRID,
   roundId = null,
   baseConfigVersionId = null,
   channelIds = null,
-  initial = { frontShiftTicks: 240, subInvert: false, subLevelDb: 0, rotationDegrees: null },
+  baseChannels = null,
+  initial,
   candidateMarks = [],
+  pointId = null,
+  candidateId = null,
   onVariantSaved,
   history = [],
   onApplySessionDelay,
@@ -333,26 +322,6 @@ export function JunctionFineTune({
     [scenarios, scenarioId]
   );
 
-  const ceiling = maxDelayTicks(grid);
-  const [frontShiftTicks, setFrontShiftTicks] = useState(() =>
-    clampTicks(initial.frontShiftTicks || ticksNearest(scenario.leaderDelayMs, grid), grid)
-  );
-  const [subInvert, setSubInvert] = useState(initial.subInvert);
-  const [subLevelDb, setSubLevelDb] = useState(initial.subLevelDb);
-  const [rotationDegrees, setRotationDegrees] = useState<number | null>(initial.rotationDegrees);
-  const [delayText, setDelayText] = useState(() => formatDelayMs(frontShiftTicks, grid));
-=======
-  grid,
-  roundId,
-  baseConfigVersionId,
-  channelIds,
-  baseChannels = null,
-  initial,
-  candidateMarks = [],
-  pointId = null,
-  candidateId = null,
-  onVariantSaved
-}: JunctionFineTuneProps) {
   // The base channel of a role: what the version under test already dials. The tool edits only what the user touches, so
   // everything else — the crossover, the PEQ bank, the polarity and the gain of each side — is read from here.
   const baseSub = channelIds ? baseChannel(baseChannels, channelIds.sub) : null;
@@ -369,21 +338,18 @@ export function JunctionFineTune({
   const subBaseMs = baseSub?.delayMs ?? 0;
 
   // `frontShiftTicks` is the ADDITIONAL shift on top of the base version: zero keeps the delays the version dials, and a
-  // position is the base's own delay plus this shift. Reading it as the whole delay made the initial position of a
-  // version with 2,00 ms on the left and 3,00 ms on the right evaluate at 0,00/0,00.
-  const [frontShiftTicks, setFrontShiftTicks] = useState(() => clampTicks(initial?.frontShiftTicks ?? 0, grid));
+  // position is the base's own delay plus this shift.
+  const initialShiftTicks = roundId !== null || baseChannels !== null || initial?.frontShiftTicks !== undefined
+    ? clampTicks(initial?.frontShiftTicks ?? 0, grid)
+    : clampTicks(ticksNearest(scenario.leaderDelayMs, grid), grid);
+  const [frontShiftTicks, setFrontShiftTicks] = useState(() => initialShiftTicks);
   const [subInvert, setSubInvert] = useState(initial?.subInvert ?? baseSub?.invert ?? false);
   const [subLevelDb, setSubLevelDb] = useState(initial?.subLevelDb ?? baseSub?.gainDb ?? 0);
-  // The rotation starts where the base version's subwoofer actually is: a version that dials 90° must not open the tool at
-  // "no rotation", because saving a variant after a polarity flip would then record 0° over the angle the car has.
   const [rotationDegrees, setRotationDegrees] = useState<number | null>(
-    initial?.rotationDegrees ?? baseSub?.rotationDegrees ?? null);
-  // The gains are the base's until the user moves the level control: the tool's level is the subwoofer's RELATIVE level,
-  // and applying it to both sides would overwrite the individual gain each channel dials. An initial level from the
-  // caller is a starting position, not an edit — only a change of the control rewrites a gain.
+    initial?.rotationDegrees ?? baseSub?.rotationDegrees ?? null
+  );
   const [levelEdited, setLevelEdited] = useState(false);
-  const [delayText, setDelayText] = useState(() => formatDelayMs(clampTicks(initial?.frontShiftTicks ?? 0, grid), grid));
->>>>>>> main
+  const [delayText, setDelayText] = useState(() => formatDelayMs(initialShiftTicks, grid));
   const [delayError, setDelayError] = useState<string | null>(null);
 
   const [bandLowHz, setBandLowHz] = useState(scenario.defaultBandLow);
@@ -404,22 +370,10 @@ export function JunctionFineTune({
   const [savedVariant, setSavedVariant] = useState<VariantDto | null>(null);
   const [appliedSessionMsg, setAppliedSessionMsg] = useState<string | null>(null);
 
-<<<<<<< HEAD
   const activeRequest = useRef<AbortController | null>(null);
   const phaseSvgRef = useRef<SVGSVGElement | null>(null);
   const magSvgRef = useRef<SVGSVGElement | null>(null);
   const qBarRef = useRef<SVGSVGElement | null>(null);
-=======
-  const active = useRef<AbortController | null>(null);
-  const gains = useMemo(() => gainSteps(grid), [grid]);
-
-  // The configuration the evaluation is asked with. Every control the user moves changes it, so the effect below is the
-  // one place a request is made.
-  const configuration = useMemo(
-    () => ({ frontShiftTicks, subInvert, subLevelDb, rotationDegrees, cursorHz }),
-    [frontShiftTicks, subInvert, subLevelDb, rotationDegrees, cursorHz]
-  );
->>>>>>> main
 
   // Switch scenario cleanly when scenarios change (e.g. REW traces just imported)
   useEffect(() => {
@@ -461,21 +415,13 @@ export function JunctionFineTune({
           {
             roundId,
             junctionClass: 'Bass',
-<<<<<<< HEAD
             frontShiftTicks,
             subInvert,
             subLevelDb,
             rotationDegrees,
-            cursorHz
-=======
-            frontShiftTicks: configuration.frontShiftTicks,
-            subInvert: configuration.subInvert,
-            subLevelDb: configuration.subLevelDb,
-            rotationDegrees: configuration.rotationDegrees,
-            cursorHz: configuration.cursorHz,
+            cursorHz,
             pointId,
             candidateId
->>>>>>> main
           },
           controller.signal
         )
@@ -493,11 +439,7 @@ export function JunctionFineTune({
     }, LIVE_SUM_DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
-<<<<<<< HEAD
-  }, [roundId, frontShiftTicks, subInvert, subLevelDb, rotationDegrees, cursorHz]);
-=======
-  }, [roundId, configuration, pointId, candidateId]);
->>>>>>> main
+  }, [roundId, frontShiftTicks, subInvert, subLevelDb, rotationDegrees, cursorHz, pointId, candidateId]);
 
   useEffect(() => () => activeRequest.current?.abort(), []);
 
@@ -536,7 +478,6 @@ export function JunctionFineTune({
     return Math.max(0.18, Math.min(0.99, coh));
   };
 
-<<<<<<< HEAD
   const evaluateBin = (
     i: number,
     dMs: number,
@@ -797,8 +738,23 @@ export function JunctionFineTune({
     };
   }, [computed.displayBins, bandLowHz, bandHighHz, hoverFreqHz, targetCurve]);
 
+  /** The refusal of a position that would take a side past the device's ceiling, or null when it fits. */
+  function ceilingRefusal(ticks: number): string | null {
+    if (ticks <= ceiling) {
+      return null;
+    }
+    return `O deslocamento passa do que resta do teto do aparelho: ${formatDelayMs(ceiling, grid)} ms ` +
+      `de ${formatDelayMs(maxDelayTicks(grid), grid)} ms, porque a base já diala o resto.`;
+  }
+
   function stepDelayTicks(nextTicks: number) {
-    const clamped = clampTicks(nextTicks, grid);
+    const requested = Math.round(nextTicks);
+    const refusal = ceilingRefusal(requested);
+    if (refusal !== null) {
+      setDelayError(refusal);
+      return;
+    }
+    const clamped = clampTicks(requested, grid);
     setFrontShiftTicks(clamped);
     setDelayText(formatDelayMs(clamped, grid));
     setDelayError(null);
@@ -809,20 +765,6 @@ export function JunctionFineTune({
   }
 
   function commitDelayText(text: string) {
-=======
-  /** The refusal of a position that would take a side past the device's ceiling, or null when it fits. */
-  function ceilingRefusal(ticks: number): string | null {
-    if (ticks <= ceiling) {
-      return null;
-    }
-    // The base already dials most of the device's delay: only the difference is left for the additional shift, and a
-    // position above it would take a side past the ceiling the engine refuses.
-    return `O deslocamento passa do que resta do teto do aparelho: ${formatDelayMs(ceiling, grid)} ms ` +
-      `de ${formatDelayMs(maxDelayTicks(grid), grid)} ms, porque a base já diala o resto.`;
-  }
-
-  function commitDelay(text: string) {
->>>>>>> main
     setDelayText(text);
     const parsed = parseDelayInput(text, grid);
     if ('reason' in parsed) {
@@ -838,7 +780,6 @@ export function JunctionFineTune({
     setFrontShiftTicks(parsed.ticks);
   }
 
-<<<<<<< HEAD
   function handleGraphPointerDown(svg: SVGSVGElement | null, clientX: number, pointerId: number) {
     if (!svg) return;
     const rect = svg.getBoundingClientRect();
@@ -868,7 +809,7 @@ export function JunctionFineTune({
     }
   }
 
-  // Ranked Auto Phase search in [bandLowHz, bandHighHz] (like Pro pi Auto Phase Results video_05 / video_06)
+  // Backend correlation when a round is active; ranked offline Auto Phase search otherwise.
   function runAutoAlignInWindow() {
     if (roundId !== null) {
       activeRequest.current?.abort();
@@ -876,19 +817,42 @@ export function JunctionFineTune({
       activeRequest.current = controller;
       setError(null);
       void wizardApi
-        .alignAtCursor({ roundId, cursorHz }, controller.signal)
+        .alignAtCursor({ roundId, cursorHz, midbassChannelId: alignedSide, pointId }, controller.signal)
         .then((result) => {
           if (controller.signal.aborted) return;
           setAlignment(result);
-          if (result.isUsable) {
-            stepDelayTicks(result.ticks);
+          if (!result.isUsable) {
+            return;
           }
+
+          // The correlation reads the block's WHOLE delay RELATIVE TO THE SUBWOOFER, and the control holds the additional
+          // shift on top of the base. Both the side's own delay and the subwoofer's are taken out in ONE conversion.
+          const additional = additionalTicksFromTotal(result.ticks, alignedBaseMs - subBaseMs, grid);
+
+          if (additional < 0) {
+            setDelayError(
+              `O alinhamento no cursor pede ${formatDelayMs(additional, grid)} ms: o bloco frontal teria de ser ` +
+              'adiantado, e este controle só acrescenta delay. Ajuste a base ou o cursor.'
+            );
+            return;
+          }
+
+          const refusal = ceilingRefusal(additional);
+          if (refusal !== null) {
+            setDelayError(refusal);
+            return;
+          }
+
+          setFrontShiftTicks(additional);
+          setDelayText(formatDelayMs(additional, grid));
+          setDelayError(null);
         })
         .catch((cause: unknown) => {
           if (!controller.signal.aborted) {
             setError(cause instanceof Error ? cause.message : 'O alinhamento no cursor falhou.');
           }
         });
+      return;
     }
 
     const periodMs = 1000.0 / scenario.fc;
@@ -923,7 +887,6 @@ export function JunctionFineTune({
       ) {
         continue;
       }
-      // Refine in 0,01 ms steps around cand.delayMs
       let bestD = cand.delayMs;
       let bestPct = cand.matchPct;
       for (let d = Math.max(0, cand.delayMs - 0.05); d <= Math.min(grid.maxDelayMs, cand.delayMs + 0.05); d += 0.01) {
@@ -952,66 +915,6 @@ export function JunctionFineTune({
         delayMs: bestD,
         inverted: cand.inverted,
         isCycleSkip: isSkip
-=======
-  function stepDelay(ticks: number) {
-    const requested = Math.round(ticks);
-    const refusal = ceilingRefusal(requested);
-    if (refusal !== null) {
-      // The control does not move and the reason is shown: the position is not one the device can take.
-      setDelayError(refusal);
-      return;
-    }
-    const clamped = clampTicks(requested, grid);
-    setFrontShiftTicks(clamped);
-    setDelayText(formatDelayMs(clamped, grid));
-    setDelayError(null);
-  }
-
-  function alignAtCursor() {
-    if (roundId === null) return;
-    active.current?.abort();
-    const controller = new AbortController();
-    active.current = controller;
-    setError(null);
-    void wizardApi
-      .alignAtCursor({ roundId, cursorHz, midbassChannelId: alignedSide, pointId }, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        setAlignment(result);
-        if (!result.isUsable) {
-          return;
-        }
-
-        // The correlation reads the block's WHOLE delay RELATIVE TO THE SUBWOOFER, and the control holds the additional
-        // shift on top of the base. Both the side's own delay and the subwoofer's are taken out, in ONE conversion: a
-        // reading of 2,00 ms for a side that dials 3,00 ms against a sub at 1,00 ms is zero additional ticks. Applying
-        // the conversion twice would halve the delay the user asked for.
-        const additional = additionalTicksFromTotal(result.ticks, alignedBaseMs - subBaseMs, grid);
-
-        // The reading is validated BEFORE it moves the control. Clamping it to the device's raw ceiling let a position
-        // past what the base leaves be dialled and then saved, taking a side above the ceiling the engine refuses; and a
-        // negative reading (the front would have to be advanced) is not a position this control can hold at all.
-        if (additional < 0) {
-          setDelayError(
-            `O alinhamento no cursor pede ${formatDelayMs(additional, grid)} ms: o bloco frontal teria de ser ` +
-            'adiantado, e este controle só acrescenta delay. Ajuste a base ou o cursor.');
-          return;
-        }
-
-        const refusal = ceilingRefusal(additional);
-        if (refusal !== null) {
-          setDelayError(refusal);
-          return;
-        }
-
-        setFrontShiftTicks(additional);
-        setDelayText(formatDelayMs(additional, grid));
-        setDelayError(null);
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(cause instanceof Error ? cause.message : 'O alinhamento no cursor falhou.');
->>>>>>> main
       });
       if (distinct.length >= 3) break;
     }
@@ -1026,36 +929,6 @@ export function JunctionFineTune({
 
   function saveVariant() {
     if (baseConfigVersionId === null || channelIds === null) return;
-<<<<<<< HEAD
-    const channels: ChannelConfig[] = [
-      {
-        channelId: channelIds.sub,
-        delayMs: 0,
-        gainDb: evaluation?.subGainDb ?? subLevelDb,
-        invert: subInvert,
-        highPass: null,
-        lowPass: null,
-        rotationDegrees,
-        allPass: null,
-        filtersDeclared: false
-      },
-      ...[channelIds.left, channelIds.right].map((channelId) => ({
-        channelId,
-        delayMs,
-        gainDb: evaluation?.frontGainDb ?? 0,
-        invert: false,
-        highPass: null,
-        lowPass: null,
-        rotationDegrees: null,
-        allPass: null,
-        filtersDeclared: false
-      }))
-    ];
-=======
-
-    // The variant is the base version's chain with ONLY the tool's own controls changed — never a chain rebuilt from
-    // nothing. Rebuilding it dropped the subwoofer's low-pass, the declared PEQ bank and the filters' declaration, so a
-    // variant saved after a polarity flip described a car with no crossover at all (Req. 22.7).
     const channels = variantChannels({
       base: baseChannels,
       channelIds,
@@ -1068,13 +941,10 @@ export function JunctionFineTune({
       levelEdited
     });
 
-    // A base the project did not hand over is a refusal, not an empty configuration: saving one would record a car with
-    // no crossover, no PEQ and 0 ms on both sides.
     if (channels === null) {
       setError('Os canais da versão base não estão disponíveis; atualize o projeto antes de salvar a variante.');
       return;
     }
->>>>>>> main
 
     const controller = new AbortController();
     setError(null);
@@ -1668,7 +1538,7 @@ export function JunctionFineTune({
                     key={`${mark.kind}-${mark.ticks}`}
                     type="button"
                     className="jft-marker-btn"
-                    style={{ left: `${(mark.ticks / ceiling) * 100}%` }}
+                    style={{ left: `${ceiling > 0 ? (mark.ticks / ceiling) * 100 : 0}%` }}
                     onClick={() => stepDelayTicks(mark.ticks)}
                     title={`${mark.label} · ${formatDelayMs(mark.ticks, grid)} ms (${formatDistanceCm(delayMsOf(mark.ticks, grid))})`}
                   >
@@ -1748,7 +1618,7 @@ export function JunctionFineTune({
             )}
 
             <button type="button" className="jft-align-btn" onClick={runAutoAlignInWindow}>
-              ⊕ Alinhar no Cursor (Janela das Alças: {fmtFreq(bandLowHz)} – {fmtFreq(bandHighHz)})
+              ⊕ Alinhar no cursor (Janela das Alças: {fmtFreq(bandLowHz)} – {fmtFreq(bandHighHz)})
             </button>
 
             {autoPhaseResults.length > 0 && (
@@ -1802,24 +1672,27 @@ export function JunctionFineTune({
             )}
           </div>
 
-<<<<<<< HEAD
           {/* CONTROLE DE GANHO (SÓ DE CORTE ≤ 0 dB), POLARIDADE E VARIANTES */}
           <div className="jft-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                <span className="jft-chart-title">Ganho Relativo (Só de Corte)</span>
+                <label htmlFor="finetune-gain" className="jft-chart-title">Ganho Relativo (Só de Corte)</label>
                 <span className="jft-mono" style={{ fontSize: 13, fontWeight: 700, color: '#fcd34d' }}>
                   {fmtPt(subLevelDb, 1)} dB
                 </span>
               </div>
               <input
+                id="finetune-gain"
                 type="range"
                 className="jft-dsp-slider jft-gain-slider"
                 min={grid.gainMinDb}
                 max={Math.min(0, grid.gainMaxDb)}
                 step={grid.gainStepDb}
                 value={subLevelDb}
-                onChange={(e) => setSubLevelDb(Math.min(0, Number(e.target.value)))}
+                onChange={(e) => {
+                  setLevelEdited(true);
+                  setSubLevelDb(Math.min(0, Number(e.target.value)));
+                }}
                 aria-label="Ganho relativo só de corte"
               />
               <div className="jft-mono" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#64748b', marginTop: 3 }}>
@@ -1828,47 +1701,23 @@ export function JunctionFineTune({
                 <span>0,0 dB</span>
               </div>
             </div>
-=======
-          <div className="finetune-field">
-            <label htmlFor="finetune-gain">Ganho do sub</label>
-            <select
-              id="finetune-gain"
-              value={subLevelDb}
-              onChange={(event) => {
-                setLevelEdited(true);
-                setSubLevelDb(Number(event.target.value));
-              }}
-            >
-              {gains.map((gain) => (
-                <option key={gain} value={gain}>{gain.toFixed(1).replace('.', ',')} dB</option>
-              ))}
-            </select>
-          </div>
->>>>>>> main
 
             <div className="jft-divider" style={{ margin: 0 }} />
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <div>
-                <div className="jft-chart-title">Polaridade da Via</div>
+                <label htmlFor="finetune-polarity" className="jft-chart-title">Polaridade da Via</label>
                 <div style={{ fontSize: 11, color: '#64748b' }}>Inversão elétrica no canal DSP</div>
               </div>
-              <div className="jft-pol-group jft-mono">
-                <button
-                  type="button"
-                  className={`jft-pol-btn ${!subInvert ? 'is-normal' : ''}`}
-                  onClick={() => setSubInvert(false)}
-                >
-                  0° Normal
-                </button>
-                <button
-                  type="button"
-                  className={`jft-pol-btn ${subInvert ? 'is-inv' : ''}`}
-                  onClick={() => setSubInvert(true)}
-                >
-                  180° Inv
-                </button>
-              </div>
+              <select
+                id="finetune-polarity"
+                className="jft-exact-input jft-mono"
+                value={subInvert ? '180' : '0'}
+                onChange={(e) => setSubInvert(e.target.value === '180')}
+              >
+                <option value="0">0° Normal</option>
+                <option value="180">180° Invertida</option>
+              </select>
             </div>
 
             {rotationOffered ? (
@@ -1922,6 +1771,7 @@ export function JunctionFineTune({
             {baseConfigVersionId !== null && channelIds !== null && (
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <input
+                  id="finetune-variant-name"
                   type="text"
                   className="jft-exact-input"
                   style={{ flex: 1, textAlign: 'left' }}
@@ -1929,14 +1779,19 @@ export function JunctionFineTune({
                   onChange={(e) => setVariantName(e.target.value)}
                   aria-label="Nome da variante"
                 />
-                <Button variant="primary" onClick={saveVariant}>
-                  Salvar Variante
+                <Button
+                  variant="primary"
+                  onClick={saveVariant}
+                  disabled={baseConfigVersionId === null || channelIds === null || !baseReady}
+                  title="Grava a configuração atual como variante, preservando a versão de configuração de onde ela parte."
+                >
+                  Salvar variante
                 </Button>
               </div>
             )}
             {savedVariant && (
               <p style={{ margin: 0, fontSize: 11, color: '#6ee7b7' }} role="status">
-                Variante “{savedVariant.name}” salva ({savedVariant.baseConfigVersionId}).
+                Variante “{savedVariant.name}” salva a partir de {savedVariant.baseConfigVersionId}.
               </p>
             )}
             {error && (
@@ -1945,88 +1800,8 @@ export function JunctionFineTune({
               </p>
             )}
           </div>
-<<<<<<< HEAD
         </aside>
       </div>
-=======
-        </div>
-        {alignment !== null && (
-          <p className="finetune-context" role="status">
-            {alignment.isUsable
-              ? `Correlação: ${formatDelayMs(alignment.ticks, grid)} ms (coeficiente ${alignment.coefficient.toFixed(3).replace('.', ',')}).`
-              : alignment.reason ?? 'O alinhamento não pôde ser dialado.'}
-          </p>
-        )}
-        {error !== null && <p className="finetune-error" role="alert">{error}</p>}
-      </Card>
-
-      <Card title="Soma prevista e métricas">
-        <div className="finetune-metrics">
-          <Metric label="Margem" value={evaluation?.marginOct} unit="oct" />
-          <Metric label="Largura_30" value={evaluation?.width30Oct} unit="oct" />
-          <Metric label="Perda" value={evaluation?.lossDb} unit="dB" />
-          <Metric label="Vale" value={evaluation?.dipDb} unit="dB" />
-          <Metric label="Nulo robusto" value={evaluation?.robustNullDb} unit="dB" />
-          <Metric label="Cruzamento" value={evaluation?.crossingHz} unit="Hz" />
-        </div>
-        {evaluation !== null && evaluation.predictedSum.length > 0 && (
-          <div className="finetune-chart">
-            <AcousticChart
-              height="240px"
-              spec={{
-                kind: 'sum',
-                series: [{
-                  id: 'predicted-sum',
-                  name: 'Soma prevista',
-                  color: '#00bcd4',
-                  data: evaluation.predictedSum as CurvePoint[]
-                }],
-                yLabel: 'dB',
-                xRangeHz: [20, 630]
-              }}
-            />
-          </div>
-        )}
-      </Card>
-
-      <Card title="IR_Filtrada das duas vias">
-        {chart === null
-          ? <p role="status">A IR filtrada aparece quando as capturas do ponto estiverem disponíveis.</p>
-          : <div className="finetune-chart"><AcousticChart spec={chart} height="240px" /></div>}
-      </Card>
-
-      <Card title="Salvar variante">
-        <div className="finetune-controls">
-          <div className="finetune-field">
-            <label htmlFor="finetune-variant-name">Nome da variante</label>
-            <input
-              id="finetune-variant-name"
-              type="text"
-              value={variantName}
-              onChange={(event) => setVariantName(event.target.value)}
-            />
-          </div>
-          <div className="finetune-field">
-            <Button
-              variant="primary"
-              onClick={saveVariant}
-              disabled={baseConfigVersionId === null || channelIds === null || !baseReady}
-              title="Grava a configuração atual como variante, preservando a versão de configuração de onde ela parte."
-            >
-              Salvar variante
-            </Button>
-            <span className="finetune-context">
-              Base: {baseConfigVersionId ?? 'sem versão de configuração'}
-            </span>
-          </div>
-        </div>
-        {savedVariant !== null && (
-          <p role="status">
-            Variante “{savedVariant.name}” salva a partir de {savedVariant.baseConfigVersionId}.
-          </p>
-        )}
-      </Card>
->>>>>>> main
     </div>
   );
 }
