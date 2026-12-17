@@ -231,7 +231,7 @@ function interpolateLogMagDb(freqs: number[], mags: number[], targetHz: number):
  * shifted to `peakMs`) from REW Frequency+SPL exports so both `Analisar -> Impulso` and `Resonalyze.Dsp` receive
  * a true multi-sample acoustic waveform preserving the driver's real frequency response and loopback flight time.
  */
-function synthesizeCausalImpulseFromMagnitude(
+export function synthesizeCausalImpulseFromMagnitude(
   freqs: number[],
   mags: number[],
   peakMs: number,

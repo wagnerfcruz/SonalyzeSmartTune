@@ -20,7 +20,11 @@ import { CAR_SPEAKER_SEQUENCE } from './measurement/speakerSequence';
 import { buildCaptureRequest, DEFAULT_SWEEP_SETTINGS } from './measurement/sweepSettings';
 import type { SweepSettings } from './measurement/sweepSettings';
 import { toMeasurementRecord } from './measurement/mapping';
-import { parseRewTextExport, toRewMeasurementRecord } from './measurement/rewParser';
+import {
+  parseRewTextExport,
+  synthesizeCausalImpulseFromMagnitude,
+  toRewMeasurementRecord
+} from './measurement/rewParser';
 import { DEFAULT_SESSION_TARGET } from './measurement/targetCurves';
 import type { SessionTargetCurve } from './measurement/targetCurves';
 import type { FingerprintCapture, FingerprintFitResult, FingerprintPlan } from './features/fingerprint/types';
@@ -52,7 +56,35 @@ function loadSavedHistory(): MeasurementRecord[] {
     const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as MeasurementRecord[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as MeasurementRecord[]).map((rec) => {
+      // Auto-upgrade legacy 1-sample REW .txt imports cached in localStorage to full 2,048-sample causal IRs
+      if (
+        !rec.measurementId &&
+        Array.isArray(rec.impulse) &&
+        rec.impulse.length <= 2 &&
+        Array.isArray(rec.magnitude) &&
+        rec.magnitude.length > 2 &&
+        Array.isArray(rec.phase) &&
+        rec.phase.some(([, p]) => p !== null)
+      ) {
+        const freqs: number[] = [];
+        const mags: number[] = [];
+        for (const [f, m] of rec.magnitude) {
+          if (typeof f === 'number' && typeof m === 'number' && Number.isFinite(f) && Number.isFinite(m)) {
+            freqs.push(f);
+            mags.push(m);
+          }
+        }
+        if (freqs.length > 2) {
+          return {
+            ...rec,
+            impulse: synthesizeCausalImpulseFromMagnitude(freqs, mags, rec.peakMs || 0, rec.sampleRate || 48000)
+          };
+        }
+      }
+      return rec;
+    });
   } catch {
     return [];
   }
