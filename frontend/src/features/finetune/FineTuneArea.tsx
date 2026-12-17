@@ -39,14 +39,20 @@ export function FineTuneArea({
   onVariantSaved,
   history = [],
   targetCurve,
-  onApplySessionDelay
+  onApplySessionDelay,
+  selectedScenarioId,
+  onScenarioChange,
+  preCrossedOver = true
 }: {
   /** The sheet's own context, when the tool was opened from it; null when it was opened from the area's button. */
   context?: FineTuneContext | null;
   onVariantSaved?: (name: string) => void;
   history?: MeasurementRecord[];
   targetCurve?: SessionTargetCurve;
-  onApplySessionDelay?: (traceId: number, delayMs: number) => void;
+  onApplySessionDelay?: (traceId: number, delayMs: number, extra?: { invert?: boolean; gainDb?: number; crossoverHz?: number }) => void;
+  selectedScenarioId?: string;
+  onScenarioChange?: (scenarioId: string) => void;
+  preCrossedOver?: boolean;
 }) {
   const [setup, setSetup] = useState<Setup | null>(null);
   const [loadedOnce, setLoadedOnce] = useState(false);
@@ -129,6 +135,9 @@ export function FineTuneArea({
           history={history}
           targetCurve={targetCurve}
           onApplySessionDelay={onApplySessionDelay}
+          selectedScenarioId={selectedScenarioId}
+          onScenarioChange={onScenarioChange}
+          preCrossedOver={preCrossedOver}
         />
       </div>
     );
@@ -169,6 +178,9 @@ export function FineTuneArea({
         history={history}
         targetCurve={targetCurve}
         onApplySessionDelay={onApplySessionDelay}
+        selectedScenarioId={selectedScenarioId}
+        onScenarioChange={onScenarioChange}
+        preCrossedOver={preCrossedOver}
         initial={{
           frontShiftTicks: 0,
           subInvert: baseSub?.invert ?? false,

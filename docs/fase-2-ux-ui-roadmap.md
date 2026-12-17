@@ -35,46 +35,47 @@
 
 ---
 
-## As 7 Inovações Visuais de Assinatura (Extraídas dos 7 Vídeos, RiTA 3, RAW-CAt e AutoSound)
+## As 7 Inovações Visuais de Assinatura (Implementadas em `feat/frontend-ux-v2` + Vínculos de DTO `T20`–`T30`)
 
-Estas 7 entregas guiam os requisitos de DTO do backend (`T20`–`T30`) e a construção das Ondas 2–4 do frontend:
+Todas as 7 entregas abaixo já estão implementadas e ativas no frontend (`UnifiedAdjustWorkbench.tsx`, `JunctionFineTune.tsx`, `WaveletRidgeChart.tsx` e `CabinStageRadar.tsx`) e guiam os DTOs do backend (`T20`–`T30`):
 
-### 1. "Sombra de Energia Perdida" vs. Teto de Soma Ideal (`|A| + |B|`)
+### 1. [x] "Sombra de Energia Perdida" vs. Teto de Soma Ideal (`|A| + |B|`)
 - **Origem:** `video_06.mp4` e tela `932451867.jpeg`.
-- **Experiência visual:** sobrepor no gráfico de Magnitude da junção uma linha tracejada dourada com a **Soma Máxima Teórica (`0 dB` de perda de fase)** acima da `Soma Prevista (|A + B|)`. A área entre as duas curvas acende em vermelho/âmbar mostrando a energia cancelada; ao cravar o delay, a curva branca sobe até **selar o teto tracejado**, a mancha desaparece e acende o brilho verde esmeralda (`+6 dB Coerente`).
-- **Vínculo de tarefa/DTO:** `T22.3` / `T23` (`idealCoherentSumDb` por bin nas rotas de junção).
+- **Experiência visual:** sobrepõe no gráfico de Magnitude da junção uma linha tracejada dourada com a **Soma Máxima Teórica (`0 dB` de perda de fase)** acima da `Soma Prevista (|A + B|)`. A área entre as duas curvas acende em vermelho/âmbar mostrando a energia cancelada; ao cravar o delay, a curva branca sobe até **selar o teto tracejado**, a mancha desaparece e acende o brilho verde esmeralda (`+6 dB Coerente`).
+- **Vínculo de tarefa/DTO:** `JunctionFineTune.tsx` + `T22.3` / `T23` (`idealCoherentSumDb` por bin nas rotas de junção).
 
-### 2. Indicador `Phase Lock %` + Corredor Luminoso `±30°` e Top-3 Interativo
+### 2. [x] Indicador `Phase Lock %` + Corredor Luminoso `±30°` e Top-3 Interativo
 - **Origem:** `video_05.mp4` (quadros 4–6) e `video_06.mp4` (quadros 3–5).
-- **Experiência visual:** exibir o `% Phase Match` em destaque dentro da janela de junção, iluminar o túnel contínuo onde `|Δφ| ≤ 30°` (`Largura_30`), acender o selo superior **`✓ Fase Travada na Junção`** e listar os **Top-3 Candidatos** clicáveis (comparando ao vivo o líder vs. polaridade invertida vs. `+1T Salto de Ciclo`).
-- **Vínculo de tarefa/DTO:** `T22.3`, `T23` e `T29` (comparador C# vs Python).
+- **Experiência visual:** exibe o `% Phase Lock` em destaque dentro da janela de junção, ilumina o túnel contínuo onde `|Δφ| ≤ 30°` (`Largura_30`), acende o selo superior **`✓ Fase Travada na Junção`** e lista os **Top-3 Candidatos** clicáveis (`Auto Phase` comparando ao vivo o líder vs. polaridade invertida vs. `+1T Salto de Ciclo`).
+- **Vínculo de tarefa/DTO:** `JunctionFineTune.tsx` + `T22.3`, `T23` e `T29` (comparador C# vs Python).
 
-### 3. Cortina Vertical de Confiança Espectral no Fundo dos Gráficos ("Onde Cruzar vs. Onde Proibir")
+### 3. [x] Cortina Vertical de Confiança Espectral no Fundo dos Gráficos ("Onde Cruzar vs. Onde Proibir")
 - **Origem:** `video_01.mp4`, `video_07.mp4` e tela `935090107.jpg`.
-- **Experiência visual:** toggle para projetar a máscara do `IR Filter` (coerência γ², SNR e nulos de cabine) como colunas verticais translúcidas verdes/vermelhas no fundo de Fase e Magnitude, mostrando visualmente onde é seguro posicionar um crossover e onde há reflexão destrutiva da cabine.
-- **Vínculo de tarefa/DTO:** `T21` / `T24` (máscara de validade e coerência por frequência).
+- **Experiência visual:** toggle `Cortina IR no fundo` projetando a máscara do `IR Filter` (coerência γ², SNR e nulos de cabine) como colunas verticais translúcidas verdes/âmbar/vermelhas no fundo de Fase e Magnitude, mostrando visualmente onde é seguro posicionar um crossover e onde há reflexão destrutiva da cabine.
+- **Vínculo de tarefa/DTO:** `JunctionFineTune.tsx` + `T21` / `T24` (máscara de validade e coerência por frequência).
 
-### 4. Paredes Visuais de Crossover Seguro + Leitura Dupla `Elétrico → Acústico`
+### 4. [x] Paredes Visuais de Crossover Seguro + Leitura Dupla `Elétrico → Acústico`
 - **Origem:** Benchmark `RAW-CAt` ([rawcat-improvements-roadmap.md](rawcat-improvements-roadmap.md)) + telas `844773171.jpg` / `934395573.jpg`.
-- **Experiência visual:** pintar no gráfico a parede esquerda proibida por segurança mecânica/distorção (`2×Fs` / `3×Fs` ou onde `THD` ultrapassa **`10%` no grave**, **`3%` em midbass–mid** e **`2%` em mid–tweeter**) e exibir ao vivo a tradução **`Filtro Elétrico: LR24 80 Hz → Cruzamento Acústico Real: 72 Hz`** (já considerando caixa/porta e `Curva-Alvo`, com `LowPassBounds` elétrico do sub até `200 Hz` mantendo travas acústicas de vazamento).
-- **Vínculo de tarefa/DTO:** Pré-requisito acústico em `T20` / `T22`.
+- **Experiência visual:** pinta no gráfico a parede esquerda proibida por segurança mecânica/distorção (`2×Fs` ou onde `THD` ultrapassa **`10%` no grave**, **`3%` em midbass–mid** e **`2%` em mid–tweeter**), inclui controle de `fc` elétrico e exibe ao vivo a tradução **`Elétrico: LR24 X Hz → Acústico Real: Y Hz`**.
+- **Vínculo de tarefa/DTO:** `JunctionFineTune.tsx` + `T20` / `T22`.
 
-### 5. "Crista Vertical de Tempo" (`Wavelet / Espectrograma Tempo × Frequência 0–30 ms`)
+### 5. [x] "Crista Vertical de Tempo" (`Wavelet 2D / Espectrograma Tempo × Frequência`)
 - **Origem:** RiTA 3 (`929412907.jpg`).
-- **Experiência visual:** mapa colorido `Frequência (20 Hz – 20 kHz) × Tempo (0 – 30 ms)`. Enquanto a fase 2D pode parecer alinhada mesmo com `Salto de Ciclo (+1T ≈ 14 ms)`, no Wavelet o sub atrasado aparece como uma ilha deslocada à direita; quando todo o sistema está alinhado no tempo, **forma-se uma única crista vertical reta em `t = 0 ms` de `30 Hz` a `20 kHz`** (ataque simultâneo de tweeter, médio, midbass e sub), complementado por `Echogram` para reflexões de cabine.
-- **Vínculo de tarefa/DTO:** Endpoint de análise tempo-frequência pós-`T24`/`T25`.
+- **Experiência visual:** seletor `Impulso | Wavelet 2D | Ambos` (`WaveletRidgeChart.tsx`) exibindo o mapa colorido `Frequência (20 Hz – 20 kHz) × Tempo (-5 – +25 ms)`. Enquanto a fase 2D pode parecer alinhada mesmo com `Salto de Ciclo (+1T ≈ 14 ms)`, no Wavelet o sub atrasado aparece como uma ilha deslocada à direita; quando alinhado no tempo, **forma-se uma única crista vertical reta em `0 ms`**.
+- **Vínculo de tarefa/DTO:** `WaveletRidgeChart.tsx` + endpoint tempo-frequência pós-`T24`/`T25`.
 
-### 6. Radar Visual da Cabine ("Ancoragem do Sub no Painel & Foco Central L/R")
+### 6. [x] Radar Visual da Cabine ("Ancoragem do Sub no Painel & Foco Central L/R")
 - **Origem:** adaptação automotiva inédita do mapa espacial do `video_02.mp4` + diagnóstico de porta-malas (`T15`) + escuta EMMA/AYA (`T26`).
-- **Experiência visual:** diagrama superior da cabine exibindo vetores de chegada por via e o **centro percebido do grave e do palco frontal**. Quando o atraso frontal + `Largura_30 ≥ 0,8 oct` + zero `Salto_de_Ciclo` + ausência de vazamento/harmônicas acima de `120 Hz` se cumprem juntos, o marcador do grave migra do porta-malas e **trava em verde no painel dianteiro**; caso haja `+1T` ou vazamento em `130–250 Hz`, alerta visualmente *"Sub puxando para trás"*.
-- **Vínculo de tarefa/DTO:** `T15` (já existente) + `T22.3` + `T26`.
+- **Experiência visual:** diagrama superior SVG da cabine (`CabinStageRadar.tsx`) exibindo vetores de chegada e o **centro percebido do grave e do palco frontal**. Quando o atraso frontal + `Largura_30` + zero `Salto_de_Ciclo` se cumprem juntos, o marcador do grave migra do porta-malas e **trava em verde no painel dianteiro**; caso haja `+1T`, recua e alerta *"Grave puxando p/ trás (+1T Salto de Ciclo)"*.
+- **Vínculo de tarefa/DTO:** `CabinStageRadar.tsx` + `T15` + `T22.3` + `T26`.
 
-### 7. Bancada Única Unificada (`Rack Multicanal + Cockpit de Todas as Junções + Ponte REW Live`)
+### 7. [x] Bancada Única Unificada (`Rack Multicanal + Cockpit de Todas as Junções + Ponte REW Live`)
 - **Origem:** `autosound-tcc` + convergência arquitetural `Estúdio Automático` + `Assistente` + `Ajuste Fino`.
-- **Experiência visual:** unificar a área `Ajustar` numa **única Bancada** alimentada exclusivamente pelo motor oficial (`Resonalyze.Dsp` + `Resonalyze.Tuning`):
-  - Conexão em tempo real com **REW via API (`T24`)** como entrada primária;
-  - Detecção/modo explícito para **medição bruta (`v0`)** vs **medição já cortada no DSP (`T23 — Preset Existente A`)**, impedindo filtragem duplicada;
-  - **Rack/Árvore completa de todas as vias** com diff visual (`v0 → v1+`); ao clicar em qualquer junção (`Sub ↔ Midbass`, `Midbass ↔ Midrange`, `Midrange ↔ Tweeter`), o **Cockpit de Ajuste Fino** abaixo foca imediatamente naquela junção usando o endpoint C# unificado.
+- **Experiência visual:** unifica a área `Ajustar` por padrão na **Bancada Unificada DSP** (`UnifiedAdjustWorkbench.tsx`):
+  - Conexão direta com **REW Live REST API (`127.0.0.1:4735`)** + importação múltipla rápida `.txt` REW;
+  - Toggle explícito **`Medição já cortada no DSP (Preset Ativo)`** (`T23`), impedindo filtragem LR24 duplicada;
+  - **Rack Multicanal completo** travando o Subwoofer em **`🔒 0,00 ms DSP`** (com toggle `Ref. inicial` exibindo o voo bruto medido no REW, ex.: `13,38 ms · 458,9 cm`) e exibindo os delays acumulados de Midbass, Midrange e Tweeter + botão `⚡ Auto-Alinhar Todas as Vias`;
+  - Chips clicáveis para **todas as junções incluindo Tweeter** (`Sub ↔ Midbass`, `Midbass ↔ Midrange`, `Midrange ↔ Tweeter`) sincronizados com o Cockpit Visual abaixo e seletor interativo de suavização (`Sem suav.`, `1/24`, `1/12`, `1/6`, `1/3 Oct`).
 
 ---
 

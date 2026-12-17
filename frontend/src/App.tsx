@@ -104,7 +104,7 @@ function loadSavedTarget(): SessionTargetCurve {
 function App() {
   const [area, setArea] = useState<AreaId>('measure');
   // The tool another area asked Ajustar to open, e.g. the declaration the REW import needs before it can receive an IR.
-  const [adjustTool, setAdjustTool] = useState<'wizard' | 'studio' | 'time-alignment' | 'finetune' | null>(null);
+  const [adjustTool, setAdjustTool] = useState<'workbench' | 'wizard' | 'studio' | 'time-alignment' | 'finetune' | null>(null);
   const [history, setHistory] = useState<MeasurementRecord[]>(loadSavedHistory);
   const [targetCurve, setTargetCurve] = useState<SessionTargetCurve>(loadSavedTarget);
   const [showTargetCurve, setShowTargetCurve] = useState<boolean>(true);
@@ -527,6 +527,11 @@ function App() {
             onApplyDelay={(traceId, delayMs) =>
               setSimulations((prev) => ({ ...prev, [traceId]: delayMs }))
             }
+            onImportRewFiles={handleImportRewFiles}
+            onImportRecords={(records) => {
+              setHistory((prev) => [...prev, ...records]);
+              setMeasureStatus(`${records.length} via(s) sincronizada(s) direto do REW Live API.`);
+            }}
             openTool={adjustTool}
           />
         </div>
