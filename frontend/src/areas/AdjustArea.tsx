@@ -90,7 +90,14 @@ export function AdjustArea({
       </header>
 
       <div className="area-body">
-        {tool === 'finetune' && <FineTuneArea context={fineTuneContext} />}
+        {tool === 'finetune' && (
+          <FineTuneArea
+            context={fineTuneContext}
+            history={history}
+            targetCurve={targetCurve}
+            onApplySessionDelay={onApplyDelay}
+          />
+        )}
         {tool === 'wizard' && (
           <WizardShell
             onMeasured={onMeasured}

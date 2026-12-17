@@ -1,19 +1,60 @@
 /*
- * Cockpit de Ajuste Fino de Junção (Fase 2 UX/UI) — Layout 2 Colunas (8/12 Gráficos Sincronizados + 4/12 Operação DSP).
- * Reproduz fielmente o protótipo HTML/imagem sem depender de CDN externo.
+ * Cockpit de Ajuste Fino de Junção (Fase 2 UX/UI)
+ * Fiel ao protótipo de referência docs/references/propi/00-prototipo-ajuste-fino-fase-2.jpg
+ * Layout 2 Colunas:
+ *   Esquerda: 1) IMPULSE RESPONSE -> 2) QUALIDADE ESPECTRAL (IR FILTER) -> 3) PHASE (deg) -> 4) MAGNITUDE (dB)
+ *   Direita:  1) CONTROLE DE ATRASO (DELAY) -> 2) PARÂMETROS -> 3) MÉTRICAS DA JUNÇÃO -> 4) AÇÕES (Salvar / Aplicar / Descartar)
  */
+
+.finetune-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.finetune-area .area-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background-color: #0b101b;
+  border: 1px solid #1a2436;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.finetune-context {
+  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+}
+
+.jft-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 .jft-cockpit {
   display: flex;
   flex-direction: column;
-  gap: 12px;
   width: 100%;
-  background-color: #090d16;
+  background-color: #080c14;
   color: #e2e8f0;
   border-radius: 12px;
-  border: 1px solid rgba(30, 41, 59, 0.9);
+  border: 1px solid #1a2436;
   overflow: hidden;
   user-select: none;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
 .jft-mono {
@@ -21,35 +62,38 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Cabeçalho técnico */
+/* ==========================================================================
+   CABEÇALHO SUPERIOR DO COCKPIT
+   ========================================================================== */
 .jft-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
-  background-color: rgba(13, 19, 32, 0.96);
-  border-bottom: 1px solid rgba(30, 41, 59, 0.9);
+  padding: 10px 16px;
+  background: linear-gradient(180deg, #0d1320 0%, #0a0f1a 100%);
+  border-bottom: 1px solid #1a2436;
 }
 
 .jft-header-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
 }
 
 .jft-header-icon {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 8px;
-  background: linear-gradient(135deg, rgba(14, 165, 233, 0.2), rgba(16, 185, 129, 0.2));
-  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: radial-gradient(circle at 50% 50%, rgba(56, 189, 248, 0.22), rgba(15, 23, 42, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.38);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #38bdf8;
   flex-shrink: 0;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.16);
 }
 
 .jft-title-row {
@@ -61,61 +105,56 @@
 
 .jft-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  color: #ffffff;
+  color: #f8fafc;
   letter-spacing: -0.01em;
 }
 
-.jft-title-accent {
-  color: #38bdf8;
-}
-
-.jft-badge-proto {
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 500;
-  border-radius: 999px;
-  background: rgba(99, 102, 241, 0.16);
-  color: #a5b4fc;
-  border: 1px solid rgba(99, 102, 241, 0.32);
-}
-
 .jft-subtitle {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: #94a3b8;
+  margin: 1px 0 0;
+  font-size: 11.5px;
+  color: #7c8da6;
 }
 
-.jft-subtitle strong {
-  color: #e2e8f0;
-}
-
-.jft-subtitle .jft-sky {
-  color: #7dd3fc;
-}
-
-.jft-header-actions {
+.jft-header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
+}
+
+.jft-telemetry-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #94a3b8;
+  letter-spacing: 0.02em;
+}
+
+.jft-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.65);
 }
 
 .jft-scenario-group {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.9);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 7px;
+  background: #0d1422;
   border: 1px solid #1e293b;
 }
 
 .jft-scenario-btn {
-  padding: 6px 10px;
-  border-radius: 6px;
-  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 5px;
+  font-size: 11px;
   font-weight: 500;
   color: #94a3b8;
   background: transparent;
@@ -129,40 +168,25 @@
 }
 
 .jft-scenario-btn.is-active {
-  background: rgba(14, 165, 233, 0.2);
+  background: rgba(14, 165, 233, 0.18);
   color: #7dd3fc;
-  border-color: rgba(56, 189, 248, 0.4);
+  border-color: rgba(56, 189, 248, 0.38);
 }
 
-.jft-leader-btn {
-  padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 500;
-  background: rgba(30, 41, 59, 0.9);
-  color: #e2e8f0;
-  border: 1px solid #334155;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.jft-leader-btn:hover {
-  background: rgba(51, 65, 85, 0.85);
-}
-
-/* Grid principal 2 colunas (8 / 4) */
+/* ==========================================================================
+   GRID PRINCIPAL DE 2 COLUNAS
+   ========================================================================== */
 .jft-grid {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 14px;
-  padding: 12px 16px 16px;
+  gap: 12px;
+  padding: 12px 14px 14px;
 }
 
-@media (min-width: 1180px) {
+@media (min-width: 1160px) {
   .jft-grid {
-    grid-template-columns: minmax(0, 8fr) minmax(320px, 4fr);
+    grid-template-columns: minmax(0, 8.3fr) minmax(320px, 3.7fr);
+    align-items: start;
   }
 }
 
@@ -170,106 +194,25 @@
 .jft-col-right {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
 }
 
 .jft-panel {
-  background-color: #0d1422;
-  border: 1px solid rgba(30, 41, 59, 0.92);
-  border-radius: 12px;
-  padding: 12px 14px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  background-color: #0d131f;
+  border: 1px solid #1a2436;
+  border-radius: 10px;
+  padding: 11px 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.02), 0 4px 14px rgba(0, 0, 0, 0.28);
 }
 
-/* Barra de telemetria / HUD + Switch EQ on MAG */
-.jft-hud-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  background-color: #0e1525;
-  border: 1px solid rgba(30, 41, 59, 0.92);
-  border-radius: 12px;
+.jft-panel-compact {
+  padding: 9px 14px 8px;
 }
 
-.jft-hud-items {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 16px;
-  font-size: 12px;
-}
-
-.jft-hud-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.jft-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  display: inline-block;
-}
-
-.jft-dot-slate { background-color: #94a3b8; }
-.jft-dot-emerald { background-color: #34d399; }
-.jft-dot-sky { background-color: #38bdf8; }
-.jft-dot-rose { background-color: #f43f5e; }
-
-.jft-eq-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  background: rgba(15, 23, 42, 0.92);
-  padding: 6px 12px;
-  border-radius: 8px;
-  border: 1px solid rgba(51, 65, 85, 0.85);
-  font-size: 12px;
-  color: #e2e8f0;
-}
-
-.jft-eq-switch input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.jft-eq-track {
-  position: relative;
-  width: 36px;
-  height: 20px;
-  border-radius: 999px;
-  background-color: #334155;
-  transition: background-color 0.15s ease;
-}
-
-.jft-eq-track::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #ffffff;
-  transition: transform 0.15s ease;
-}
-
-.jft-eq-switch input:checked + .jft-eq-track {
-  background-color: rgba(16, 185, 129, 0.85);
-}
-
-.jft-eq-switch input:checked + .jft-eq-track::after {
-  transform: translateX(16px);
-}
-
-/* Cabeçalhos internos dos gráficos */
+/* ==========================================================================
+   CABEÇALHOS DOS GRÁFICOS (ESQUERDA)
+   ========================================================================== */
 .jft-chart-head {
   display: flex;
   flex-wrap: wrap;
@@ -281,10 +224,41 @@
 
 .jft-chart-title {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
+  color: #f1f5f9;
+}
+
+.jft-chart-subtitle {
+  font-size: 11px;
+  color: #7c8da6;
+  margin-top: 1px;
+}
+
+.jft-cursor-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 5px;
+  background: rgba(14, 116, 144, 0.28);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  color: #67e8f9;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.jft-oct-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: #131c2e;
+  border: 1px solid #26344d;
   color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .jft-chart-legend {
@@ -293,28 +267,27 @@
   align-items: center;
   gap: 12px;
   font-size: 11px;
+  color: #cbd5e1;
 }
 
-.jft-ruler-pill {
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: rgba(234, 179, 8, 0.15);
-  border: 1px solid rgba(234, 179, 8, 0.42);
-  color: #fde047;
-  font-weight: 600;
-}
-
-.jft-ir-pill {
+.jft-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: rgba(16, 185, 129, 0.15);
-  border: 1px solid rgba(16, 185, 129, 0.4);
-  color: #6ee7b7;
-  font-size: 11px;
-  font-weight: 600;
+  gap: 5px;
+}
+
+.jft-legend-swatch {
+  width: 11px;
+  height: 2.5px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.jft-legend-swatch-dashed {
+  width: 12px;
+  height: 0;
+  border-top: 2px dashed #f97316;
+  display: inline-block;
 }
 
 .jft-svg-block {
@@ -322,6 +295,12 @@
   display: block;
 }
 
+.jft-handle-cursor {
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+/* Barra de Qualidade Espectral (IR Filter) entre Impulso e Fase */
 .jft-quality-wrap {
   position: relative;
   width: 100%;
@@ -329,254 +308,217 @@
 
 .jft-quality-tooltip {
   position: absolute;
-  top: -38px;
+  top: -36px;
   z-index: 20;
   padding: 4px 10px;
   border-radius: 6px;
-  background: rgba(2, 6, 23, 0.96);
+  background: rgba(8, 12, 20, 0.96);
   border: 1px solid #334155;
   font-size: 11px;
   color: #f1f5f9;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
 }
 
-.jft-divider {
-  border-top: 1px solid rgba(30, 41, 59, 0.85);
-  margin: 6px 0;
-}
-
-.jft-handle-cursor {
-  cursor: ew-resize;
-  touch-action: none;
-}
-
-/* Métricas 2x2 à direita */
-.jft-metrics-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+/* ==========================================================================
+   COLUNA DIREITA — 1. CONTROLE DE ATRASO (DELAY)
+   ========================================================================== */
+.jft-delay-card {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
 }
 
-.jft-metric-card {
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.92);
-  border: 1px solid rgba(51, 65, 85, 0.8);
-  padding: 10px;
-  transition: border-color 0.15s ease;
-}
-
-.jft-metric-card.is-ok {
-  border-color: rgba(16, 185, 129, 0.45);
-}
-
-.jft-metric-card.is-warn {
-  border-color: rgba(245, 158, 11, 0.5);
-}
-
-.jft-metric-card.is-fail {
-  border-color: rgba(244, 63, 94, 0.55);
-}
-
-.jft-metric-top {
+.jft-delay-readout-box {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  color: #94a3b8;
+  justify-content: center;
+  padding: 14px 12px 12px;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #0d2533 0%, #0a1d29 100%);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  box-shadow: inset 0 0 24px rgba(14, 165, 233, 0.08);
+  text-align: center;
 }
 
-.jft-metric-val {
-  font-size: 20px;
+.jft-delay-ms-big {
+  font-size: 32px;
   font-weight: 700;
+  color: #38bdf8;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  text-shadow: 0 0 18px rgba(56, 189, 248, 0.28);
+}
+
+.jft-delay-cm-sub {
   margin-top: 4px;
-  color: #f1f5f9;
+  font-size: 15px;
+  font-weight: 600;
+  color: #4ade80;
+  line-height: 1.2;
 }
 
-.jft-metric-val.is-ok { color: #6ee7b7; }
-.jft-metric-val.is-warn { color: #fcd34d; }
-.jft-metric-val.is-fail { color: #fda4af; }
-
-.jft-metric-goal {
-  font-size: 10px;
-  color: #64748b;
-  margin-top: 2px;
+.jft-slider-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
 }
 
-/* Display duplo grande ms + cm */
-.jft-dual-display {
+.jft-step-pill-btn {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #131c2c;
+  border: 1px solid #283548;
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.jft-step-pill-btn:hover:not(:disabled) {
+  background: #1e293b;
+  border-color: #38bdf8;
+}
+
+.jft-step-pill-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.jft-slider-track-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 0 0;
+}
+
+.jft-slider-ruler-bg {
+  width: 100%;
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: linear-gradient(90deg, #0f172a 0%, #0f172a 55%, rgba(8, 47, 73, 0.38) 100%);
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(100, 116, 139, 0.38) 0px,
+    rgba(100, 116, 139, 0.38) 1px,
+    transparent 1px,
+    transparent 8%
+  );
+  background-size: 100% 10px;
+  background-repeat: no-repeat;
+  background-position: center;
 }
 
-.jft-dual-label {
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: #94a3b8;
-}
-
-.jft-dual-ms {
-  font-size: 26px;
-  font-weight: 700;
-  color: #7dd3fc;
-  line-height: 1.15;
-}
-
-.jft-dual-cm {
-  font-size: 26px;
-  font-weight: 700;
-  color: #fcd34d;
-  line-height: 1.15;
-  text-align: right;
-}
-
-.jft-dual-unit {
-  font-size: 13px;
-  font-weight: 400;
-  opacity: 0.82;
-}
-
-.jft-dual-sep {
-  width: 1px;
-  height: 38px;
-  background-color: #1e293b;
-}
-
-/* Sliders DSP */
 input[type='range'].jft-dsp-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
   background: transparent;
   cursor: pointer;
+  margin: 0;
 }
 
 input[type='range'].jft-dsp-slider::-webkit-slider-runnable-track {
-  height: 8px;
+  height: 4px;
   border-radius: 999px;
-  background: #1e293b;
-  border: 1px solid #334155;
+  background: #1e3a4c;
+  border: 1px solid rgba(56, 189, 248, 0.35);
 }
 
 input[type='range'].jft-dsp-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  height: 20px;
-  width: 14px;
-  border-radius: 4px;
-  background: #38bdf8;
-  border: 2px solid #0f172a;
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+  height: 16px;
+  width: 16px;
+  border-radius: 50%;
+  background: #0b1926;
+  border: 2.5px solid #38bdf8;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.65);
   margin-top: -7px;
   transition: transform 0.1s ease, background-color 0.15s ease;
 }
 
 input[type='range'].jft-dsp-slider::-webkit-slider-thumb:hover {
   transform: scale(1.12);
-  background: #7dd3fc;
+  background: #16324a;
 }
 
 input[type='range'].jft-gain-slider::-webkit-slider-thumb {
-  background: #f59e0b;
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
+  border-color: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.5);
 }
 
-/* Marcadores losango abaixo do slider */
-.jft-markers-track {
-  position: relative;
-  height: 28px;
-  width: 100%;
-  margin-top: 2px;
-}
-
-.jft-marker-btn {
-  position: absolute;
-  top: 0;
-  transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-}
-
-.jft-marker-diamond {
-  width: 9px;
-  height: 9px;
-  transform: rotate(45deg);
-  border: 1px solid #020617;
-}
-
-.jft-marker-diamond.is-leader { background-color: #34d399; }
-.jft-marker-diamond.is-cycle { background-color: #f43f5e; }
-
-.jft-marker-text {
-  font-size: 10px;
-  white-space: nowrap;
+.jft-slider-subreadout {
   margin-top: 3px;
+  font-size: 10.5px;
+  color: #94a3b8;
 }
 
-.jft-marker-text.is-leader { color: #6ee7b7; }
-.jft-marker-text.is-cycle { color: #fda4af; }
-
-/* Botões de passo fino 4 colunas */
-.jft-nudge-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
-}
-
-.jft-nudge-btn {
-  padding: 6px 4px;
-  border-radius: 8px;
-  background: #0f172a;
-  border: 1px solid #334155;
-  color: #e2e8f0;
+.jft-cycle-pill-btn {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(120, 68, 18, 0.26);
+  border: 1px solid rgba(217, 119, 6, 0.52);
+  color: #fbbf24;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.jft-nudge-btn.is-primary {
-  color: #7dd3fc;
+.jft-cycle-pill-btn:hover {
+  background: rgba(146, 84, 22, 0.38);
+}
+
+.jft-cycle-pill-btn.is-active {
+  background: rgba(153, 27, 27, 0.38);
+  border-color: rgba(248, 113, 113, 0.72);
+  color: #fecaca;
+}
+
+.jft-cycle-tag {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: rgba(180, 83, 9, 0.5);
+  color: #fde68a;
+  font-size: 10.5px;
   font-weight: 600;
 }
 
-.jft-nudge-btn:hover:not(:disabled) {
-  background: #1e293b;
+.jft-residual-line {
+  text-align: center;
+  font-size: 11px;
+  color: #8b9bb4;
 }
 
-.jft-nudge-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.jft-exact-input-row {
+.jft-delay-tools-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
-  color: #94a3b8;
+  padding-top: 4px;
+  border-top: 1px solid rgba(30, 41, 59, 0.7);
 }
 
 .jft-exact-input {
-  width: 92px;
-  padding: 4px 8px;
+  width: 78px;
+  padding: 4px 7px;
   border-radius: 6px;
-  border: 1px solid #334155;
-  background: #090d16;
+  border: 1px solid #283548;
+  background: #090e18;
   color: #e2e8f0;
-  font-size: 12px;
+  font-size: 11.5px;
   text-align: right;
 }
 
@@ -584,40 +526,286 @@ input[type='range'].jft-gain-slider::-webkit-slider-thumb {
   border-color: #f43f5e;
 }
 
-/* Alerta Salto de Ciclo */
-.jft-cycle-alert {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 8px;
-  background: rgba(76, 5, 25, 0.65);
-  border: 1px solid rgba(244, 63, 94, 0.6);
-  color: #fecdd3;
-  font-size: 12px;
-}
-
-.jft-align-btn {
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: none;
-  background: linear-gradient(90deg, #0284c7, #0891b2);
-  color: #ffffff;
-  font-size: 12px;
+.jft-align-cursor-btn {
+  flex: 1;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  background: rgba(14, 116, 144, 0.25);
+  color: #7dd3fc;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.jft-align-cursor-btn:hover {
+  background: rgba(14, 165, 233, 0.32);
+  color: #e0f2fe;
+}
+
+/* ==========================================================================
+   COLUNA DIREITA — 2. PARÂMETROS
+   ========================================================================== */
+.jft-params-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.jft-param-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.jft-param-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.jft-param-sub {
+  font-size: 10.5px;
+  color: #7c8da6;
+  margin-top: 1px;
+}
+
+.jft-pol-segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: #090e18;
+  border: 1px solid #243247;
+}
+
+.jft-pol-seg-btn {
+  min-width: 44px;
+  padding: 4px 11px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.jft-pol-seg-btn.is-active {
+  background: #38bdf8;
+  color: #06131f;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
+}
+
+.jft-eq-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.jft-eq-check-input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.jft-eq-check-box {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  border: 1.5px solid #334155;
+  background: #090e18;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  color: transparent;
+  font-size: 11px;
+  font-weight: 800;
+  margin-top: 1px;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.jft-eq-check-input:checked + .jft-eq-check-box {
+  background: #22b8cf;
+  border-color: #38bdf8;
+  color: #06131f;
+}
+
+.jft-rotation-pill {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #121927;
+  border: 1px solid #222f43;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.jft-gain-compact {
+  padding-top: 6px;
+  border-top: 1px solid rgba(30, 41, 59, 0.7);
+}
+
+/* ==========================================================================
+   COLUNA DIREITA — 3. MÉTRICAS DA JUNÇÃO (3 CARTÕES HORIZONTAIS EMPILHADOS)
+   ========================================================================== */
+.jft-metrics-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.jft-metric-row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(15, 62, 48, 0.28);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.jft-metric-row-card.is-warn {
+  background: rgba(113, 63, 18, 0.26);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.jft-metric-row-card.is-fail {
+  background: rgba(127, 29, 29, 0.28);
+  border-color: rgba(244, 63, 94, 0.5);
+}
+
+.jft-metric-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.jft-metric-meta {
+  font-size: 10.5px;
+  color: #8b9bb4;
+  margin-top: 2px;
+}
+
+.jft-metric-ok {
+  color: #34d399;
+  font-weight: 600;
+}
+
+.jft-metric-warn {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.jft-metric-fail {
+  color: #fb7185;
+  font-weight: 600;
+}
+
+.jft-metric-big-val {
+  font-size: 17px;
+  font-weight: 700;
+  color: #4ade80;
+  white-space: nowrap;
+}
+
+.jft-metric-big-val.is-warn {
+  color: #fcd34d;
+}
+
+.jft-metric-big-val.is-fail {
+  color: #fda4af;
+}
+
+.jft-metrics-summary-strip {
+  margin-top: 3px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: #121a28;
+  border-left: 3px solid #94a3b8;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+/* ==========================================================================
+   COLUNA DIREITA — 4. BOTÕES DE AÇÃO DE RODAPÉ
+   ========================================================================== */
+.jft-actions-block {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 
-.jft-align-btn:hover {
-  background: linear-gradient(90deg, #0ea5e9, #06b6d4);
+.jft-btn-save-primary {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(45, 212, 191, 0.45);
+  background: linear-gradient(180deg, #1693a5 0%, #117888 100%);
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.15s ease, opacity 0.15s ease;
+  box-shadow: 0 4px 14px rgba(20, 145, 165, 0.28);
 }
 
-/* Ranking Auto Phase Results (Pro pi video_05 / video_06) */
+.jft-btn-save-primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.jft-btn-save-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.jft-actions-secondary-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.jft-btn-apply-dsp {
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(20, 184, 166, 0.48);
+  background: rgba(15, 58, 68, 0.55);
+  color: #5eead4;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.jft-btn-apply-dsp:hover {
+  background: rgba(20, 83, 96, 0.72);
+}
+
+.jft-btn-discard {
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid #283548;
+  background: #131b29;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.jft-btn-discard:hover {
+  background: #1e293b;
+}
+
+/* Ranking Auto Phase Results */
 .jft-autophase-box {
   border-radius: 8px;
   background: rgba(15, 23, 42, 0.92);
@@ -639,58 +827,12 @@ input[type='range'].jft-gain-slider::-webkit-slider-thumb {
   border-bottom: 1px solid rgba(30, 41, 59, 0.8);
 }
 
-.jft-autophase-table tr.is- clickable,
 .jft-autophase-row {
   cursor: pointer;
 }
 
 .jft-autophase-row:hover {
   background: rgba(14, 165, 233, 0.14);
-}
-
-/* Polaridade e Rotação */
-.jft-pol-group {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: 8px;
-  background: #0f172a;
-  border: 1px solid #1e293b;
-}
-
-.jft-pol-btn {
-  padding: 5px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  border: 1px solid transparent;
-  background: transparent;
-  color: #94a3b8;
-  cursor: pointer;
-}
-
-.jft-pol-btn.is-normal {
-  background: rgba(16, 185, 129, 0.2);
-  color: #6ee7b7;
-  border-color: rgba(16, 185, 129, 0.42);
-}
-
-.jft-pol-btn.is-inv {
-  background: rgba(245, 158, 11, 0.2);
-  color: #fcd34d;
-  border-color: rgba(245, 158, 11, 0.42);
-}
-
-.jft-unverified-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.82);
-  border: 1px solid #1e293b;
-  font-size: 11px;
-  color: #94a3b8;
 }
 
 /* Barra SpectralQualityBar reutilizável em ResultsStep e AnalyzeArea */

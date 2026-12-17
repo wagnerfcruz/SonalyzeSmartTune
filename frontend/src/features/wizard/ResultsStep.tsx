@@ -105,7 +105,7 @@ export function ResultsStep({
       </table>
     </Card>)}
     <SubCandidatesPanel candidates={view.subCandidates} busy={busy || applying} onApply={apply} />
-    <Card title="Ajuste Fino de Junção (Cockpit)" collapsible defaultCollapsed>
+    <Card title="Ajuste Fino de Junção (Cockpit)" collapsible>
       <JunctionFineTune roundId={roundId} />
     </Card>
     <TrunkBassPanel roundId={roundId} />

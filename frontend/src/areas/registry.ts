@@ -111,12 +111,6 @@ export const AREAS: readonly AreaDefinition[] = [
         label: 'Alinhamento de tempo por par',
         description: 'Chegada, envelope e fase na junção de um par de vias.',
         role: 'secondary'
-      },
-      {
-        id: 'finetune',
-        label: 'Ajuste fino da junção',
-        description: 'Ajusta o delay do bloco frontal no passo do aparelho e grava a variante a partir da versão aplicada.',
-        role: 'secondary'
       }
     ]
   },
