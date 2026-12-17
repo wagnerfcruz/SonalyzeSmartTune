@@ -20,6 +20,13 @@ import { CAR_SPEAKER_SEQUENCE } from './measurement/speakerSequence';
 import { buildCaptureRequest, DEFAULT_SWEEP_SETTINGS } from './measurement/sweepSettings';
 import type { SweepSettings } from './measurement/sweepSettings';
 import { toMeasurementRecord } from './measurement/mapping';
+import {
+  parseRewTextExport,
+  synthesizeCausalImpulseFromMagnitude,
+  toRewMeasurementRecord
+} from './measurement/rewParser';
+import { DEFAULT_SESSION_TARGET } from './measurement/targetCurves';
+import type { SessionTargetCurve } from './measurement/targetCurves';
 import type { FingerprintCapture, FingerprintFitResult, FingerprintPlan } from './features/fingerprint/types';
 import type { MeasurementDto } from './measurement/mapping';
 
@@ -41,13 +48,68 @@ const IDLE_LEVEL: LevelMeterState = {
  * Keeping the state here rather than in the areas is what lets a user measure in one area and see the curves in another
  * without the state being re-created on every tab switch.
  */
+const SESSION_STORAGE_KEY = 'sonalyze.session.history.v1';
+const TARGET_STORAGE_KEY = 'sonalyze.session.targetCurve.v1';
+
+function loadSavedHistory(): MeasurementRecord[] {
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as MeasurementRecord[]).map((rec) => {
+      // Auto-upgrade legacy 1-sample REW .txt imports cached in localStorage to full 2,048-sample causal IRs
+      if (
+        !rec.measurementId &&
+        Array.isArray(rec.impulse) &&
+        rec.impulse.length <= 2 &&
+        Array.isArray(rec.magnitude) &&
+        rec.magnitude.length > 2 &&
+        Array.isArray(rec.phase) &&
+        rec.phase.some(([, p]) => p !== null)
+      ) {
+        const freqs: number[] = [];
+        const mags: number[] = [];
+        for (const [f, m] of rec.magnitude) {
+          if (typeof f === 'number' && typeof m === 'number' && Number.isFinite(f) && Number.isFinite(m)) {
+            freqs.push(f);
+            mags.push(m);
+          }
+        }
+        if (freqs.length > 2) {
+          return {
+            ...rec,
+            impulse: synthesizeCausalImpulseFromMagnitude(freqs, mags, rec.peakMs || 0, rec.sampleRate || 48000)
+          };
+        }
+      }
+      return rec;
+    });
+  } catch {
+    return [];
+  }
+}
+
+function loadSavedTarget(): SessionTargetCurve {
+  try {
+    const raw = window.localStorage.getItem(TARGET_STORAGE_KEY);
+    if (!raw) return DEFAULT_SESSION_TARGET;
+    const parsed = JSON.parse(raw) as SessionTargetCurve;
+    return parsed && typeof parsed.name === 'string' ? parsed : DEFAULT_SESSION_TARGET;
+  } catch {
+    return DEFAULT_SESSION_TARGET;
+  }
+}
+
 function App() {
   const [area, setArea] = useState<AreaId>('measure');
   // The tool another area asked Ajustar to open, e.g. the declaration the REW import needs before it can receive an IR.
-  const [adjustTool, setAdjustTool] = useState<'wizard' | 'studio' | 'time-alignment' | 'finetune' | null>(null);
-  const [history, setHistory] = useState<MeasurementRecord[]>([]);
+  const [adjustTool, setAdjustTool] = useState<'workbench' | 'wizard' | 'studio' | 'time-alignment' | 'finetune' | null>(null);
+  const [history, setHistory] = useState<MeasurementRecord[]>(loadSavedHistory);
+  const [targetCurve, setTargetCurve] = useState<SessionTargetCurve>(loadSavedTarget);
+  const [showTargetCurve, setShowTargetCurve] = useState<boolean>(true);
   const [isMeasuring, setIsMeasuring] = useState(false);
-  const [measureStatus, setMeasureStatus] = useState('Pronto • Motor Acústico Resonalyze v0.8.8');
+  const [measureStatus, setMeasureStatus] = useState('Pronto • Sonalyze SmartTune');
 
   // Audio selection.
   const [inDevice, setInDevice] = useState(-1);
@@ -84,6 +146,22 @@ function App() {
   // The electrical-fingerprint captures of this session, by sheet entry (Req. 12.1).
   const [fingerprintCaptures, setFingerprintCaptures] = useState<FingerprintCapture[]>([]);
   const [fingerprintPlan, setFingerprintPlan] = useState<FingerprintPlan | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(history));
+    } catch {
+      // Ignore quota errors on very large sessions.
+    }
+  }, [history]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TARGET_STORAGE_KEY, JSON.stringify(targetCurve));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [targetCurve]);
 
   // The sheet the panel lists; read once when the app opens, from the open project's profile (Req. 12.1).
   useEffect(() => {
@@ -335,6 +413,23 @@ function App() {
 
   const steps = AREAS.map((entry) => ({ id: entry.id, label: entry.label }));
 
+  const handleImportRewFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    const imported: MeasurementRecord[] = [];
+    const baseId = Date.now();
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const text = await file.text();
+      const parsed = parseRewTextExport(text, file.name);
+      const color = COLORS[(history.length + i) % COLORS.length];
+      imported.push(toRewMeasurementRecord(parsed, baseId + i, color));
+    }
+    if (imported.length > 0) {
+      setHistory((prev) => [...prev, ...imported]);
+      setMeasureStatus(`${imported.length} medição(ões) do REW importada(s) para a sessão.`);
+    }
+  };
+
   return (
     <div className="app-container">
       <header className="app-header">
@@ -399,6 +494,7 @@ function App() {
             onMeasure={startMeasure}
             onCheckLevel={checkAudioLevel}
             onSimulateCar={simulateCarCabin}
+            onImportRewFiles={handleImportRewFiles}
             onToggleVisibility={(id) =>
               setHistory((prev) => prev.map((h) => (h.id === id ? { ...h, visible: !h.visible } : h)))
             }
@@ -419,19 +515,26 @@ function App() {
           />
         )}
 
-        {area === 'adjust' && (
+        <div style={{ display: area === 'adjust' ? 'flex' : 'none', flex: 1, minHeight: 0, width: '100%' }}>
           <AdjustArea
             onMeasured={dto => upsertTrace(toMeasurementRecord(dto, history.length))}
             audio={audioSelection}
             settings={settings}
             history={history}
             simulations={simulations}
+            targetCurve={targetCurve}
+            onTargetCurveChange={setTargetCurve}
             onApplyDelay={(traceId, delayMs) =>
               setSimulations((prev) => ({ ...prev, [traceId]: delayMs }))
             }
+            onImportRewFiles={handleImportRewFiles}
+            onImportRecords={(records) => {
+              setHistory((prev) => [...prev, ...records]);
+              setMeasureStatus(`${records.length} via(s) sincronizada(s) direto do REW Live API.`);
+            }}
             openTool={adjustTool}
           />
-        )}
+        </div>
 
         {area === 'analyze' && (
           <AnalyzeArea
@@ -443,6 +546,10 @@ function App() {
             showExcessPhase={showExcessPhase}
             showCoherence={showCoherence}
             smoothingCode={smoothingCode}
+            targetCurve={targetCurve}
+            onTargetCurveChange={setTargetCurve}
+            showTargetCurve={showTargetCurve}
+            onToggleTargetCurve={setShowTargetCurve}
             apiBase={API_BASE}
             onChartViewChange={setChartView}
             onIrSubViewChange={setIrSubView}
@@ -458,7 +565,7 @@ function App() {
       </main>
 
       <footer className="status-bar">
-        <span>Resonalyze Car Audio Edition · DSP em C# / .NET 8</span>
+        <span>Sonalyze SmartTune · Motor Acústico DSP</span>
         <span>{measureStatus}</span>
         <span>{captureSampleRate} Hz · FFT complexa em ponto duplo</span>
       </footer>

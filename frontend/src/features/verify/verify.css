@@ -106,6 +106,26 @@
   font-size: var(--font-size-xs);
 }
 
+.verify-required {
+  list-style: none;
+  padding: 0;
+  margin: var(--space-2) 0 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.verify-required-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.verify-required-name {
+  font-weight: 600;
+  min-width: 16ch;
+}
+
 .ab-variants {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));

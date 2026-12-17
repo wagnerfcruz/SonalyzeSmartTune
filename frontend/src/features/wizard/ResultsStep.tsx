@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react';
 import { wizardApi } from '../../api/client';
 import type { ApplyCandidateDto, DspSheetDto } from '../../api/types';
 import { AcousticChart } from '../../components/charts/AcousticChart';
+import { SpectralQualityBar } from '../../components/charts/SpectralQualityBar';
 import { Badge } from '../../components/ui/Badge';
 import { Card } from '../../components/ui/Card';
+import { JunctionFineTune } from '../finetune/JunctionFineTune';
 import { resultsView } from './results';
 import type { ResultsInput } from './results';
 import { SubCandidatesPanel } from './SubCandidatesPanel';
@@ -33,6 +35,7 @@ export function ResultsStep({
   const view = useMemo(() => resultsView(solution), [solution]);
   const { run, busy: applying, error } = useWizardRequest();
   const [applied, setApplied] = useState<ApplyCandidateDto | null>(null);
+  const [eqOnMag, setEqOnMag] = useState(true);
 
   function apply(rank: number, confirmed: boolean) {
     void run(async signal => {
@@ -45,14 +48,39 @@ export function ResultsStep({
   }
 
   return <div className="wizard-results">
-    <p role="status">Estado da solução: {view.status}</p>
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+      <p role="status" style={{ margin: 0 }}>Estado da solução: {view.status}</p>
+      <label className="inline-toggle" style={{ cursor: 'pointer' }}>
+        <input type="checkbox" checked={eqOnMag} onChange={(e) => setEqOnMag(e.target.checked)} />
+        <span>Pré-visualizar filtros/ganhos (EQ on MAG)</span>
+      </label>
+    </div>
     {view.warnings.length > 0 && <ul role="alert" className="wizard-warnings">
       {view.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
     </ul>}
     {view.junctions.map(junction => <Card key={junction.junction} title={junction.name}>
-      {junction.chart
-        ? <AcousticChart spec={junction.chart} height="240px" />
-        : <p role="status">Nenhum candidato desta junção tem soma prevista.</p>}
+      {junction.chart ? (
+        <>
+          <SpectralQualityBar points={junction.chart.series[0]?.data} xRangeHz={[20, 20000]} />
+          <AcousticChart
+            spec={
+              eqOnMag
+                ? junction.chart
+                : {
+                    ...junction.chart,
+                    series: junction.chart.series.slice(0, 1).map((s) => ({
+                      ...s,
+                      name: `${s.name} (referência sem alternativas)`,
+                      color: '#94a3b8'
+                    }))
+                  }
+            }
+            height="240px"
+          />
+        </>
+      ) : (
+        <p role="status">Nenhum candidato desta junção tem soma prevista.</p>
+      )}
       <table className="wizard-table">
         <thead>
           <tr>
@@ -77,6 +105,9 @@ export function ResultsStep({
       </table>
     </Card>)}
     <SubCandidatesPanel candidates={view.subCandidates} busy={busy || applying} onApply={apply} />
+    <Card title="Ajuste Fino de Junção (Cockpit)" collapsible>
+      <JunctionFineTune roundId={roundId} />
+    </Card>
     <TrunkBassPanel roundId={roundId} />
     <Card title="Ganhos propostos">
       <table className="wizard-table">
@@ -98,6 +129,6 @@ export function ResultsStep({
     </Card>
     {applied && <p role="status">{applied.message}</p>}
     {error && <p role="alert">{error}</p>}
-    <button type="button" className="ui-button ui-button-primary" onClick={next}>Ver a folha do STEG</button>
+    <button type="button" className="ui-button ui-button-primary" onClick={next}>Ver a folha do DSP</button>
   </div>;
 }

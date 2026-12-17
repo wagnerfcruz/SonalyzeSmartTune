@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import fc from 'fast-check';
 import {
-  clampTicks, delayMarks, delayMsOf, formatDelayMs, maxDelayTicks, parseDelayInput, stepDecimals, ticksNearest
+  clampTicks, delayCmOfMs, delayMarks, delayMsOf, formatDelayMs, formatDistanceCm, maxDelayTicks, parseDelayInput,
+  stepDecimals, ticksNearest
 } from './deviceGridInput';
 import type { DelayGrid } from './deviceGridInput';
 
@@ -107,6 +108,13 @@ it('clampTicks e ticksNearest seguem a grade do aparelho', () => {
   expect(ticksNearest(1.375, steg)).toBe(138);
   expect(ticksNearest(1.384, steg)).toBe(138);
   expect(ticksNearest(-1.375, steg)).toBe(-138);
+});
+
+it('converte e formata distância acústica em cm (34,3 cm/ms)', () => {
+  expect(delayCmOfMs(0)).toBe(0);
+  expect(delayCmOfMs(2.48)).toBe(85.1);
+  expect(formatDistanceCm(0)).toBe('0,0 cm');
+  expect(formatDistanceCm(2.48)).toBe('85,1 cm');
 });
 
 /** The oracle of Property 40: the tick the input represents, or null when it represents none. Read from the text and

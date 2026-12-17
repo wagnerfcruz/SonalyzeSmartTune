@@ -70,7 +70,7 @@ export const AREAS: readonly AreaDefinition[] = [
       },
       {
         id: 'fingerprint',
-        label: 'Impressão elétrica do STEG',
+        label: 'Impressão elétrica do DSP',
         description: 'Mede a saída do DSP ligada à entrada da interface para verificar filtros e leis.',
         role: 'secondary'
       },
@@ -91,7 +91,7 @@ export const AREAS: readonly AreaDefinition[] = [
       {
         id: 'wizard',
         label: 'Assistente de alinhamento',
-        description: 'Roda portões, crossovers, frente, sub e traseiros e entrega a folha do STEG.',
+        description: 'Roda portões, crossovers, frente, sub e traseiros e entrega a folha do DSP.',
         role: 'primary'
       },
       {
@@ -101,15 +101,15 @@ export const AREAS: readonly AreaDefinition[] = [
         role: 'secondary'
       },
       {
-        id: 'time-alignment',
-        label: 'Alinhamento de tempo por par',
-        description: 'Chegada, envelope e fase na junção de um par de vias.',
+        id: 'finetune',
+        label: 'Ajuste fino de junção',
+        description: 'Cockpit com IR Filter, alças de banda arrastáveis, EQ on MAG e delay em ms + cm.',
         role: 'secondary'
       },
       {
-        id: 'finetune',
-        label: 'Ajuste fino da junção',
-        description: 'Ajusta o delay do bloco frontal no passo do aparelho e grava a variante a partir da versão aplicada.',
+        id: 'time-alignment',
+        label: 'Alinhamento de tempo por par',
+        description: 'Chegada, envelope e fase na junção de um par de vias.',
         role: 'secondary'
       }
     ]

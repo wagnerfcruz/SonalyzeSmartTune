@@ -196,9 +196,15 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  width: 340px;
-  min-width: 280px;
+  width: 380px;
+  min-width: 300px;
   flex-shrink: 0;
+}
+
+.area-column select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .area-column-wide {
@@ -216,9 +222,58 @@
   flex-wrap: wrap;
 }
 
+.filtered-ir-view,
+.distortion-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.distortion-chart-pane {
+  flex: 0 0 285px;
+  height: 285px;
+  position: relative;
+}
+
+.rew-dropzone {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-2);
+  background-color: var(--color-surface-sunken);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-dim);
+  cursor: pointer;
+}
+
+.rew-dropzone:hover {
+  border-color: var(--color-accent);
+  color: var(--color-text);
+}
+
+.analyze-stacked {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 6px;
+  padding: var(--space-1) var(--space-3);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.analyze-stacked-pane {
+  flex: 1 1 185px;
+  min-height: 185px;
+  position: relative;
+}
+
 .area-chart {
   flex: 1;
-  min-height: 240px;
+  min-height: 320px;
   position: relative;
 }
 
@@ -383,4 +438,303 @@
   .app-status-text {
     max-width: 20ch;
   }
+}
+
+/* Polarity 3-Pulse Tester (video_03) */
+.polarity-pulse-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background-color: #0d1422;
+  border: 1px solid rgba(30, 41, 59, 0.92);
+}
+
+.polarity-pulse-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.polarity-pulse-title {
+  display: block;
+  font-size: 12px;
+  color: #e2e8f0;
+}
+
+.polarity-pulse-sub {
+  display: block;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.polarity-pulse-indicators {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.polarity-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid #334155;
+  color: #64748b;
+  background: #0f172a;
+}
+
+.polarity-pill.is-same-active {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.55);
+}
+
+.polarity-pill.is-opp-active {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.55);
+}
+
+.polarity-pulse-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.polarity-play-btn {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: none;
+  background: linear-gradient(90deg, #0284c7, #0891b2);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.polarity-play-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.polarity-sim-group {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.polarity-sim-btn {
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: #cbd5e1;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.polarity-sim-btn:hover:not(:disabled) {
+  background: #1e293b;
+}
+
+.polarity-invert-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #94a3b8;
+  cursor: pointer;
+}
+
+.polarity-error {
+  margin: 0;
+  font-size: 11px;
+  color: #fda4af;
+}
+
+.polarity-verdict-banner {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.polarity-verdict-banner.is-same {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.48);
+  color: #6ee7b7;
+}
+
+.polarity-verdict-banner.is-opposite {
+  background: rgba(244, 63, 94, 0.16);
+  border: 1px solid rgba(244, 63, 94, 0.48);
+  color: #fda4af;
+}
+
+.polarity-verdict-meta {
+  font-size: 11px;
+  margin-top: 2px;
+  opacity: 0.92;
+  font-variant-numeric: tabular-nums;
+}
+
+.polarity-wave-svg {
+  width: 100%;
+  height: 96px;
+  display: block;
+}
+
+/* Visual Audio Interface Guide Card (video_04) */
+.audio-guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #0d1422;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.audio-guide-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.audio-guide-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #6ee7b7;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-guide-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.audio-guide-box {
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid #334155;
+}
+
+.audio-guide-box.is-warn {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.audio-guide-box.is-ok {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.audio-guide-box-title {
+  font-weight: 600;
+  margin-bottom: 3px;
+  color: #f1f5f9;
+}
+
+.audio-guide-box.is-ok .audio-guide-box-title {
+  color: #6ee7b7;
+}
+
+.audio-guide-box.is-warn .audio-guide-box-title {
+  color: #fcd34d;
+}
+
+.audio-guide-box p {
+  margin: 0;
+  line-height: 1.38;
+  color: #94a3b8;
+}
+
+.audio-guide-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  color: #94a3b8;
+  border-top: 1px solid #1e293b;
+  padding-top: 6px;
+}
+
+/* REW-style Distortion Interactive Bottom Legend & Live Readouts */
+.rew-distortion-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 6px 18px;
+  margin: 4px var(--space-3) var(--space-2);
+  padding: 10px 14px;
+  border-radius: 8px;
+  background-color: #141414;
+  border: 1px solid #2b2b2b;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rew-dist-item {
+  display: grid;
+  grid-template-columns: 18px minmax(120px, 1fr) 44px auto;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.rew-dist-item:hover {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.rew-dist-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rew-dist-swatch {
+  height: 2.5px;
+  width: 100%;
+  border-radius: 2px;
+}
+
+.rew-dist-val {
+  text-align: right;
+  font-family: var(--font-mono);
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
+.target-selector-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.target-param-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wizard-target-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: var(--space-3);
 }

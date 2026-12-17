@@ -3,9 +3,12 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { AcousticChart } from '../components/charts/AcousticChart';
+import { SpectralQualityBar } from '../components/charts/SpectralQualityBar';
 import { DistortionView } from '../components/DistortionView';
 import { FilteredIrView } from '../components/FilteredIrView';
+import { TargetCurveSelector } from '../components/TargetCurveSelector';
 import { VerifyArea } from '../features/verify/VerifyArea';
+import type { SessionTargetCurve } from '../measurement/targetCurves';
 import { buildAnalysisChartSpec } from '../charts/analysisSpec';
 import type { ChartView, IrSubView } from '../charts/analysisSpec';
 import { distortionUnavailableReason } from '../charts/distortionSpec';
@@ -37,9 +40,10 @@ const SMOOTHING_CHOICES: Array<{ code: number; label: string }> = [
  * 8.5 — the harmonic distortion and the filtered IR. They are views, not separate screens, because they read the same
  * capture the analysis views read.
  */
-type AnalyzeView = ChartView | 'distortion' | 'filtered' | 'verify';
+type AnalyzeView = ChartView | 'spl-phase' | 'distortion' | 'filtered' | 'verify';
 
 const VIEWS: Array<{ id: AnalyzeView; label: string }> = [
+  { id: 'spl-phase', label: 'SPL + Fase' },
   { id: 'spl', label: 'SPL + coerência' },
   { id: 'phase', label: 'Fase' },
   { id: 'gd', label: 'Group delay' },
@@ -70,6 +74,10 @@ export function AnalyzeArea({
   showExcessPhase,
   showCoherence,
   smoothingCode,
+  targetCurve,
+  onTargetCurveChange,
+  showTargetCurve = true,
+  onToggleTargetCurve,
   apiBase,
   onChartViewChange,
   onIrSubViewChange,
@@ -89,6 +97,10 @@ export function AnalyzeArea({
   showExcessPhase: boolean;
   showCoherence: boolean;
   smoothingCode: number;
+  targetCurve?: SessionTargetCurve;
+  onTargetCurveChange?: (next: SessionTargetCurve) => void;
+  showTargetCurve?: boolean;
+  onToggleTargetCurve?: (show: boolean) => void;
   /** Base URL of the API; the area fetches its own distortion and filtered IR. */
   apiBase: string;
   onChartViewChange: (view: ChartView) => void;
@@ -106,9 +118,10 @@ export function AnalyzeArea({
   // The new views are local state: they belong to this area's reading, not to the session the whole app shares.
   const [analyzeView, setAnalyzeView] = useState<AnalyzeView>(chartView);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedTraceNumId, setSelectedTraceNumId] = useState<number | null>(null);
   const [distortion, setDistortion] = useState<DistortionDto | null>(null);
   const [distortionProblem, setDistortionProblem] = useState<{ code?: string } | null>(null);
-  const [distortionUnits, setDistortionUnits] = useState<DistortionUnits>('percent');
+  const [distortionUnits, setDistortionUnits] = useState<DistortionUnits>('spl');
   const [distortionLoading, setDistortionLoading] = useState(false);
   const [filtered, setFiltered] = useState<FilteredIrDto | null>(null);
   const [filteredProblem, setFilteredProblem] = useState<string | null>(null);
@@ -127,9 +140,26 @@ export function AnalyzeArea({
     [history]
   );
 
-  const activeId = captured.some((entry) => entry.measurementId === selectedId)
-    ? selectedId
-    : (captured[0]?.measurementId ?? null);
+  const selectedTrace = useMemo(() => {
+    if (selectedTraceNumId !== null) {
+      const found = history.find((h) => h.id === selectedTraceNumId);
+      if (found) return found;
+    }
+    if (selectedId !== null) {
+      const byMeas = history.find((h) => h.measurementId === selectedId);
+      if (byMeas) return byMeas;
+    }
+    // Prefer a Subwoofer or Midbass first (where demo distortion lives), else first trace in history.
+    return (
+      history.find((h) => h.measurementId && (h.suggestedRole === 'Subwoofer' || h.suggestedRole === 'Midbass')) ??
+      history[0] ??
+      null
+    );
+  }, [history, selectedTraceNumId, selectedId]);
+
+  const activeId =
+    selectedTrace?.measurementId ??
+    (captured.some((entry) => entry.measurementId === selectedId) ? selectedId : (captured[0]?.measurementId ?? null));
 
   // A smoothing or view change that keeps the old curves on screen while the new ones arrive.
   const hasTraces = history.some((h) => h.visible);
@@ -144,9 +174,11 @@ export function AnalyzeArea({
         wrapPhase,
         showMinPhase,
         showExcessPhase,
-        showCoherence
+        showCoherence,
+        targetCurve,
+        showTargetCurve
       }),
-    [history, chartView, irSubView, wrapPhase, showMinPhase, showExcessPhase, showCoherence]
+    [history, chartView, irSubView, wrapPhase, showMinPhase, showExcessPhase, showCoherence, targetCurve, showTargetCurve]
   );
 
   // The distortion is stored with the capture, so opening the view is one GET; a REW capture answers with a refusal,
@@ -318,7 +350,29 @@ export function AnalyzeArea({
           </div>
         )}
 
-        {(analyzeView === 'distortion' || analyzeView === 'filtered') && captured.length > 0 && (
+        {analyzeView === 'distortion' && history.length > 0 && (
+          <label className="field-inline" title="Escolha qual alto-falante avaliar na distorção.">
+            <span>Alto-falante</span>
+            <select
+              className="dark-select"
+              value={selectedTrace?.id ?? ''}
+              onChange={(e) => {
+                const nextNum = Number(e.target.value);
+                setSelectedTraceNumId(nextNum);
+                const match = history.find((h) => h.id === nextNum);
+                setSelectedId(match?.measurementId ?? null);
+              }}
+            >
+              {history.map((trace) => (
+                <option key={trace.id} value={trace.id}>
+                  {trace.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        {analyzeView === 'filtered' && captured.length > 0 && (
           <label className="field-inline" title="Captura que a vista lê.">
             <span>Captura</span>
             <select
@@ -336,17 +390,27 @@ export function AnalyzeArea({
         )}
 
         <div className="segmented">
-          {analyzeView === 'spl' && (
-            <label className="inline-toggle">
-              <input
-                type="checkbox"
-                checked={showCoherence}
-                onChange={(e) => onToggleCoherence(e.target.checked)}
-              />
-              Coerência γ²
-            </label>
+          {(analyzeView === 'spl' || analyzeView === 'spl-phase') && (
+            <>
+              <label className="inline-toggle">
+                <input
+                  type="checkbox"
+                  checked={showCoherence}
+                  onChange={(e) => onToggleCoherence(e.target.checked)}
+                />
+                Coerência γ²
+              </label>
+              {targetCurve && onTargetCurveChange && (
+                <TargetCurveSelector
+                  value={targetCurve}
+                  onChange={onTargetCurveChange}
+                  showCurve={showTargetCurve}
+                  onToggleShowCurve={onToggleTargetCurve}
+                />
+              )}
+            </>
           )}
-          {analyzeView === 'phase' && (
+          {(analyzeView === 'phase' || analyzeView === 'spl-phase') && (
             <>
               <label className="inline-toggle">
                 <input type="checkbox" checked={wrapPhase} onChange={(e) => onToggleWrapPhase(e.target.checked)} />
@@ -383,8 +447,8 @@ export function AnalyzeArea({
             </>
           )}
           {analyzeView === 'distortion' && (
-            <Badge tone="neutral" title="Percentual do fundamental, ou o nível relativo em dB.">
-              {distortionUnits === 'percent' ? 'Percentual' : 'dB'}
+            <Badge tone="neutral" title="Escala ativa no gráfico de distorção.">
+              {distortionUnits === 'spl' ? 'SPL (dB · REW)' : distortionUnits === 'percent' ? 'Percentual (%)' : 'dBr'}
             </Badge>
           )}
         </div>
@@ -399,6 +463,8 @@ export function AnalyzeArea({
           unavailableReason={distortionProblem === null ? null : distortionUnavailableReason(distortionProblem)}
           isLoading={distortionLoading}
           onUnitsChange={setDistortionUnits}
+          speakerName={selectedTrace?.name}
+          fallbackMagnitude={selectedTrace?.magnitude}
         />
       ) : analyzeView === 'filtered' ? (
         <FilteredIrView
@@ -410,6 +476,59 @@ export function AnalyzeArea({
           onCenterChange={setCenterHz}
           onWidthChange={setWidthOctaves}
         />
+      ) : analyzeView === 'spl-phase' ? (
+        hasTraces ? (
+          <div className="analyze-stacked">
+            <div className="analyze-stacked-pane">
+              <AcousticChart
+                spec={buildAnalysisChartSpec({
+                  history,
+                  chartView: 'spl',
+                  irSubView,
+                  simulations: {},
+                  wrapPhase,
+                  showMinPhase,
+                  showExcessPhase,
+                  showCoherence,
+                  targetCurve,
+                  showTargetCurve
+                })}
+              />
+            </div>
+            <SpectralQualityBar
+              points={
+                history.find((h) => h.visible && (h.coherence?.length ?? 0) > 0)?.coherence ??
+                history.find((h) => h.visible)?.magnitude
+              }
+            />
+            <div className="analyze-stacked-pane">
+              <AcousticChart
+                spec={buildAnalysisChartSpec({
+                  history,
+                  chartView: 'phase',
+                  irSubView,
+                  simulations: {},
+                  wrapPhase,
+                  showMinPhase,
+                  showExcessPhase,
+                  showCoherence,
+                  targetCurve,
+                  showTargetCurve
+                })}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="area-chart">
+            <div className="chart-empty">
+              <span className="chart-empty-icon">🚗 ∿</span>
+              <strong>Nada medido ainda</strong>
+              <span>
+                Meça as vias na área <strong>Medir</strong> para ver as curvas aqui.
+              </span>
+            </div>
+          </div>
+        )
       ) : (
         <div className="area-chart">
           {hasTraces ? (

@@ -1,8 +1,11 @@
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { MeasurementOptions } from '../components/MeasurementOptions';
 import { AudioSettings } from '../components/AudioSettings';
+import { AudioInterfaceGuideCard } from '../components/AudioInterfaceGuideCard';
+import { PolarityPulseTester } from '../components/PolarityPulseTester';
 import type { ActiveAudioSummary } from '../components/AudioSettings';
 import { CAR_SPEAKER_SEQUENCE } from '../measurement/speakerSequence';
 import { FingerprintPanel } from '../features/fingerprint/FingerprintPanel';
@@ -41,6 +44,7 @@ export function MeasureArea({
   onMeasure,
   onCheckLevel,
   onSimulateCar,
+  onImportRewFiles,
   onToggleVisibility,
   onRename,
   onRemove,
@@ -86,6 +90,7 @@ export function MeasureArea({
   onMeasure: () => void;
   onCheckLevel: () => void;
   onSimulateCar: () => void;
+  onImportRewFiles: (files: File[] | FileList) => Promise<void>;
   onToggleVisibility: (id: number) => void;
   onRename: (id: number, name: string) => void;
   onRemove: (id: number) => void;
@@ -103,8 +108,26 @@ export function MeasureArea({
    */
   onDeclareBaseline?: () => void;
 }) {
+  const [rewError, setRewError] = useState<string | null>(null);
   const preset = CAR_SPEAKER_SEQUENCE[sequenceStepIdx] ?? CAR_SPEAKER_SEQUENCE[0];
   const protectTweeter = settings.hpfType !== 'Off';
+  const measureRef = useRef(onMeasure);
+  measureRef.current = onMeasure;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.repeat || isMeasuring) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || target?.isContentEditable) {
+        return;
+      }
+      event.preventDefault();
+      measureRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMeasuring]);
 
   return (
     <div className="area">
@@ -114,8 +137,8 @@ export function MeasureArea({
           <p className="area-purpose">Capture cada via com o loopback, conferindo nível, coerência e chegada.</p>
         </div>
         <div className="area-primary">
-          <Button variant="primary" onClick={onMeasure} disabled={isMeasuring} title="Dispara o sweep exponencial na saída escolhida e mede a resposta ao impulso com referência de loopback.">
-            {isMeasuring ? '⏳ Medindo…' : '▶ Medir canal'}
+          <Button variant="primary" onClick={onMeasure} disabled={isMeasuring} title="Dispara o sweep exponencial na saída escolhida e mede a resposta ao impulso com referência de loopback (Atalho: Space).">
+            {isMeasuring ? '⏳ Medindo…' : '▶ Medir canal (Space)'}
           </Button>
           <Button onClick={onCheckLevel} disabled={isMeasuring || level.isChecking} title="Toca um pulso curto no mesmo volume do sweep, para validar o ganho sem clipar.">
             {level.isChecking ? 'Lendo…' : 'Testar nível'}
@@ -220,7 +243,12 @@ export function MeasureArea({
             isBusy={isMeasuring}
           />
 
+          <Card title="Polaridade acústica por pulso (3 pulsos)" collapsible>
+            <PolarityPulseTester />
+          </Card>
+
           <Card title="Interface de áudio" collapsible defaultCollapsed>
+            <AudioInterfaceGuideCard />
             <AudioSettings {...audio} />
           </Card>
 
@@ -253,6 +281,49 @@ export function MeasureArea({
             <Button onClick={onSimulateCar} disabled={isMeasuring}>
               🧪 Abrir demonstração de 10 canais
             </Button>
+          </Card>
+
+          <Card title="Importar medições do REW (.txt)" collapsible>
+            <p className="field-hint">
+              Carregue vários arquivos exportados do REW (<code>*(sw).txt</code>) de uma vez para testar alinhamento,
+              junções e análise com as medições reais do seu carro.
+            </p>
+            <label
+              className="rew-dropzone"
+              onDragOver={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const dropped = event.dataTransfer.files ? Array.from(event.dataTransfer.files) : [];
+                if (isMeasuring || dropped.length === 0) return;
+                setRewError(null);
+                void onImportRewFiles(dropped).catch((cause: unknown) => {
+                  setRewError(cause instanceof Error ? cause.message : 'Falha ao ler arquivo do REW.');
+                });
+              }}
+            >
+              <span>Arraste vários arquivos .txt do REW aqui ou clique para selecionar</span>
+              <input
+                type="file"
+                accept=".txt,text/plain"
+                multiple
+                disabled={isMeasuring}
+                aria-label="Importar arquivos .txt do REW"
+                onChange={(event) => {
+                  const picked = event.target.files ? Array.from(event.target.files) : [];
+                  event.target.value = '';
+                  if (picked.length === 0) return;
+                  setRewError(null);
+                  void onImportRewFiles(picked).catch((cause: unknown) => {
+                    setRewError(cause instanceof Error ? cause.message : 'Falha ao ler arquivo do REW.');
+                  });
+                }}
+              />
+            </label>
+            {rewError && <p className="field-error" role="alert">{rewError}</p>}
           </Card>
         </div>
 

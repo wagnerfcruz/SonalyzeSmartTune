@@ -1,6 +1,8 @@
 import type { AcousticChartSpec, ChartSeries } from '../charts/option';
 import { applyDelayToUnwrappedPhase, splitByCoherence, wrapWithBreaks } from '../charts/transforms';
 import type { CurvePoint } from '../charts/transforms';
+import { sampleTargetCurve } from '../measurement/targetCurves';
+import type { SessionTargetCurve } from '../measurement/targetCurves';
 import type { MeasurementRecord } from '../measurement/types';
 
 /** Which family of curves the analysis chart shows. */
@@ -19,6 +21,22 @@ export interface ChartSpecInputs {
   showMinPhase: boolean;
   showExcessPhase: boolean;
   showCoherence: boolean;
+  targetCurve?: SessionTargetCurve | null;
+  showTargetCurve?: boolean;
+}
+
+function medianReferenceAnchorDb(traces: readonly MeasurementRecord[]): number {
+  const samples: number[] = [];
+  for (const t of traces) {
+    for (const [f, y] of t.magnitude) {
+      if (f >= 450 && f <= 1200 && y !== null && Number.isFinite(y)) {
+        samples.push(y);
+      }
+    }
+  }
+  if (samples.length === 0) return 0;
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)];
 }
 
 /**
@@ -37,7 +55,9 @@ export function buildAnalysisChartSpec(inputs: ChartSpecInputs): AcousticChartSp
     wrapPhase,
     showMinPhase,
     showExcessPhase,
-    showCoherence
+    showCoherence,
+    targetCurve,
+    showTargetCurve
   } = inputs;
 
   const visibleTraces = history.filter((h) => h.visible);
@@ -81,6 +101,17 @@ export function buildAnalysisChartSpec(inputs: ChartSpecInputs): AcousticChartSp
         });
       }
     });
+
+    if (showTargetCurve && targetCurve && visibleTraces.length > 0) {
+      const anchorDb = medianReferenceAnchorDb(visibleTraces);
+      series.push({
+        id: 'target-curve',
+        name: `Alvo: ${targetCurve.name}`,
+        color: '#e879f9',
+        dash: 'dashed',
+        data: sampleTargetCurve(targetCurve, anchorDb)
+      });
+    }
 
     return { kind: 'magnitude', series, yLabel: 'SPL (dB)' };
   }
@@ -184,6 +215,6 @@ export function buildAnalysisChartSpec(inputs: ChartSpecInputs): AcousticChartSp
     refMs: visibleTraces[0]?.peakMs ?? null,
     yLabel:
       irSubView === 'etc' ? 'ETC Envelope (dB)' : irSubView === 'step' ? 'Step Response' : 'Amplitude (%)',
-    xRangeMs: irSubView === 'etc' || irSubView === 'step' ? [-25, 180] : [-20, 180]
+    xRangeMs: irSubView === 'etc' || irSubView === 'step' ? [-25, 180] : [-5, 35]
   };
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MeasurementDto } from '../../measurement/mapping';
 import { wizardApi } from '../../api/client';
 import type { Capture, Setup } from '../../api/types';
@@ -6,6 +6,7 @@ import type { AudioSelection, SweepSettings } from '../../measurement/sweepSetti
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
+import { PolarityPulseTester } from '../../components/PolarityPulseTester';
 import { nextCapture } from './nextCapture';
 import { MicrophoneGuide } from './MicrophoneGuide';
 import { pointDescriptions } from './pointDescriptions';
@@ -24,11 +25,13 @@ export function CaptureStep({ setup, progress, confirmed, audio, settings, refre
   const [resultId, setResultId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  const [polarityResult, setPolarityResult] = useState<'Positive' | 'Negative' | null>(null);
   const { busy, error, run } = useWizardRequest();
   const next = useMemo(() => nextCapture(progress), [progress]);
   const slot = progress.rows.find(r => r.channel.channelId === selected?.channelId)?.slots.find(s => s.pointId === selected.pointId) ?? next;
   const result = setup.captures.find(c => c.id === resultId) ?? slot?.latest;
   const ready = canCapture(setup, confirmed);
+  const captureRef = useRef<() => void>(() => {});
 
   function select(s: Slot) {
     setSelected({ channelId: s.channel.channelId, pointId: s.pointId });
@@ -50,8 +53,35 @@ export function CaptureStep({ setup, progress, confirmed, audio, settings, refre
     setSelected(stored.quality?.overall === 'Failed' ? { channelId: channel.channelId, pointId } : null);
     setFile(null);
     const measurement = 'magnitude' in receipt ? receipt : await wizardApi.measurement(receipt.id, signal);
-    if (measurement && !signal.aborted) onMeasured(measurement);
+    if (measurement && !signal.aborted) {
+      const polarity = 'polarityEstimate' in measurement ? measurement.polarityEstimate : undefined;
+      if (polarity === 'Positive' || polarity === 'Negative') {
+        setPolarityResult(polarity);
+      }
+      onMeasured(measurement);
+    }
   }
+
+  captureRef.current = () => {
+    if (!slot || !ready || busy || (importing && !file)) return;
+    void run(capture);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.repeat) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || target?.isContentEditable) {
+        return;
+      }
+      event.preventDefault();
+      captureRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   return <>
     {!next && <p role="status">Todos os pontos obrigatórios estão aprovados.</p>}
     {result && <CaptureResult result={result} channel={setup.car.channels.find(ch => ch.channelId === result.channelId)?.displayName} />}
@@ -66,9 +96,13 @@ export function CaptureStep({ setup, progress, confirmed, audio, settings, refre
             onChange={e => setFile(e.target.files?.[0] ?? null)} /></label>
         </> : <p>Deixe somente a saída {slot.channel.dspOutput} do DSP aberta para medir {slot.channel.displayName}.</p>}
       </fieldset>
-      <Button variant="primary" disabled={busy || !ready || (importing && !file)} onClick={() => void run(capture)}>
-        {busy ? 'Aguarde…' : captureAction(slot.latest?.quality, importing)}
-      </Button>
+      <div className="capture-actions-row">
+        <Button variant="primary" disabled={busy || !ready || (importing && !file)} onClick={() => void run(capture)}>
+          {busy ? 'Aguarde…' : captureAction(slot.latest?.quality, importing)}
+        </Button>
+        {!importing && <span className="capture-shortcut-hint">Atalho: pressione Space para capturar</span>}
+      </div>
+      {!importing && <PolarityPulseTester externalPolarity={polarityResult} />}
     </Card>}
     {error && <p role="alert">{error}</p>}
     <div className="wizard-grid">

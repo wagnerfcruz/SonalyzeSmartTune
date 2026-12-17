@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import ReactECharts from 'echarts-for-react';
 import { buildAcousticOption } from '../../charts/option';
 import type { AcousticChartSpec } from '../../charts/option';
@@ -14,10 +15,11 @@ export function AcousticChart({
   spec: AcousticChartSpec;
   height?: string;
 }) {
+  const option = useMemo(() => buildAcousticOption(spec), [spec]);
+
   return (
     <ReactECharts
-      // A new option object every render is what `notMerge` needs to replace the series rather than merge them.
-      option={buildAcousticOption(spec)}
+      option={option}
       notMerge={true}
       lazyUpdate={false}
       opts={{ renderer: 'canvas' }}

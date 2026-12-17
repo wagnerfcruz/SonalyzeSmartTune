@@ -21,7 +21,7 @@ export const chartTokens = {
   ok: '#00e676',
   warn: '#ffb74d',
   fail: '#ff5252',
-  lineWidth: 1.75,
+  lineWidth: 2,
 } as const;
 
 /** Colours for series picked by index, so a chart of N curves never repeats a hue early. */
@@ -126,11 +126,15 @@ export function buildAcousticOption(spec: AcousticChartSpec): AcousticOption {
       smooth: false,
       connectNulls: false,
       step: false,
+      sampling: false,
+      clip: true,
       lineStyle: {
         width: chartTokens.lineWidth,
         color: s.color,
         type: s.dash ?? 'solid',
         opacity: s.opacity ?? 1,
+        cap: 'round',
+        join: 'round',
       },
       itemStyle: { color: s.color, opacity: s.opacity ?? 1 },
       emphasis: { focus: 'series' },
@@ -168,7 +172,15 @@ export function buildAcousticOption(spec: AcousticChartSpec): AcousticOption {
           name: m.name,
           xAxis: m.xMs,
           lineStyle: { color: m.kind === 'warn' ? chartTokens.warn : chartTokens.accent, width: 1, type: 'dashed' },
-          label: { formatter: m.name, position: 'insideEndTop', color: chartTokens.text },
+          label: {
+            formatter: m.name,
+            position: 'insideEndTop',
+            rotate: 0,
+            distance: [6, 6],
+            color: chartTokens.text,
+            backgroundColor: chartTokens.background,
+            padding: [2, 4]
+          },
         })),
       };
     }
@@ -178,7 +190,7 @@ export function buildAcousticOption(spec: AcousticChartSpec): AcousticOption {
     backgroundColor: chartTokens.background,
     // Animated redraws make a live readout hard to follow; the chart is static per measurement.
     animation: false,
-    grid: { left: 56, right: hasRightAxis ? 56 : 18, top: 30, bottom: 58, containLabel: false },
+    grid: { left: 56, right: hasRightAxis ? 56 : 18, top: 38, bottom: 58, containLabel: false },
     tooltip: {
       trigger: 'axis',
       axisPointer: {
@@ -197,10 +209,12 @@ export function buildAcousticOption(spec: AcousticChartSpec): AcousticOption {
       textStyle: { color: chartTokens.textDim, fontSize: 10 },
       // Clicking a legend entry hides and shows that series (Req. 6.5).
       selectedMode: true,
-      data: series.map((s) => s.name as string),
+      data: series
+        .filter((s) => !String(s.id ?? '').endsWith('-below'))
+        .map((s) => s.name as string),
     },
     toolbox: {
-      right: 8,
+      right: hasRightAxis ? 58 : 12,
       top: 2,
       iconStyle: { borderColor: chartTokens.textDim },
       feature: {
@@ -213,7 +227,9 @@ export function buildAcousticOption(spec: AcousticChartSpec): AcousticOption {
       { type: 'inside', yAxisIndex: 0, filterMode: 'none' },
     ],
     xAxis: isTimeAxis ? timeAxis(spec) : frequencyAxis(spec),
-    yAxis: hasRightAxis ? [leftAxis(spec), coherenceAxis()] : [leftAxis(spec)],
+    yAxis: hasRightAxis
+      ? [leftAxis(spec), spec.kind === 'distortion' ? distortionRightAxis() : coherenceAxis()]
+      : [leftAxis(spec)],
     series,
   };
 }
@@ -252,7 +268,8 @@ function leftAxis(spec: AcousticChartSpec): Record<string, unknown> {
   return {
     type: 'value',
     name: spec.yLabel,
-    nameTextStyle: { color: chartTokens.textDim },
+    nameGap: 24,
+    nameTextStyle: { color: chartTokens.textDim, align: 'left', padding: [0, 0, 0, -42] },
     axisLine: { lineStyle: { color: chartTokens.textDim } },
     axisLabel: { color: chartTokens.textDim },
     minorTick: { show: true, splitNumber: 5 },
@@ -271,6 +288,19 @@ function coherenceAxis(): Record<string, unknown> {
     max: 1,
     axisLine: { lineStyle: { color: chartTokens.accent } },
     axisLabel: { color: chartTokens.accent },
+    splitLine: { show: false },
+    axisPointer: { label: { show: true } },
+  };
+}
+
+function distortionRightAxis(): Record<string, unknown> {
+  return {
+    type: 'value',
+    name: 'Fundamental (dB)',
+    nameGap: 18,
+    nameTextStyle: { color: '#d97706' },
+    axisLine: { lineStyle: { color: '#d97706' } },
+    axisLabel: { color: '#d97706' },
     splitLine: { show: false },
     axisPointer: { label: { show: true } },
   };

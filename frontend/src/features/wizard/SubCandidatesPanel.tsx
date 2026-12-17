@@ -71,7 +71,7 @@ export function SubCandidatesPanel({
                 onClick={() => (candidate.requiresConfirmation ? setPending(candidate) : onApply(candidate.rank, false))}
                 title={candidate.requiresConfirmation
                   ? cycleSkipExplanation(candidate)
-                  : 'Aplica este candidato e monta a folha do STEG.'}
+                  : 'Aplica este candidato e monta a folha do DSP.'}
               >
                 {candidate.requiresConfirmation ? 'Confirmar…' : 'Aplicar'}
               </Button>
