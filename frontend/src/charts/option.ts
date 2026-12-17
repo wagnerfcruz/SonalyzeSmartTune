@@ -176,7 +176,7 @@ export function buildAcousticOption(spec: AcousticChartSpec): AcousticOption {
             formatter: m.name,
             position: 'insideEndTop',
             rotate: 0,
-            distance: [4, 18],
+            distance: [6, 6],
             color: chartTokens.text,
             backgroundColor: chartTokens.background,
             padding: [2, 4]
@@ -268,8 +268,8 @@ function leftAxis(spec: AcousticChartSpec): Record<string, unknown> {
   return {
     type: 'value',
     name: spec.yLabel,
-    nameGap: 18,
-    nameTextStyle: { color: chartTokens.textDim },
+    nameGap: 24,
+    nameTextStyle: { color: chartTokens.textDim, align: 'left', padding: [0, 0, 0, -42] },
     axisLine: { lineStyle: { color: chartTokens.textDim } },
     axisLabel: { color: chartTokens.textDim },
     minorTick: { show: true, splitNumber: 5 },

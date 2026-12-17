@@ -557,12 +557,13 @@ export function JunctionFineTune({
       const modalLow = 1 + 0.08 * Math.sin(Math.log2(f / 30) * Math.PI * 1.4);
       const modalHigh = 1 + 0.07 * Math.cos(Math.log2(f / 120) * Math.PI * 1.6);
       const hfRolloff = f > 14000 ? Math.pow(14000 / f, 1.8) : 1;
-      // Reference phase time origin at the reference arrival (+ tiny natural HF dispersion) so phase is clean to 20 kHz
-      // while preserving 100% of the exact relative phase Δφ(f) and complex coherent sum |Low + High|.
+      // Match synthetic plant voicing to the active target curve shelf so aligned sum hugs Alvo across presets
+      const lowShelfLin = Math.pow(10, evaluateTargetDb(targetCurve, Math.min(f, sc.fc * 1.25)) / 20);
+      const highTiltLin = Math.pow(10, evaluateTargetDb(targetCurve, Math.max(f, sc.fc * 1.15)) / 20);
       const dispersionLowSec = 0.00029;
       const dispersionHighSec = -0.00008;
-      plantLow = cPolar(modalLow, -2 * Math.PI * f * ((sc.physicalFlightDiffMs / 1000) + dispersionLowSec));
-      plantHigh = cPolar(modalHigh * hfRolloff, -2 * Math.PI * f * dispersionHighSec);
+      plantLow = cPolar(modalLow * lowShelfLin, -2 * Math.PI * f * ((sc.physicalFlightDiffMs / 1000) + dispersionLowSec));
+      plantHigh = cPolar(modalHigh * highTiltLin * hfRolloff, -2 * Math.PI * f * dispersionHighSec);
     }
 
     const coh = coherenceAt(f, sc);
@@ -1337,6 +1338,29 @@ export function JunctionFineTune({
               <span className="jft-chart-title jft-mono">
                 QUALIDADE ESPECTRAL (IR FILTER) — {fmtFreq(computed.validRange[0])} ↔ {fmtFreq(computed.validRange[1])}
               </span>
+              {qualityTip && (
+                <span className="jft-mono" style={{ fontSize: 11, color: '#cbd5e1' }}>
+                  <span
+                    style={{
+                      color:
+                        qualityTip.tier === 'valid'
+                          ? '#4ade80'
+                          : qualityTip.tier === 'warn'
+                            ? '#fbbf24'
+                            : '#f87171',
+                      fontWeight: 600
+                    }}
+                  >
+                    ●{' '}
+                    {qualityTip.tier === 'valid'
+                      ? 'Faixa Útil Válida'
+                      : qualityTip.tier === 'warn'
+                        ? 'Transição / Atenção'
+                        : 'Rejeitado / Ruído'}
+                  </span>{' '}
+                  · {fmtFreq(qualityTip.freqHz)} · Coerência {Math.round(qualityTip.coh * 100)}%
+                </span>
+              )}
             </div>
 
             <div className="jft-quality-wrap">
@@ -1414,30 +1438,6 @@ export function JunctionFineTune({
                   </text>
                 )}
               </svg>
-
-              {qualityTip && (
-                <div className="jft-quality-tooltip jft-mono" style={{ left: qualityTip.leftPx }}>
-                  <span
-                    style={{
-                      color:
-                        qualityTip.tier === 'valid'
-                          ? '#4ade80'
-                          : qualityTip.tier === 'warn'
-                            ? '#fbbf24'
-                            : '#f87171',
-                      fontWeight: 600
-                    }}
-                  >
-                    ●{' '}
-                    {qualityTip.tier === 'valid'
-                      ? 'Faixa Útil Válida'
-                      : qualityTip.tier === 'warn'
-                        ? 'Transição / Atenção'
-                        : 'Rejeitado / Ruído'}
-                  </span>{' '}
-                  · {fmtFreq(qualityTip.freqHz)} · Coerência {Math.round(qualityTip.coh * 100)}%
-                </div>
-              )}
             </div>
           </div>
 
