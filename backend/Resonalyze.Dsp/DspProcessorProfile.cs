@@ -6,6 +6,8 @@ namespace Resonalyze.Dsp;
 /// See docs/tech/dsp-processor-catalog.md.</summary>
 /// <param name="DelayStepMs">Output-delay resolution; null when unknown.</param>
 /// <param name="Facts">Tunable device facts with how far each is trusted; null when the catalog has none for the model.</param>
+/// <param name="CatalogId">The file identity, for an entry whose names do not spell one — the brand-neutral profile's
+/// name carries accents and a slash. Null derives it from the names.</param>
 public sealed record DspProcessorPreset(
     string Manufacturer,
     string ModelName,
@@ -15,10 +17,11 @@ public sealed record DspProcessorPreset(
     bool PhaseControl = false,
     bool FirFilters = false,
     double? DelayStepMs = null,
-    DspDeviceFacts? Facts = null)
+    DspDeviceFacts? Facts = null,
+    string? CatalogId = null)
 {
     /// <summary>Stable file identity, e.g. <c>helix-dsp-ultra-s</c>.</summary>
-    public string Id { get; } = MakeId(Manufacturer, ModelName);
+    public string Id { get; } = CatalogId ?? MakeId(Manufacturer, ModelName);
 
     public string DisplayName => Manufacturer.Length == 0
         ? ModelName
@@ -73,8 +76,14 @@ public sealed record DspProcessorProfile(
 public static class DspProcessorCatalog
 {
     // Selector order. Q convention is per model; only Panacea's is measured. See docs/tech/dsp-processor-catalog.md#properties.
+    //
+    // The first entry is the brand-neutral profile a new project starts on (T20): it states no manufacturer, so the
+    // catalog's generic defaults answer for every fact and the user is never pushed onto a brand they do not own. The
+    // named models below stay selectable, and the STEG SS-DSP12 keeps its own facts.
     private static readonly DspProcessorPreset[] PresetList =
     [
+        new("", "DSP Padrão / Genérico", 48_000, PeqQConvention.Rbj, CatalogId: "dsp-padrao-generico"),
+
         new("AMP", "Panacea v1/v2", 96_000, PeqQConvention.Symmetric),
 
         new("HELIX", "NEXT DSP ULTRA XT", 96_000, PeqQConvention.Rbj, PhaseControl: true),
@@ -135,6 +144,13 @@ public static class DspProcessorCatalog
         PresetList.ToDictionary(preset => preset.Id, StringComparer.Ordinal);
 
     public static IReadOnlyList<DspProcessorPreset> Presets => PresetList;
+
+    /// <summary>The brand-neutral profile a new project starts on (T20): no manufacturer, so the catalog's generic
+    /// defaults answer for every fact. It is the first entry of <see cref="Presets"/>.</summary>
+    public const string NeutralPresetId = "dsp-padrao-generico";
+
+    /// <summary>The brand-neutral profile, the one a new project starts on.</summary>
+    public static DspProcessorPreset NeutralPreset { get; } = PresetsById[NeutralPresetId];
 
     public static IReadOnlyList<int> SelectableSampleRatesHz { get; } =
         [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using Resonalyze.Dsp;
 using Resonalyze.Tuning;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 
@@ -86,7 +88,9 @@ public sealed record WizardSessionSnapshot(
     ConfigVersion? CurrentConfigVersion,
     IReadOnlyList<RoundDocument> Rounds,
     IReadOnlyList<VariantDocument> Variants,
-    IReadOnlyList<StoredMeasurementRecord> Captures);
+    IReadOnlyList<StoredMeasurementRecord> Captures,
+    GainStageMap? EnvelopeMap = null,
+    IReadOnlyList<StepTestTrial>? EnvelopeTrials = null);
 
 /// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
 public sealed record ProjectSaveOutcome(ProjectSaveResult Result, ProjectDocument? Document);
@@ -98,7 +102,9 @@ public sealed record ProjectSaveOutcome(ProjectSaveResult Result, ProjectDocumen
 /// </summary>
 public sealed class WizardSessionState
 {
-    public const string DefaultPresetId = "steg-ss-dsp12";
+    /// <summary>The profile a new project starts on: the brand-neutral one (T20), so the user is never pushed onto a
+    /// processor they do not own. The named models, the STEG SS-DSP12 included, stay selectable in the catalog.</summary>
+    public const string DefaultPresetId = DspProcessorCatalog.NeutralPresetId;
     public const string DefaultProjectName = "Novo Projeto";
 
     private readonly ICaptureSession captureSession;
@@ -115,6 +121,8 @@ public sealed class WizardSessionState
     private IReadOnlyList<ConfigVersion> configVersions = Array.Empty<ConfigVersion>();
     private IReadOnlyList<RoundDocument> rounds = Array.Empty<RoundDocument>();
     private IReadOnlyList<VariantDocument> variants = Array.Empty<VariantDocument>();
+    private GainStageMap? envelopeMap;
+    private IReadOnlyList<StepTestTrial> envelopeTrials = Array.Empty<StepTestTrial>();
 
     public WizardSessionState()
         : this(GlobalCaptureSession.Instance)
@@ -168,6 +176,8 @@ public sealed class WizardSessionState
             configVersions = Array.Empty<ConfigVersion>();
             rounds = Array.Empty<RoundDocument>();
             variants = Array.Empty<VariantDocument>();
+            envelopeMap = null;
+            envelopeTrials = Array.Empty<StepTestTrial>();
             captureSession.ReplaceAll(Array.Empty<StoredMeasurementRecord>());
             return SnapshotCore();
         }
@@ -298,6 +308,41 @@ public sealed class WizardSessionState
         try
         {
             target = newTarget;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Sets or clears the chain's gain stage map (T20).</summary>
+    public void SetEnvelopeMap(GainStageMap? map)
+    {
+        gate.Wait();
+        try
+        {
+            envelopeMap = map;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Appends one supervised step test (T20), keeping the trials already recorded.</summary>
+    /// <exception cref="ArgumentException">The trial names no channel, with the reason in Portuguese.</exception>
+    public void AddEnvelopeTrial(StepTestTrial trial)
+    {
+        ArgumentNullException.ThrowIfNull(trial);
+        if (string.IsNullOrWhiteSpace(trial.ChannelId))
+        {
+            throw new ArgumentException("O ensaio precisa informar o canal ensaiado.", nameof(trial));
+        }
+
+        gate.Wait();
+        try
+        {
+            envelopeTrials = Array.AsReadOnly(envelopeTrials.Concat(new[] { trial }).ToArray());
         }
         finally
         {
@@ -641,6 +686,10 @@ public sealed class WizardSessionState
         configVersions = restoredVersions;
         rounds = restoredRounds;
         variants = restoredVariants;
+        envelopeMap = document.EnvelopeMap;
+        envelopeTrials = document.EnvelopeTrials is { } trials
+            ? Array.AsReadOnly(trials.ToArray())
+            : Array.Empty<StepTestTrial>();
 
         return new ProjectLoadResult(ProjectLoadStatus.Loaded, document);
     }
@@ -663,7 +712,9 @@ public sealed class WizardSessionState
             ConfigVersions: configVersions,
             Rounds: rounds,
             Captures: captures,
-            Variants: variants);
+            Variants: variants,
+            EnvelopeMap: envelopeMap,
+            EnvelopeTrials: envelopeTrials);
 
     private string ResolveProjectName(string? requestedName, string fallbackProjectId) =>
         !string.IsNullOrWhiteSpace(requestedName) ? requestedName.Trim()
@@ -685,5 +736,7 @@ public sealed class WizardSessionState
             CurrentConfigVersion: configVersions.Count > 0 ? configVersions[^1] : null,
             Rounds: rounds,
             Variants: variants,
-            Captures: captureSession.GetAll());
+            Captures: captureSession.GetAll(),
+            EnvelopeMap: envelopeMap,
+            EnvelopeTrials: envelopeTrials);
 }

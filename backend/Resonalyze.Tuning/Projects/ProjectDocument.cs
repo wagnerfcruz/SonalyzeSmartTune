@@ -1,3 +1,5 @@
+using Resonalyze.Tuning.Envelope;
+
 namespace Resonalyze.Tuning.Projects;
 
 /// <summary>
@@ -19,6 +21,10 @@ namespace Resonalyze.Tuning.Projects;
 /// <param name="Rounds">The measurement rounds, in the order they were taken.</param>
 /// <param name="Captures">The captures of every round.</param>
 /// <param name="Variants">The configurations saved for A/B listening.</param>
+/// <param name="EnvelopeMap">The chain's gain stage map (T20); null until the user declares it, and for a project written
+/// before the map was recorded.</param>
+/// <param name="EnvelopeTrials">The supervised step tests (T20), in the order they were run; null until the first test
+/// and for a project written before they were recorded.</param>
 public sealed record ProjectDocument(
     int FormatVersion,
     string ProjectId,
@@ -31,7 +37,9 @@ public sealed record ProjectDocument(
     IReadOnlyList<ConfigVersion> ConfigVersions,
     IReadOnlyList<RoundDocument> Rounds,
     IReadOnlyList<CaptureDocument> Captures,
-    IReadOnlyList<VariantDocument> Variants)
+    IReadOnlyList<VariantDocument> Variants,
+    GainStageMap? EnvelopeMap = null,
+    IReadOnlyList<StepTestTrial>? EnvelopeTrials = null)
 {
     /// <summary>The project file format this version of SmartTune writes and reads.</summary>
     public const int CurrentFormatVersion = 1;

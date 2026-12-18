@@ -15,6 +15,9 @@ namespace Resonalyze.Tuning.Junctions;
 /// <param name="DipFitBand">The band the dip's offset is fitted over, in Hz.</param>
 /// <param name="PowerSum">Score by the coherent power sum instead of the phase width: true from 1 kHz up (Req. 13.11).</param>
 /// <param name="ReachMs">The reach of the Margin, in ms: 0.10 below 1 kHz and 0.02 above (Req. 13.3, 13.11).</param>
+/// <param name="ThdWarnPercent">The THD above which a candidate of this junction is demoted, in percent (Req. 15.10). The
+/// limit is the class's own: a subwoofer tolerates far more distortion than a tweeter, and one number for every junction
+/// would either pass an audible tweeter or refuse a usable sub.</param>
 public sealed record JunctionClass(
     string Name,
     (double Lo, double Hi) LowPassBounds,
@@ -24,19 +27,23 @@ public sealed record JunctionClass(
     (double Lo, double Hi) DipBand,
     (double Lo, double Hi) DipFitBand,
     bool PowerSum,
-    double ReachMs)
+    double ReachMs,
+    double ThdWarnPercent)
 {
-    /// <summary>The sub↔midbass junction: 40–125 Hz crossovers, read on 20–630 Hz.</summary>
+    /// <summary>The sub↔midbass junction: 40–200 Hz low-pass, 40–125 Hz high-pass, read on 20–630 Hz. The low-pass reaches
+    /// 200 Hz so a sub with an early natural roll-off can still cross acoustically at 80–100 Hz; the acoustic leak gates
+    /// (−24 dB at 100·k Hz and −30 dB over 125–200·k Hz) keep it from bleeding into the midbass band.</summary>
     public static JunctionClass Bass { get; } = new(
         Name: "grave",
-        LowPassBounds: (40.0, 125.0),
+        LowPassBounds: (40.0, 200.0),
         HighPassBounds: (40.0, 125.0),
         CrossingWindow: (35.0, 200.0),
         Grid: (20.0, 630.0),
         DipBand: (45.0, 110.0),
         DipFitBand: (100.0, 250.0),
         PowerSum: false,
-        ReachMs: JunctionConstants.DelayToleranceMs);
+        ReachMs: JunctionConstants.DelayToleranceMs,
+        ThdWarnPercent: 10.0);
 
     /// <summary>The midbass↔mid junction: 150–600 Hz crossovers, read on 20–1600 Hz.</summary>
     public static JunctionClass MidbassMid { get; } = new(
@@ -48,7 +55,8 @@ public sealed record JunctionClass(
         DipBand: (180.0, 600.0),
         DipFitBand: (700.0, 1_500.0),
         PowerSum: false,
-        ReachMs: JunctionConstants.DelayToleranceMs);
+        ReachMs: JunctionConstants.DelayToleranceMs,
+        ThdWarnPercent: 3.0);
 
     /// <summary>The mid↔tweeter junction: 1.6–5 kHz crossovers, read on 400 Hz–20 kHz, scored by the power sum with a
     /// 0.02 ms margin (Req. 13.11).</summary>
@@ -61,7 +69,8 @@ public sealed record JunctionClass(
         DipBand: (1_600.0, 6_300.0),
         DipFitBand: (700.0, 1_500.0),
         PowerSum: true,
-        ReachMs: JunctionConstants.UpperDelayToleranceMs);
+        ReachMs: JunctionConstants.UpperDelayToleranceMs,
+        ThdWarnPercent: 2.0);
 
     /// <summary>Every class, in the order the design lists them.</summary>
     public static IReadOnlyList<JunctionClass> All { get; } = Array.AsReadOnly(new[]

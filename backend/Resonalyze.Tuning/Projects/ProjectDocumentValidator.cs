@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Resonalyze.Tuning.Distortion;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Quality;
 
@@ -24,7 +25,76 @@ internal static class ProjectDocumentValidator
         ?? Items(project.ConfigVersions, "configVersions", Check)
         ?? Items(project.Rounds, "rounds", Check)
         ?? Items(project.Captures, "captures", Check)
-        ?? Items(project.Variants, "variants", Check);
+        ?? Items(project.Variants, "variants", Check)
+        ?? Optional(project.EnvelopeMap, "envelopeMap", Check)
+        ?? OptionalItems(project.EnvelopeTrials, "envelopeTrials", Check);
+
+    // The map's own rules: every stage names what it feeds and a driver with an Fs states a positive one. The channels
+    // need not exist in the car yet — the map can be declared before the topology is finished — but nothing may be
+    // empty or non-finite.
+    private static string? Check(GainStageMap map, string path) =>
+        Items(map.DspInputs, $"{path}.dspInputs", Check)
+        ?? Items(map.DspOutputs, $"{path}.dspOutputs", Check)
+        ?? Items(map.Amplifiers, $"{path}.amplifiers", Check)
+        ?? Items(map.Drivers, $"{path}.drivers", Check)
+        ?? Items(map.Controls, $"{path}.controls", Check);
+
+    private static string? Check(DspInputStage stage, string path) =>
+        (stage.InputNumber >= 1 ? null : $"o valor de {path}.inputNumber precisa ser 1 ou maior")
+        ?? Present(stage.Name, $"{path}.name");
+
+    private static string? Check(DspOutputStage stage, string path) =>
+        (stage.OutputNumber >= 1 ? null : $"o valor de {path}.outputNumber precisa ser 1 ou maior")
+        ?? Present(stage.ChannelId, $"{path}.channelId");
+
+    private static string? Check(AmplifierStage stage, string path) =>
+        Present(stage.AmplifierId, $"{path}.amplifierId")
+        ?? Present(stage.Name, $"{path}.name")
+        ?? Present(stage.ChannelId, $"{path}.channelId")
+        ?? OptionalFinite(stage.NominalPowerW, $"{path}.nominalPowerW")
+        ?? OptionalFinite(stage.NominalLoadOhms, $"{path}.nominalLoadOhms")
+        ?? OptionalFinite(stage.MinGainDb, $"{path}.minGainDb")
+        ?? OptionalFinite(stage.MaxGainDb, $"{path}.maxGainDb");
+
+    private static string? Check(DriverStage stage, string path) =>
+        Present(stage.ChannelId, $"{path}.channelId")
+        ?? Present(stage.Name, $"{path}.name")
+        ?? OptionalFinite(stage.NominalPowerW, $"{path}.nominalPowerW")
+        ?? OptionalFinite(stage.ImpedanceOhms, $"{path}.impedanceOhms")
+        ?? (stage.FsHz is not { } fs || (fs > 0 && double.IsFinite(fs))
+            ? null
+            : $"o valor de {path}.fsHz precisa ser um número finito maior que zero");
+
+    private static string? Check(GainControl control, string path) =>
+        Present(control.ControlId, $"{path}.controlId")
+        ?? Present(control.DisplayName, $"{path}.displayName")
+        ?? Defined(control.Kind, $"{path}.kind")
+        ?? (control.ChannelIds.Count > 0
+            ? Items(control.ChannelIds, $"{path}.channelIds", NoFurtherCheck)
+            : $"o valor de {path}.channelIds precisa listar ao menos um canal");
+
+    private static string? Check(StepTestTrial trial, string path) =>
+        Present(trial.ChannelId, $"{path}.channelId")
+        ?? Items(trial.Steps, $"{path}.steps", Check);
+
+    private static string? Check(StepTestStep step, string path) =>
+        Finite(step.OutputLevelDb, $"{path}.outputLevelDb")
+        ?? (step.FrequencyHz > 0 && double.IsFinite(step.FrequencyHz)
+            ? null
+            : $"o valor de {path}.frequencyHz precisa ser um número finito maior que zero")
+        ?? Defined(step.Instrument, $"{path}.instrument")
+        ?? OptionalFinite(step.RmsVoltage, $"{path}.rmsVoltage")
+        ?? OptionalFinite(step.LoadOhms, $"{path}.loadOhms")
+        ?? OptionalFinite(step.NoiseFloorDbfs, $"{path}.noiseFloorDbfs")
+        ?? OptionalFinite(step.ReferenceLevelDbfs, $"{path}.referenceLevelDbfs");
+
+    private static string? OptionalFinite(double? value, string path) =>
+        value is not { } number || double.IsFinite(number) ? null : $"o valor de {path} precisa ser um número finito";
+
+    // A list the model allows to be absent: null is "nobody recorded one", not a missing member.
+    private static string? OptionalItems<T>(IReadOnlyList<T>? items, string path, Func<T, string, string?> check)
+        where T : class =>
+        items is null ? null : Items(items, path, check);
 
     private static string? Check(CarSetup car, string path) =>
         Defined(car.ListeningPosition, $"{path}.listeningPosition")

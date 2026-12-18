@@ -1,6 +1,7 @@
 using System.Numerics;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -80,6 +81,11 @@ public sealed record UpperJunctionInputs(
 /// <param name="SubChannelIds">The subwoofer's channel ids, so the bass junction's THD lookup reads only its own drivers
 /// (Req. 15.10).</param>
 /// <param name="MidbassChannelIds">The midbasses' channel ids.</param>
+/// <param name="FsHzByChannel">Each driver's free-air resonance, in Hz, by channel id (T20). A way whose Fs is stated
+/// refuses a high-pass below the floor its slope allows (2×Fs at 24 dB/oct, 3×Fs at 12 dB/oct, 4×Fs at 6 dB/oct); a
+/// channel left out has no floor to enforce.</param>
+/// <param name="Subsonic">The subwoofer's subsonic high-pass (T20), which enters the bass junction's simulation because
+/// its phase rotation moves the crossing; null for none.</param>
 public sealed record PlannerInputs(
     JunctionSide BassLeft,
     JunctionSide BassRight,
@@ -91,7 +97,9 @@ public sealed record PlannerInputs(
     double FrontLargestInternalDelayMs = 0.0,
     IReadOnlyList<string>? SubChannelIds = null,
     IReadOnlyList<string>? MidbassChannelIds = null,
-    IReadOnlyList<double>? TargetFrequenciesHz = null);
+    IReadOnlyList<double>? TargetFrequenciesHz = null,
+    IReadOnlyDictionary<string, double>? FsHzByChannel = null,
+    FilterSetting? Subsonic = null);
 
 /// <summary>The planner's knobs, all of them the design's numbers (Req. 15).</summary>
 /// <param name="TopN">How many candidates each junction delivers (Req. 15.11).</param>
@@ -105,7 +113,9 @@ public sealed record PlannerInputs(
 /// (Req. 15.1).</param>
 /// <param name="UpperSeparationDb">How far below the other way each driver must sit one octave out (Req. 15.8).</param>
 /// <param name="BassMarginDropOct">How much of the bass Margin an upper candidate may cost (Req. 15.4).</param>
-/// <param name="ThdWarnPercent">The THD above which a candidate is demoted (Req. 15.10).</param>
+/// <param name="ThdWarnPercent">The THD above which a candidate is demoted (Req. 15.10). Null reads each junction's own
+/// limit (<see cref="JunctionClass.ThdWarnPercent"/>): 10 % for the bass, 3 % for midbass↔mid and 2 % for mid↔tweeter. A
+/// caller that states a number overrides every junction with it.</param>
 /// <param name="MidbassWarnLowHz">The lower edge of the band the midbass's level is checked in (Req. 15.9).</param>
 /// <param name="MidbassWarnHighHz">Its upper edge.</param>
 /// <param name="MidbassWarnDb">How far below the levelled target the midbass must fall to warn (Req. 15.9).</param>
@@ -119,12 +129,21 @@ public sealed record PlannerOptions(
     bool RefineShortlist = true,
     double UpperSeparationDb = 24.0,
     double BassMarginDropOct = 0.1,
-    double ThdWarnPercent = 10.0,
+    double? ThdWarnPercent = null,
     double MidbassWarnLowHz = 130.0,
     double MidbassWarnHighHz = 250.0,
     double MidbassWarnDb = 3.0,
     double MidbassReferenceLowHz = 260.0,
-    double MidbassReferenceHighHz = 1_000.0);
+    double MidbassReferenceHighHz = 1_000.0)
+{
+    /// <summary>The THD that demotes a candidate of <paramref name="junction"/>: the caller's override when
+    /// <see cref="ThdWarnPercent"/> states one, the junction's own limit otherwise (Req. 15.10).</summary>
+    public double ThdWarnPercentOf(JunctionClass junction)
+    {
+        ArgumentNullException.ThrowIfNull(junction);
+        return ThdWarnPercent ?? junction.ThdWarnPercent;
+    }
+}
 
 /// <summary>The engines the planner drives. The defaults are the real ones; a test substitutes its own so a property runs
 /// without paying the solver's own search.</summary>
@@ -284,8 +303,13 @@ public static class CrossoverPlanner
     /// <summary>The stable code of the 130–250 Hz warning (Req. 15.9).</summary>
     public const string MidbassCutCode = "MIDBASS_CUT";
 
-    /// <summary>The label a candidate carries when a driver's THD passes the limit (Req. 15.10).</summary>
-    public const string ThdWarningLabel = "Distorção acima de 10 % na banda da junção.";
+    /// <summary>The label a candidate carries when a driver's THD passes the limit (Req. 15.10). The limit is the
+    /// junction's own, so the label states the number that really demoted the candidate.</summary>
+    public static string ThdWarningLabelOf(JunctionClass junction)
+    {
+        ArgumentNullException.ThrowIfNull(junction);
+        return $"Distorção acima de {PtBr.Number(junction.ThdWarnPercent)} % na banda da junção.";
+    }
 
     /// <summary>The stable code of the THD demotion (Req. 15.10).</summary>
     public const string ThdWarningCode = "THD_DEMOTED";
@@ -823,6 +847,21 @@ public static class CrossoverPlanner
         List<string> log)
     {
         IReadOnlyList<(FilterSetting SubLp, FilterSetting MbHp)> pairs = CrossoverCandidateSpace.BassPairs(profile);
+
+        // The midbass's own Fs floor (T20): the bass junction's upper way is the midbass, so a pair whose high-pass sits
+        // below the floor its slope allows is refused before it is ever scored. A midbass whose Fs nobody stated has no
+        // floor to enforce, and the lattice is left exactly as it was.
+        double? midbassFs = FsOf(inputs, inputs.MidbassChannelIds);
+        if (midbassFs is not null)
+        {
+            int before = pairs.Count;
+            pairs = Array.AsReadOnly(pairs
+                .Where(pair => DriverProtection.IsSafeHighPass(pair.MbHp, midbassFs))
+                .ToArray());
+            log.Add($"Junção do grave: {before - pairs.Count} par(es) recusado(s) pelo piso de Fs do midbass " +
+                $"({PtBr.Number(midbassFs.Value)} Hz).");
+        }
+
         log.Add($"Junção do grave: {pairs.Count} par(es) de filtros na grade do perfil.");
 
         // EVERY pair is read at p5 with the real plants — no electrical pre-cut, no heuristic short cut. What makes that
@@ -1143,7 +1182,7 @@ public static class CrossoverPlanner
                 WorstLossDb: bass.Planned.WorstLossDb,
                 MedianLossDb: bass.Planned.MedianLossDb,
                 PowerSumDb: null,
-                ThdWarning: thd is { } value && value > options.ThdWarnPercent,
+                ThdWarning: thd is { } value && value > options.ThdWarnPercentOf(JunctionClass.Bass),
                 ThdPercent: thd,
                 BassMarginDropOct: 0.0,
                 LeftMinusRightDelayTicks: offset?.LeftMinusRightDelayTicks,
@@ -1202,7 +1241,9 @@ public static class CrossoverPlanner
             Left: WithCandidateFilters(left, pair),
             Right: WithCandidateFilters(right, pair),
             Filters: new SubFilters(
-                SubHighPass: null,
+                // The subwoofer's own subsonic high-pass (T20): its phase rotation moves the crossing, so the junction is
+                // scored on the chain the sheet will really run. Null when the box needs none.
+                SubHighPass: inputs.Subsonic,
                 SubLowPass: pair.SubLp,
                 MidbassHighPass: pair.MbHp,
                 MidbassLowPass: null,
@@ -1861,6 +1902,14 @@ public static class CrossoverPlanner
                 continue;
             }
 
+            // The upper way's own Fs floor (T20): a driver driven below its resonance with a shallow filter is driven past
+            // its excursion limit, so the high-pass must sit at 2×Fs at 24 dB/oct, 3×Fs at 12 dB/oct or 4×Fs at 6 dB/oct.
+            // A way whose Fs nobody stated has no floor to enforce.
+            if (!DriverProtection.IsSafeHighPass(highPass, FsOf(plannerInputs, inputs.UpperChannelIds)))
+            {
+                continue;
+            }
+
             string key = $"{KeyOf(lowPass)}|{KeyOf(highPass)}";
             if (!keys.Add(key) ||
                 ScoreUpper(inputs, junction, lowPass, highPass, carriedLowerEdge, rate,
@@ -1952,7 +2001,7 @@ public static class CrossoverPlanner
                 WorstLossDb: candidate.WorstLossDb,
                 MedianLossDb: candidate.MedianLossDb,
                 PowerSumDb: junction.PowerSum && double.IsFinite(candidate.PowerSumDb) ? candidate.PowerSumDb : null,
-                ThdWarning: thd is { } value && value > options.ThdWarnPercent,
+                ThdWarning: thd is { } value && value > options.ThdWarnPercentOf(junction),
                 ThdPercent: thd,
                 BassMarginDropOct: candidate.BassDropOct,
                 LeftMinusRightDelayTicks: offset?.LeftMinusRightDelayTicks,
@@ -1998,7 +2047,7 @@ public static class CrossoverPlanner
             // The reading is taken on the junction's OWN channels and at its own crossing: a rear channel's THD never
             // reaches here (Req. 15.10).
             double? thd = JunctionThdAt(plannerInputs.Thd, channelIds, candidate.CrossingHz, junction);
-            (thd is { } value && value > options.ThdWarnPercent ? distorted : clean).Add(candidate);
+            (thd is { } value && value > options.ThdWarnPercentOf(junction) ? distorted : clean).Add(candidate);
         }
 
         int Compare(UpperScored left, UpperScored right)
@@ -3181,8 +3230,42 @@ public static class CrossoverPlanner
     {
         double? value = JunctionThdAt(
             inputs.Thd, BassChannels(inputs), candidate.Planned.CrossingHz, JunctionClass.Bass);
-        return value is { } percent && percent > options.ThdWarnPercent;
+        return value is { } percent && percent > options.ThdWarnPercentOf(JunctionClass.Bass);
     }
+
+    // The LARGEST Fs among the ways a junction's upper side names: the floor protects every driver that shares the
+    // high-pass, so the driver that resonates highest sets it — a pair of 50 Hz and 60 Hz drivers needs 2×60 Hz, not
+    // 2×50 Hz, or the 60 Hz driver is driven below its own resonance. Null when none of the channels states an Fs.
+    private static double? FsOf(PlannerInputs inputs, IReadOnlyList<string>? channelIds)
+    {
+        if (inputs.FsHzByChannel is not { Count: > 0 } fs || channelIds is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        double? largest = null;
+        foreach (string channelId in channelIds)
+        {
+            if (fs.TryGetValue(channelId, out double value) && value > 0.0 && double.IsFinite(value) &&
+                (largest is null || value > largest))
+            {
+                largest = value;
+            }
+        }
+
+        return largest;
+    }
+
+    // The audit's regression hook: the Fs floor the planner applies to a junction's upper side, reachable so a test can
+    // pin that the LARGEST Fs of the ways governs it.
+    internal static double? FsFloorOfForTest(PlannerInputs inputs, IReadOnlyList<string>? channelIds) =>
+        FsOf(inputs, channelIds);
+
+    // The audit's regression hook: the bass request the planner builds, reachable so a test can pin that the subsonic
+    // high-pass the car declares really reaches SubFilters.
+    internal static SubSolveRequest BassRequestForTest(
+        PlannerInputs inputs, DeviceProfile profile, FilterSetting subLowPass, FilterSetting midbassHighPass) =>
+        BassRequest(new Pair(subLowPass, midbassHighPass), inputs, profile, new PlannerOptions());
 
     // The worst THD, in percent, over the junction's band and ONLY the junction's own channels: a rear channel's 12 %
     // must never demote a clean junction (Req. 15.10). The band is centred on the candidate's own ACOUSTIC crossing. An

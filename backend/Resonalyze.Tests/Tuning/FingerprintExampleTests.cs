@@ -292,7 +292,9 @@ public sealed class FingerprintExampleTests
     {
         var state = new WizardSessionState(new InMemoryCaptureSession());
 
-        var result = FingerprintEndpoints.PostPlan(presetId: null, state);
+        // The STEG is asked for by id: a new session now starts on the brand-neutral profile (T20), and this test reads
+        // the STEG's own sheet — its 5° rotation steps and its rot-180-1000 step.
+        var result = FingerprintEndpoints.PostPlan(presetId: StegId, state);
 
         var dto = Assert.IsType<Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<FingerprintPlanDto>>(result.Result).Value!;
         Assert.Equal(StegId, dto.PresetId);

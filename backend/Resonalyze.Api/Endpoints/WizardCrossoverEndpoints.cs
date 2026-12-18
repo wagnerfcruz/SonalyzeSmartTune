@@ -338,13 +338,16 @@ public static partial class WizardEndpoints
     public static JunctionCandidatesDto ToJunctionCandidatesDto(JunctionCandidates junction)
     {
         ArgumentNullException.ThrowIfNull(junction);
+
+        // The THD label states the limit that really demoted the candidate: each junction has its own (Req. 15.10).
+        JunctionClass? junctionClass = JunctionClassOf(junction.Junction);
         var candidates = new List<CrossoverCandidateDto>(junction.Top.Count);
         foreach (CrossoverCandidate candidate in junction.Top)
         {
             var labels = new List<string>();
-            if (candidate.ThdWarning)
+            if (candidate.ThdWarning && junctionClass is not null)
             {
-                labels.Add(CrossoverPlanner.ThdWarningLabel);
+                labels.Add(CrossoverPlanner.ThdWarningLabelOf(junctionClass));
             }
 
             candidates.Add(new CrossoverCandidateDto(
@@ -369,6 +372,16 @@ public static partial class WizardEndpoints
 
         return new JunctionCandidatesDto(junction.Junction, junction.Name, Array.AsReadOnly(candidates.ToArray()));
     }
+
+    // The class a junction id names, so the THD label states that junction's own limit; null for an id this build does
+    // not know, which then carries no label rather than a wrong one.
+    private static JunctionClass? JunctionClassOf(string junctionId) => junctionId switch
+    {
+        CrossoverPlanner.SubMidbass => JunctionClass.Bass,
+        CrossoverPlanner.MidbassMidrange => JunctionClass.MidbassMid,
+        CrossoverPlanner.MidrangeTweeter => JunctionClass.MidTweeter,
+        _ => null
+    };
 
     private static Results<JsonHttpResult<CrossoversDto>, ProblemHttpResult> JunctionUnavailable(
         string name, IReadOnlyList<SideRefusal> refusals)

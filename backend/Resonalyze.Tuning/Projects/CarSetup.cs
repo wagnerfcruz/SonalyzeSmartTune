@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Resonalyze.Tuning.Envelope;
 
 namespace Resonalyze.Tuning.Projects;
 
@@ -21,13 +22,22 @@ public sealed record CarSetup(
 /// <param name="Side">Left or right; mono for the subwoofer.</param>
 /// <param name="TapeDistanceCm">Tape-measured distance from the driver to the listening position, in cm; null when not
 /// measured. The sub solver compares its candidate delays with these distances (Req. 14.8).</param>
+/// <param name="FsHz">The driver's free-air resonance, in Hz; null when the user did not state it (T20). When stated, the
+/// planner refuses a high-pass below the floor the slope allows — 2×Fs at 24 dB/oct, 3×Fs at 12 dB/oct and 4×Fs at
+/// 6 dB/oct.</param>
+/// <param name="SubBox">The box the driver sits in, for a subwoofer (T20); <see cref="SubBoxKind.Sealed"/> by default,
+/// which needs no subsonic protection.</param>
+/// <param name="SubTuningHz">The duct's tuning frequency, in Hz, for a vented subwoofer; null when sealed or unknown.</param>
 public sealed record ChannelSetup(
     string ChannelId,
     string DisplayName,
     int DspOutput,
     ChannelRole Role,
     ChannelSide Side,
-    double? TapeDistanceCm);
+    double? TapeDistanceCm,
+    double? FsHz = null,
+    SubBoxKind SubBox = SubBoxKind.Sealed,
+    double? SubTuningHz = null);
 
 /// <summary>The side of the car the driver sits on. Stored and exchanged as text ("Lhd", "Rhd").</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<SteeringSide>))]

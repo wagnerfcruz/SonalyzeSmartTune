@@ -73,7 +73,28 @@ public static class WizardPlannerInputs
             SubChannelIds: subWay is null ? null : Array.AsReadOnly(new[] { subWay.ChannelId }),
             MidbassChannelIds: leftMidbass is null || rightMidbass is null
                 ? null
-                : Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }));
+                : Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }),
+            // The car's own Fs per channel (T20): the planner refuses a high-pass below the floor each driver's resonance
+            // allows. A channel that states none is left out, so it has no floor to enforce.
+            FsHzByChannel: FsOf(inputs.Project),
+            // The subwoofer's subsonic high-pass (T20): the filter the car declares on the sub enters the bass junction's
+            // simulation, because its phase rotation moves the crossing. Null when the sub declares none.
+            Subsonic: subWay?.Config?.HighPass);
+    }
+
+    // Each channel's Fs, in Hz, from the car setup: only the channels that state a positive, finite one.
+    private static IReadOnlyDictionary<string, double>? FsOf(ProjectSnapshot project)
+    {
+        var fs = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (ChannelSetup channel in project.Car.Channels)
+        {
+            if (channel.FsHz is { } value && value > 0.0 && double.IsFinite(value))
+            {
+                fs[channel.ChannelId] = value;
+            }
+        }
+
+        return fs.Count == 0 ? null : fs;
     }
 
     // The project's target on the bass decision grid, or null when the project has none or it cannot be read. A target of

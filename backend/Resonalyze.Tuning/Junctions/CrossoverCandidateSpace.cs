@@ -207,7 +207,11 @@ public static class CrossoverCandidateSpace
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        (double lo, double hi) = bounds ?? (JunctionClass.Bass.LowPassBounds.Lo, JunctionClass.Bass.HighPassBounds.Hi);
+        // Each edge is refined inside ITS OWN window. The two windows differ (the bass low-pass reaches 200 Hz while the
+        // midbass high-pass stops at 125 Hz), and one shared window would either refuse every low-pass above the high-pass
+        // ceiling — the pair would never be refined — or let a high-pass above its own ceiling through.
+        (double lowPassLo, double lowPassHi) = bounds ?? JunctionClass.Bass.LowPassBounds;
+        (double highPassLo, double highPassHi) = bounds ?? JunctionClass.Bass.HighPassBounds;
 
         // Exactly ±1/12 octave: one step of the refinement, not half of it. Dividing by two here was the defect the audit
         // found — it produced ±1/24 octave neighbours (77.72 and 82.34 Hz from 80 Hz) instead of the design's pair.
@@ -218,8 +222,8 @@ public static class CrossoverCandidateSpace
         {
             foreach (double midScale in new[] { 1.0, span, 1.0 / span })
             {
-                FilterSetting? sub = Move(profile, pair.SubLp, subScale, lo, hi);
-                FilterSetting? mid = Move(profile, pair.MbHp, midScale, lo, hi);
+                FilterSetting? sub = Move(profile, pair.SubLp, subScale, lowPassLo, lowPassHi);
+                FilterSetting? mid = Move(profile, pair.MbHp, midScale, highPassLo, highPassHi);
                 if (sub is null || mid is null)
                 {
                     continue;
