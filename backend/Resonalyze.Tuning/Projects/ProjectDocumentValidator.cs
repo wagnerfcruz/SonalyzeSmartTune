@@ -28,7 +28,43 @@ internal static class ProjectDocumentValidator
         ?? Items(project.Observations, "mmmObservations", Check)
         ?? Items(project.Variants, "variants", Check)
         ?? Optional(project.EnvelopeMap, "envelopeMap", Check)
-        ?? OptionalItems(project.EnvelopeTrials, "envelopeTrials", Check);
+        ?? OptionalItems(project.EnvelopeTrials, "envelopeTrials", Check)
+        ?? OptionalItems(project.PerceptualSessions, "perceptualSessions", Check);
+
+    // A perceptual session (T26): the session's own members and the structural rules of its presets and sheets. The
+    // references to the project's versions and variants, the uniqueness of the ids and the front-bass rule belong to
+    // ProjectIntegrity, which reads the whole project.
+    private static string? Check(Perceptual.PerceptualSessionDocument session, string path) =>
+        Present(session.Id, $"{path}.id")
+        ?? Present(session.Name, $"{path}.name")
+        ?? Present(session.RubricId, $"{path}.rubricId")
+        ?? Defined(session.Position, $"{path}.position")
+        ?? Present(session.Seat, $"{path}.seat")
+        ?? Present(session.Season, $"{path}.season")
+        ?? Items(session.Presets, $"{path}.presets", Check)
+        ?? Items(session.Entries, $"{path}.entries", Check);
+
+    private static string? Check(Perceptual.PerceptualPresetEntry preset, string path) =>
+        Present(preset.Token, $"{path}.token")
+        ?? Defined(preset.Kind, $"{path}.kind")
+        ?? Present(preset.PresetId, $"{path}.presetId")
+        ?? Present(preset.AppliedConfigVersionId, $"{path}.appliedConfigVersionId")
+        ?? OptionalFinite(preset.TrimDb, $"{path}.trimDb")
+        ?? OptionalFinite(preset.ResidualDb, $"{path}.residualDb")
+        ?? (preset.OrderIndex >= 0 ? null : $"o valor de {path}.orderIndex precisa ser zero ou maior");
+
+    private static string? Check(Perceptual.PerceptualSheetEntry sheet, string path) =>
+        Present(sheet.Id, $"{path}.id")
+        ?? Present(sheet.TrackId, $"{path}.trackId")
+        ?? Present(sheet.TrackName, $"{path}.trackName")
+        ?? Present(sheet.Excerpt, $"{path}.excerpt")
+        ?? (sheet.Round >= 1 ? null : $"o valor de {path}.round precisa ser 1 ou maior")
+        ?? Present(sheet.Seat, $"{path}.seat")
+        ?? Items(sheet.Judgements, $"{path}.judgements", Check);
+
+    private static string? Check(Perceptual.PerceptualJudgement judgement, string path) =>
+        Defined(judgement.Attribute, $"{path}.attribute")
+        ?? Defined(judgement.Verdict, $"{path}.verdict");
 
     // The map's own rules: every stage names what it feeds and a driver with an Fs states a positive one. The channels
     // need not exist in the car yet — the map can be declared before the topology is finished — but nothing may be

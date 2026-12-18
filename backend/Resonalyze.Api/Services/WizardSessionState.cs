@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning;
 using Resonalyze.Tuning.Envelope;
+using Resonalyze.Tuning.Perceptual;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
@@ -92,10 +93,15 @@ public sealed record WizardSessionSnapshot(
     IReadOnlyList<StoredMeasurementRecord> Captures,
     GainStageMap? EnvelopeMap = null,
     IReadOnlyList<StepTestTrial>? EnvelopeTrials = null,
-    IReadOnlyList<MmmObservation>? MmmObservations = null)
+    IReadOnlyList<MmmObservation>? MmmObservations = null,
+    IReadOnlyList<PerceptualSessionDocument>? PerceptualSessions = null)
 {
     /// <summary>The MMM observations of the session, never null.</summary>
     public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
+
+    /// <summary>The perceptual sessions of the session, never null.</summary>
+    public IReadOnlyList<PerceptualSessionDocument> Sessions =>
+        PerceptualSessions ?? Array.Empty<PerceptualSessionDocument>();
 }
 
 /// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
@@ -130,6 +136,7 @@ public sealed class WizardSessionState
     private GainStageMap? envelopeMap;
     private IReadOnlyList<StepTestTrial> envelopeTrials = Array.Empty<StepTestTrial>();
     private IReadOnlyList<MmmObservation> mmmObservations = Array.Empty<MmmObservation>();
+    private IReadOnlyList<PerceptualSessionDocument> perceptualSessions = Array.Empty<PerceptualSessionDocument>();
 
     public WizardSessionState()
         : this(GlobalCaptureSession.Instance)
@@ -186,6 +193,7 @@ public sealed class WizardSessionState
             envelopeMap = null;
             envelopeTrials = Array.Empty<StepTestTrial>();
             mmmObservations = Array.Empty<MmmObservation>();
+            perceptualSessions = Array.Empty<PerceptualSessionDocument>();
             captureSession.ReplaceAll(Array.Empty<StoredMeasurementRecord>());
             return SnapshotCore();
         }
@@ -581,6 +589,163 @@ public sealed class WizardSessionState
         }
     }
 
+    /// <summary>
+    /// Creates a blind perceptual session (T26) from the levelled presets and appends it to the project. The applied
+    /// version of every preset must exist in the open project, and the session id must be new.
+    /// </summary>
+    /// <exception cref="ArgumentException">A member is missing, with the reason in Portuguese.</exception>
+    /// <exception cref="PerceptualRefusal">The session cannot be created; the code tells why.</exception>
+    public PerceptualSessionDocument AddPerceptualSession(
+        string? id,
+        string? name,
+        string? rubricId,
+        ListeningPosition position,
+        string? seat,
+        string? season,
+        IReadOnlyList<PerceptualPresetCandidate>? candidates,
+        int? seed = null,
+        DateTimeOffset? nowUtc = null)
+    {
+        if (candidates is not { Count: > 0 })
+        {
+            throw new ArgumentException("Informe ao menos um preset para a sessão cega.", nameof(candidates));
+        }
+
+        gate.Wait();
+        try
+        {
+            var versionIds = new HashSet<string>(
+                configVersions.Select(version => version.Id), StringComparer.Ordinal);
+
+            // A variant preset that does not state its applied version applies the version it was built from, which is what
+            // the A/B levelling of T18 already publishes.
+            var resolved = new List<PerceptualPresetCandidate>(candidates.Count);
+            foreach (PerceptualPresetCandidate candidate in candidates)
+            {
+                bool exists = candidate.Kind switch
+                {
+                    PerceptualPresetKind.ConfigVersion => versionIds.Contains(candidate.PresetId),
+                    PerceptualPresetKind.Variant => variants.Any(
+                        variant => string.Equals(variant.Id, candidate.PresetId, StringComparison.Ordinal)),
+                    _ => false
+                };
+
+                if (!exists)
+                {
+                    throw new PerceptualRefusal(
+                        PerceptualSessionLog.InvalidSheetCode,
+                        $"O preset '{candidate.PresetId}' não existe no projeto aberto.");
+                }
+
+                string applied = candidate.AppliedConfigVersionId;
+                if (string.IsNullOrWhiteSpace(applied) && candidate.Kind == PerceptualPresetKind.Variant)
+                {
+                    applied = variants
+                        .FirstOrDefault(variant => string.Equals(variant.Id, candidate.PresetId, StringComparison.Ordinal))
+                        ?.BaseConfigVersionId ?? string.Empty;
+                }
+
+                resolved.Add(candidate with { AppliedConfigVersionId = applied });
+            }
+
+            string resolvedId = string.IsNullOrWhiteSpace(id) ? $"perceptiva-{Guid.NewGuid():N}" : id.Trim();
+            if (perceptualSessions.Any(existing => string.Equals(existing.Id, resolvedId, StringComparison.Ordinal)))
+            {
+                throw new PerceptualRefusal(
+                    PerceptualSessionLog.InvalidSheetCode,
+                    $"Já existe uma sessão perceptiva com o identificador '{resolvedId}'.");
+            }
+
+            PerceptualSessionDocument session = PerceptualSessionLog.Create(
+                resolvedId,
+                name ?? string.Empty,
+                rubricId,
+                position,
+                seat ?? string.Empty,
+                season ?? string.Empty,
+                resolved,
+                versionIds,
+                nowUtc ?? DateTimeOffset.UtcNow,
+                seed);
+
+            perceptualSessions = Array.AsReadOnly(perceptualSessions.Concat(new[] { session }).ToArray());
+            return session;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>Appends one sheet to the perceptual session <paramref name="sessionId"/> (T26).</summary>
+    /// <exception cref="PerceptualRefusal">The session does not exist, is revealed, or the sheet breaks a rule.</exception>
+    public PerceptualSessionDocument AddPerceptualSheet(string? sessionId, PerceptualSheetEntry sheet)
+    {
+        ArgumentNullException.ThrowIfNull(sheet);
+
+        gate.Wait();
+        try
+        {
+            int index = IndexOfSession(sessionId);
+            var versionIds = new HashSet<string>(
+                configVersions.Select(version => version.Id), StringComparer.Ordinal);
+            PerceptualSessionDocument updated = PerceptualSessionLog.AddSheet(perceptualSessions[index], sheet, versionIds);
+            perceptualSessions = Replace(index, updated);
+            return updated;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Reveals the perceptual session <paramref name="sessionId"/> (T26): the tokens resolve to the real presets and the
+    /// session accepts no new sheet. Revealing twice is a no-op that keeps the first timestamp.
+    /// </summary>
+    /// <exception cref="PerceptualRefusal">The session does not exist.</exception>
+    public PerceptualSessionDocument RevealPerceptualSession(string? sessionId, DateTimeOffset? nowUtc = null)
+    {
+        gate.Wait();
+        try
+        {
+            int index = IndexOfSession(sessionId);
+            PerceptualSessionDocument updated = PerceptualSessionLog.Reveal(
+                perceptualSessions[index], nowUtc ?? DateTimeOffset.UtcNow);
+            perceptualSessions = Replace(index, updated);
+            return updated;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private int IndexOfSession(string? sessionId)
+    {
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            for (int i = 0; i < perceptualSessions.Count; i++)
+            {
+                if (string.Equals(perceptualSessions[i].Id, sessionId, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+        }
+
+        throw new PerceptualRefusal(
+            PerceptualSessionLog.UnknownSessionCode,
+            $"A sessão perceptiva '{sessionId}' não está no projeto aberto.");
+    }
+
+    private IReadOnlyList<PerceptualSessionDocument> Replace(int index, PerceptualSessionDocument session)
+    {
+        PerceptualSessionDocument[] copy = perceptualSessions.ToArray();
+        copy[index] = session;
+        return Array.AsReadOnly(copy);
+    }
+
     /// <summary>Builds a <see cref="ProjectDocument"/> from the current wizard state and session captures.</summary>
     public ProjectDocument BuildProjectDocument(
         string targetProjectId,
@@ -719,6 +884,7 @@ public sealed class WizardSessionState
         IReadOnlyList<VariantDocument> restoredVariants = Array.AsReadOnly(
             document.Variants.Select(variant => variant with { Channels = Array.AsReadOnly(variant.Channels.ToArray()) }).ToArray());
         IReadOnlyList<MmmObservation> restoredObservations = Array.AsReadOnly(document.Observations.ToArray());
+        IReadOnlyList<PerceptualSessionDocument> restoredSessions = Array.AsReadOnly(document.Sessions.ToArray());
 
         captureSession.ReplaceAll(restoredCaptures);
 
@@ -738,6 +904,7 @@ public sealed class WizardSessionState
             ? Array.AsReadOnly(trials.ToArray())
             : Array.Empty<StepTestTrial>();
         mmmObservations = restoredObservations;
+        perceptualSessions = restoredSessions;
 
         return new ProjectLoadResult(ProjectLoadStatus.Loaded, document);
     }
@@ -763,7 +930,8 @@ public sealed class WizardSessionState
             Variants: variants,
             EnvelopeMap: envelopeMap,
             EnvelopeTrials: envelopeTrials,
-            MmmObservations: mmmObservations);
+            MmmObservations: mmmObservations,
+            PerceptualSessions: perceptualSessions);
 
     private string ResolveProjectName(string? requestedName, string fallbackProjectId) =>
         !string.IsNullOrWhiteSpace(requestedName) ? requestedName.Trim()
@@ -788,5 +956,6 @@ public sealed class WizardSessionState
             Captures: captureSession.GetAll(),
             EnvelopeMap: envelopeMap,
             EnvelopeTrials: envelopeTrials,
-            MmmObservations: mmmObservations);
+            MmmObservations: mmmObservations,
+            PerceptualSessions: perceptualSessions);
 }

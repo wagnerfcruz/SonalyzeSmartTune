@@ -79,7 +79,24 @@ bundled nor required, and the T7 text-export path keeps working with the REW clo
 | Parity bench (T24.3) | Written for this project (`backend/Resonalyze.Tests/Tuning/RewParityBenchTests.cs`, `RewCultureIndependenceTests.cs`) | MIT (this project) | Four synthetic measurement shapes (subwoofer, midbass, tweeter, whole-sample arrival), each written both ways, compared sample by sample, in magnitude, in phase and in the derived metrics, with the tolerances and their reasons stated in the fixture. A deliberately perturbed response and a loosened-tolerance guard keep the bench from being vacuous. No REW measurement data, preset or impulse file is checked in. |
 | REW measurement samples | None | — | SmartTune ships no REW measurement, export, preset or `.mdat` file. The fixtures are synthetic impulses generated in the tests. |
 
-## 8. Backend Test-Only Packages (Not Bundled)
+## 8. Perceptual Listening Panel (T26)
+
+The blind listening panel in `Resonalyze.Tuning/Perceptual/` organises what the user reports about a system they hear.
+**No EMMA or AYA material is redistributed**: no judging form, no trademark or logo, no regulation text, no score sheet
+and no audio track, lyric or recording is bundled, copied or reproduced. The rubric shipped with the app
+(`PerceptualRubrics.Neutral`) is written for this project: it names seven generic automotive-audio attributes — bass
+attack localization, focus, height, width, depth, timbre and dynamics — in the app's own words, with no weight, score or
+classification, and it states in every sheet and summary that it never estimates an official score.
+
+| Material | Origin and version | Licence | What is used |
+|---------|--------------------|---------|--------------|
+| Perceptual rubric (`PerceptualCriteria.cs`) | Written for this project (T26) | MIT (this project) | The seven attribute names, the neutral guidance text and the non-estimation statement. No official form, criterion wording, weight or classification of EMMA or AYA is reproduced or referenced. |
+| EMMA / AYA names | Used only as the subject the user is preparing for | Trademarks of their respective owners, not used as marks of this app | The names appear in documentation and in the non-estimation statement as the sanctioning bodies whose official score this app does **not** produce. No logo, badge or trade dress is used, and nothing suggests endorsement or affiliation. |
+| User track identifiers (`trackId`, `trackName`, `excerpt`) | Supplied by the user at listening time | Belongs to the user | Stored as metadata only: an id, a name and an excerpt label such as "0:42–1:05". No audio file, waveform, lyric or album art is stored or transmitted. |
+| Blind order generator (`PerceptualBlindPlanner.cs`) | Written for this project (T26) | MIT (this project) | A Fisher–Yates shuffle over a SplitMix64 stream, so a recorded seed reproduces the same order on any runtime. The algorithm is standard and no third-party implementation is copied. |
+| Levelling reused for the trim | `Resonalyze.Tuning/Verification/VariantLeveler.cs` (T18, this project) | MIT (this project) | The trim and the residual each preset carries into a session are the ones the A/B levelling already computed; the panel reuses them and does not re-derive a level. |
+
+## 9. Backend Test-Only Packages (Not Bundled)
 
 The packages below are referenced only by the automated test project `backend/Resonalyze.Tests` (property-based tests). They are not compiled into or distributed with the `Resonalyze.Tauri` application.
 

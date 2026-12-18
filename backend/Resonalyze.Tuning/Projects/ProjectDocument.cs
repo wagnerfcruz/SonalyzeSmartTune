@@ -29,6 +29,8 @@ using Resonalyze.Tuning.Quality;
 /// and for a project written before they were recorded.</param>
 /// <param name="MmmObservations">The MMM observations of every round (T21): statistical magnitudes, never complex
 /// responses. Null in a project written before the observations were recorded, which reads as none.</param>
+/// <param name="PerceptualSessions">The blind listening sessions (T26), in the order they were created. Null in a project
+/// written before the sessions were recorded, which reads as none.</param>
 public sealed record ProjectDocument(
     int FormatVersion,
     string ProjectId,
@@ -44,11 +46,16 @@ public sealed record ProjectDocument(
     IReadOnlyList<VariantDocument> Variants,
     GainStageMap? EnvelopeMap = null,
     IReadOnlyList<StepTestTrial>? EnvelopeTrials = null,
-    IReadOnlyList<MmmObservation>? MmmObservations = null)
+    IReadOnlyList<MmmObservation>? MmmObservations = null,
+    IReadOnlyList<Perceptual.PerceptualSessionDocument>? PerceptualSessions = null)
 {
     /// <summary>The project file format this version of SmartTune writes and reads.</summary>
     public const int CurrentFormatVersion = 1;
 
     /// <summary>The MMM observations, never null: a project without them reads as an empty list.</summary>
     public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
+
+    /// <summary>The perceptual sessions, never null: a project without them reads as an empty list.</summary>
+    public IReadOnlyList<Perceptual.PerceptualSessionDocument> Sessions =>
+        PerceptualSessions ?? Array.Empty<Perceptual.PerceptualSessionDocument>();
 }

@@ -100,6 +100,22 @@ internal static class ProjectIntegrity
             }
         }
 
+        // A perceptual session (T26) refers to the project's versions and variants by id, so it is checked once both are
+        // known: a session naming a preset nobody saved could not be heard, and one whose front-bass confirmation points
+        // at a version the project lost would publish a confirmation with nothing behind it.
+        var sessionIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        var variantIdSet = new HashSet<string>(variantIds.Keys, StringComparer.Ordinal);
+        for (int i = 0; i < project.Sessions.Count; i++)
+        {
+            Perceptual.PerceptualSessionDocument session = project.Sessions[i];
+            string? problem = AddId(sessionIds, session.Id, At("perceptualSessions", i, "id"))
+                ?? Perceptual.PerceptualSessionLog.FindProblem(session, versionIds, variantIdSet);
+            if (problem is not null)
+            {
+                return At("perceptualSessions", i, problem);
+            }
+        }
+
         return null;
     }
 

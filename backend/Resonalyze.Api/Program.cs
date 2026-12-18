@@ -54,6 +54,7 @@ app.MapAnalysisEndpoints();
 app.MapImportEndpoints();
 app.MapQualityEndpoints();
 app.MapMmmEndpoints();
+app.MapPerceptualEndpoints();
 app.MapFingerprintEndpoints();
 app.MapWizardEndpoints();
 app.MapCrossoverEndpoints();
