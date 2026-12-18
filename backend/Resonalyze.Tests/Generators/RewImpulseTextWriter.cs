@@ -26,15 +26,20 @@ internal static class RewImpulseTextWriter
     private const string DataStart = "* Data start";
     private const string PeakValue = "Peak value before normalisation";
 
+    /// <summary>The band header a plain fixture writes, in the form the REW uses: whole hertz, thousands grouped.</summary>
+    internal const string DefaultBand = "10 Hz to 30,000 Hz";
+
     public static string Write(
-        ReadOnlySpan<double> samples, int sampleRate, double startTimeSeconds, int peakIndex, double? normaliseBy = null)
+        ReadOnlySpan<double> samples, int sampleRate, double startTimeSeconds, int peakIndex, double? normaliseBy = null,
+        string band = DefaultBand)
     {
         var text = new StringBuilder();
         text.Append("* Impulse Response data saved by REW\n");
         text.Append("* Measurement: IR sintética\n");
         text.Append("* Source: Sweep measurement\n");
         text.Append("* Excitation: 512k Log Swept Sine, 1 sweep at -10.0 dBFS using a loopback as a timing reference\n");
-        text.Append("* Response measured over: 10 Hz to 30,000 Hz\n");
+        // Verbatim: the band is the exporting machine's text, and the reader's whole job is to interpret it.
+        text.Append("* Response measured over: ").Append(band).Append('\n');
         text.Append(normaliseBy.HasValue ? Normalised : NotNormalised).Append('\n');
         text.Append(NotWindowed).Append('\n');
         text.Append(NotMinimumPhase).Append('\n');

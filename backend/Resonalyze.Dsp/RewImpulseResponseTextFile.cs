@@ -88,6 +88,23 @@ public sealed class RewImpulseResponseTextFile
     public double ArrivalSamplesWithOffset(double timingOffsetSeconds) =>
         PeakIndex - ReferenceIndexWithOffset(timingOffsetSeconds);
 
+    /// <summary>
+    /// The same response in the carrier-independent terms the import works on, so this text export and the live local API of
+    /// the T24 share one normalization and one set of refusals.
+    /// </summary>
+    public RewImpulseResponseData ToData() => new(
+        Samples,
+        SampleRate,
+        StartTimeSeconds,
+        PeakIndex,
+        LowFrequencyHz,
+        HighFrequencyHz,
+        MeasurementName,
+        IsLoopbackReferenced,
+        isWindowed: false,
+        isMinimumPhase: false,
+        Excitation);
+
     public static bool TryParse(string text, out RewImpulseResponseTextFile? file, out string? problem) =>
         TryParse(text, out file, out problem, out _);
 

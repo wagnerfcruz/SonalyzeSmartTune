@@ -42,6 +42,7 @@ builder.Services.AddSingleton<WizardSessionState>();
 builder.Services.AddSingleton<IAudioBackend, MacAudioBackend>();
 builder.Services.AddSingleton<IAudioDeviceProbe, PortAudioDeviceProbe>();
 builder.Services.AddSingleton<NativeCaptureService>();
+builder.Services.AddSingleton<IRewBridgeFactory, RewBridgeFactory>();
 
 try { PortAudioSharp.PortAudio.Initialize(); } catch { }
 var app = builder.Build();
@@ -65,6 +66,7 @@ app.MapDiagnosisEndpoints();
 app.MapFineTuneEndpoints();
 app.MapEnvelopeEndpoints();
 app.MapMeasureEndpoints();
+app.MapRewEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {

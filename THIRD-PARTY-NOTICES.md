@@ -64,7 +64,22 @@ paraphrased, never reproduced.
 | RAW-CAt (YouTube channel, *How to choose crossovers for your drivers* and the *SQ Tuning Session* series) | Not incorporated as code or data; thresholds paraphrased from published video content | The per-junction THD limits (10 % for the subwoofer, 3 % for midbass↔mid, 2 % for mid↔tweeter) in `JunctionClass.ThdWarnPercent`; the widening of the bass low-pass window to 40–200 Hz for subs with an early natural roll-off; the Fs floor rule (2×Fs at 24 dB/oct, 3×Fs at 12 dB/oct, 4×Fs at 6 dB/oct) in `Resonalyze.Tuning/Envelope/DriverProtection.cs`; and the vented-box subsonic protection in `SubsonicProtection`. No video, audio, transcript or graphic is redistributed. |
 | autosound-tuning-skill (MMM method, T21) | MIT (code) / CC BY-SA 4.0 (documentation, paraphrased) | The moving-microphone method (MMM) as a statistical magnitude: periodic noise streamed in overlapping windows, power accumulated per band, dropouts excluded whole, and the tonal mean reported with spatial dispersion and uncertainty instead of an impulse response (`Resonalyze.Dsp/MmmStreamingAccumulator.cs`, `Resonalyze.Tuning/Quality/MmmObservation.cs`). No source file is copied; the method is reimplemented in C#. |
 
-## 7. Backend Test-Only Packages (Not Bundled)
+## 7. REW Interoperability (T24)
+
+The bridge in `Resonalyze.Tuning/Import/Rew/` talks to the user's own **Room EQ Wizard** installation through its local
+REST API. No REW code, binary, resource, measurement file or preset is redistributed with SmartTune; the REW is neither
+bundled nor required, and the T7 text-export path keeps working with the REW closed.
+
+| Material | Origin and version | Licence | What is used |
+|---------|--------------------|---------|--------------|
+| REW local API (HTTP protocol) | Room EQ Wizard, as documented in the API guide the user's installation serves at `localhost:4735` (`/doc.json`), and in the community `rew-mcp-server` project's transcription of it (`Docs/rew_api.md`, MIT) | REW is proprietary software by John Mulcahy, used here only through its published interface; no REW code is copied | The endpoint shapes the bridge calls (`/application`, `/application/commands`, `/doc.json`, `/measurements`, `/measurements/{id}`, `/measurements/{id}/impulse-response`), the command body shape (`{"command", "parameters"}`) and the documented array encoding — 32-bit floats, big-endian, base64 — reimplemented in C# in `RewApiClient.cs` and `RewJson.cs`. The bridge also reads the REW's own `/doc.json` at runtime to discover the version and the paths an installation actually offers, so no release's shape is hardcoded. |
+| `rew-mcp-server` | Community Python MCP server for the REW API, read as documentation of the protocol only | MIT | The knowledge that the API answers a measurement list keyed by index, that the UUID is the stable identity and that the impulse response carries `startTime`, `sampleRate` and `sampleInterval`. No Python source is copied; the C# adapter is an independent implementation of the documented HTTP interface. |
+| REW array-encoding worked example | The REW API guide's own example: `PgAAAD6AAAA+wAAAPwAAAA==` → `{0.125, 0.25, 0.375, 0.5}` | Test vector, reproduced verbatim as a fact of the protocol | `RewApiBridgeTests.TheRewArrayDecoderFollowsTheDocumentedBigEndianExample` asserts the C# decoder against this published example. |
+| Carrier parity fixture (T24.1) | Written for this project (`backend/Resonalyze.Tests/Tuning/RewCarrierParityTests.cs`) | MIT (this project) | A synthetic Gaussian impulse written both as a T7 text export and as an API payload, with the tolerances documented in the fixture's own remarks. No REW measurement data is checked in. |
+| Parity bench (T24.3) | Written for this project (`backend/Resonalyze.Tests/Tuning/RewParityBenchTests.cs`, `RewCultureIndependenceTests.cs`) | MIT (this project) | Four synthetic measurement shapes (subwoofer, midbass, tweeter, whole-sample arrival), each written both ways, compared sample by sample, in magnitude, in phase and in the derived metrics, with the tolerances and their reasons stated in the fixture. A deliberately perturbed response and a loosened-tolerance guard keep the bench from being vacuous. No REW measurement data, preset or impulse file is checked in. |
+| REW measurement samples | None | — | SmartTune ships no REW measurement, export, preset or `.mdat` file. The fixtures are synthetic impulses generated in the tests. |
+
+## 8. Backend Test-Only Packages (Not Bundled)
 
 The packages below are referenced only by the automated test project `backend/Resonalyze.Tests` (property-based tests). They are not compiled into or distributed with the `Resonalyze.Tauri` application.
 
