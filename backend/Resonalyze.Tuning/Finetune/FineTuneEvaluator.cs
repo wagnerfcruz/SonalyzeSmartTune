@@ -2,6 +2,7 @@ using System.Numerics;
 using MathNet.Numerics.IntegralTransforms;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Eq;
 using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
@@ -91,6 +92,8 @@ public sealed record FineTuneInputs(
 /// <param name="UpperFilteredIr">The midbass's filtered IR at the cursor, as (ms, %) points; empty without impulses.</param>
 /// <param name="RotationOffered">True when the profile's rotation law is verified, so the control may be offered
 /// (Req. 22.6).</param>
+/// <param name="Visual">The junction's visual readings (T22.3): the coherent ceiling, the phase match, the electrical
+/// against the acoustic crossing, and the front anchor. Computed from the same simulated spectra the metrics read.</param>
 public sealed record FineTuneEvaluation(
     SheetContext Context,
     FineTuneConfig Config,
@@ -107,7 +110,8 @@ public sealed record FineTuneEvaluation(
     IReadOnlyList<CurveValue> PredictedSumDb,
     IReadOnlyList<CurveValue> LowerFilteredIr,
     IReadOnlyList<CurveValue> UpperFilteredIr,
-    bool RotationOffered);
+    bool RotationOffered,
+    JunctionVisualReadings? Visual = null);
 
 /// <summary>
 /// The fine-tune tool's evaluator (Req. 22.4, 22.5, 22.8): it predicts the junction through the very functions the engine
@@ -186,30 +190,37 @@ public static class FineTuneEvaluator
             SubIntegrationSolver.RealizableGains(inputs.Config.SubLevelDb, request.Filters.SubLevelHighDb, grid);
         double referenceHz = RotationReferenceOf(request, junction);
 
+        // The two ways' chains, built ONCE and used by both the filtered IR and the visual readings, so the curves the view
+        // draws and the readings beside them describe the same configuration.
+        var subChain = new ChannelChain(
+            HighPass: request.Filters.SubHighPass,
+            LowPass: request.Filters.SubLowPass,
+            Invert: inputs.Config.SubInvert,
+            GainDb: subGainDb,
+            DelayMs: 0.0,
+            RotationDegrees: rotation?.Degrees,
+            RotationReferenceHz: referenceHz,
+            AllPass: null);
+        MidbassFilters midbassFilters = request.Left.Filters
+            ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass);
+        var midbassChain = new ChannelChain(
+            HighPass: midbassFilters.HighPass,
+            LowPass: midbassFilters.LowPass,
+            GainDb: frontGainDb,
+            DelayMs: grid.DelayMs(inputs.Config.FrontShiftTicks) + request.Left.SideDelayMs);
+
         IReadOnlyList<CurveValue> lower = Array.Empty<CurveValue>();
         IReadOnlyList<CurveValue> upper = Array.Empty<CurveValue>();
         if (inputs.Impulses is { } impulses)
         {
-            var subChain = new ChannelChain(
-                HighPass: request.Filters.SubHighPass,
-                LowPass: request.Filters.SubLowPass,
-                Invert: inputs.Config.SubInvert,
-                GainDb: subGainDb,
-                DelayMs: 0.0,
-                RotationDegrees: rotation?.Degrees,
-                RotationReferenceHz: referenceHz,
-                AllPass: null);
-            MidbassFilters midbassFilters = request.Left.Filters
-                ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass);
-            var midbassChain = new ChannelChain(
-                HighPass: midbassFilters.HighPass,
-                LowPass: midbassFilters.LowPass,
-                GainDb: frontGainDb,
-                DelayMs: grid.DelayMs(inputs.Config.FrontShiftTicks) + request.Left.SideDelayMs);
-
             lower = FilteredWay(impulses.Lower, subChain, profile, inputs.CursorHz);
             upper = FilteredWay(impulses.Upper, midbassChain, profile, inputs.CursorHz);
         }
+
+        // The visual readings come from the SIMULATED spectra of the evaluated configuration, never from the raw plants:
+        // a shadow drawn against a car with no filters on it would sit beside metrics that describe a different car.
+        (PointSpectrum simulatedLower, PointSpectrum simulatedUpper) =
+            SimulatedDisplaySpectra(request, subChain, midbassChain, profile, inputs.PointId);
 
         var context = new SheetContext(
             inputs.Intent,
@@ -237,7 +248,9 @@ public static class FineTuneEvaluator
             score.PredictedSumDb,
             lower,
             upper,
-            PhaseControlPolicy.CanProposeRotation(profile));
+            PhaseControlPolicy.CanProposeRotation(profile),
+            JunctionVisualReadings.Read(
+                simulatedLower, simulatedUpper, junction, ElectricalCrossingOf(request, junction)));
     }
 
     /// <summary>
@@ -277,6 +290,84 @@ public static class FineTuneEvaluator
         throw new ArgumentException(
             $"A rotação de {PtBr.Number(angle, 2)}° não é realizável pela lei verificada deste perfil em " +
             $"{PtBr.Number(referenceHz, 0)} Hz.");
+    }
+
+    /// <summary>
+    /// The two ways' simulated spectra at the point the view reads, through the chains the configuration dials. This is
+    /// what the visual readings are computed from, so the coherent ceiling beside the metrics describes the same car the
+    /// metrics do. Both ways come from the SAME point, so the shadow is drawn at one seat and not across two.
+    /// </summary>
+    /// <param name="request">The junction's request.</param>
+    /// <param name="subChain">The chain the subwoofer dials.</param>
+    /// <param name="upperChain">The chain the upper way dials.</param>
+    /// <param name="profile">The profile the simulation runs at.</param>
+    /// <param name="displayPoint">The point to read; the first point of the left side when null.</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static (PointSpectrum Lower, PointSpectrum Upper) SimulatedDisplaySpectra(
+        SubSolveRequest request,
+        ChannelChain subChain,
+        ChannelChain upperChain,
+        DeviceProfile profile,
+        string? displayPoint = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(subChain);
+        ArgumentNullException.ThrowIfNull(upperChain);
+        ArgumentNullException.ThrowIfNull(profile);
+
+        JunctionPoint? chosen = null;
+        foreach (JunctionSide side in new[] { request.Left, request.Right })
+        {
+            foreach (JunctionPoint point in side.Points)
+            {
+                if (displayPoint is null || string.Equals(point.PointId, displayPoint, StringComparison.Ordinal))
+                {
+                    chosen = point;
+                    break;
+                }
+            }
+
+            if (chosen is not null)
+            {
+                break;
+            }
+        }
+
+        if (chosen is null)
+        {
+            throw new ArgumentException(
+                "A junção não tem nenhum ponto para desenhar a leitura visual.", nameof(request));
+        }
+
+        int rate = profile.Grid.ProcessorSampleRateHz;
+        IPhaseRotationLaw law = ChainSimulator.LawFor(profile);
+        double bessel = ChainSimulator.BesselCornerScaleOf(profile);
+
+        return (
+            ChainSimulator.Simulate(chosen.Sub.Spectrum, subChain, rate, law, bessel),
+            ChainSimulator.Simulate(chosen.Midbass.Spectrum, upperChain, rate, law, bessel));
+    }
+
+    /// <summary>
+    /// Where the two ways' ELECTRICAL corners meet (UX innovation #4), in Hz: the geometric mean of the lower way's
+    /// low-pass and the upper way's high-pass when both are stated, NaN when one is not. It is the number the view shows
+    /// beside the acoustic crossing, so the user reads "LR24 80 Hz → acoustic 87 Hz".
+    /// </summary>
+    public static double ElectricalCrossingOf(SubSolveRequest request, JunctionClass junction)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(junction);
+
+        MidbassFilters midbass = request.Left.Filters
+            ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass);
+        double? lowPass = request.Filters.SubLowPass?.FrequencyHz;
+        double? highPass = midbass.HighPass?.FrequencyHz;
+        if (lowPass is not { } lp || highPass is not { } hp || !(lp > 0.0) || !(hp > 0.0))
+        {
+            return double.NaN;
+        }
+
+        return Math.Sqrt(lp * hp);
     }
 
     /// <summary>The frequency a rotation is stated at, exactly as the engine reads it: the subwoofer's low-pass, then its high-pass,

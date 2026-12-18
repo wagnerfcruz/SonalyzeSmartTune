@@ -66,6 +66,7 @@ app.MapTargetEndpoints();
 app.MapDiagnosisEndpoints();
 app.MapFineTuneEndpoints();
 app.MapEnvelopeEndpoints();
+app.MapProductEqEndpoints();
 app.MapMeasureEndpoints();
 app.MapRewEndpoints();
 

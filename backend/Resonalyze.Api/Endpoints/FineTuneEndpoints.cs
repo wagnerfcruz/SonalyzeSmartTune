@@ -1,8 +1,10 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Services;
+using Resonalyze.Dsp;
 using Resonalyze.Tuning;
 using Resonalyze.Tuning.Curves;
+using Resonalyze.Tuning.Eq;
 using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Finetune;
 using Resonalyze.Tuning.Junctions;
@@ -48,18 +50,22 @@ public sealed record EvaluateJunctionRequest(
     string? SolutionId = null,
     bool IncludeFilteredIr = true);
 
-/// <summary>Request body for <c>POST /api/wizard/junction/align-at-cursor</c> (Req. 22.3).</summary>
+/// <summary>Request body for <c>POST /api/wizard/junction/align-at-cursor</c> (Req. 22.3, T22.3).</summary>
 /// <param name="RoundId">The round the impulses come from; the project's latest when null.</param>
-/// <param name="SubChannelId">The subwoofer's channel; the project's only subwoofer when null.</param>
-/// <param name="MidbassChannelId">The midbass of the side being aligned; the left one when null.</param>
+/// <param name="SubChannelId">The lower way's channel: the subwoofer on the bass junction, the midbass on the upper ones.
+/// The project's own channel of that role when null.</param>
+/// <param name="MidbassChannelId">The upper way's channel: the midbass on the bass junction, the midrange on the
+/// midbass↔mid one, the tweeter on the mid↔tweeter one. The left one of that role when null.</param>
 /// <param name="CursorHz">The cursor's frequency, in Hz.</param>
 /// <param name="PointId">The microphone point to align at; the first common point when null.</param>
+/// <param name="JunctionClass">"Bass" (the default), "MidbassMid" or "MidTweeter" (T22.3).</param>
 public sealed record AlignAtCursorRequest(
     string? RoundId = null,
     string? SubChannelId = null,
     string? MidbassChannelId = null,
     double CursorHz = 0.0,
-    string? PointId = null);
+    string? PointId = null,
+    string? JunctionClass = null);
 
 /// <summary>The alignment as the API shows it (Req. 22.3).</summary>
 /// <param name="Ticks">The device tick the correlation read; may be negative when the front would have to be advanced.</param>
@@ -107,7 +113,27 @@ public sealed record JunctionEvaluationDto(
     IReadOnlyList<int> CycleSkipMarks,
     List<double?[]> PredictedSum,
     List<double?[]> LowerFilteredIr,
-    List<double?[]> UpperFilteredIr);
+    List<double?[]> UpperFilteredIr,
+    JunctionVisualDto? Visual = null);
+
+/// <summary>
+/// The junction's visual readings as the API shows them (T22.3, UX innovations #1, #2, #4 and #6). Every curve is a
+/// <c>[Hz, dB]</c> pair list with the null points preserved; every scalar is a number or null, never NaN or ±Infinity.
+/// </summary>
+/// <param name="IdealCoherentSumDb">The coherent ceiling <c>|A| + |B|</c>: what the sum would reach with no phase loss. The
+/// view draws it as the dashed golden line and shades the gap to the predicted sum.</param>
+/// <param name="PhaseMatchPercent">The share of the reading window, in percent, where the two ways hold within ±30°.</param>
+/// <param name="ElectricalCrossingHz">Where the two ways' electrical corners meet, in Hz; null when either is unstated.</param>
+/// <param name="AcousticCrossingHz">Where the measured responses actually cross, in Hz; null when they do not.</param>
+/// <param name="FrontAnchor">How firmly the bass is anchored at the front, in [0, 1].</param>
+/// <param name="FrontAnchorReason">Why the anchor is not firm, in Portuguese; null when it is.</param>
+public sealed record JunctionVisualDto(
+    List<double?[]> IdealCoherentSumDb,
+    double PhaseMatchPercent,
+    double? ElectricalCrossingHz,
+    double? AcousticCrossingHz,
+    double FrontAnchor,
+    string? FrontAnchorReason);
 
 /// <summary>Request body for <c>POST /api/variants</c> (Req. 22.7).</summary>
 /// <param name="Name">The name the user reads; "Variante do ajuste fino" when null.</param>
@@ -270,9 +296,43 @@ public static class FineTuneEndpoints
                 FineTuneAligner.CycleSkipMarks(config.FrontShiftTicks, evaluation.CrossingHz, grid),
                 CurveValue.ToPairs(evaluation.PredictedSumDb),
                 CurveValue.ToPairs(evaluation.LowerFilteredIr),
-                CurveValue.ToPairs(evaluation.UpperFilteredIr)),
+                CurveValue.ToPairs(evaluation.UpperFilteredIr),
+                VisualOf(evaluation.Visual)),
             Json,
             statusCode: StatusCodes.Status200OK);
+    }
+
+    /// <summary>
+    /// The visual readings as the JSON contract writes them (T22.3): every scalar that is not finite becomes null, so the
+    /// payload never carries <c>NaN</c> or <c>±Infinity</c> — which no JSON parser accepts — and every curve keeps its
+    /// null points. Null in, null out.
+    /// </summary>
+    /// <param name="visual">The readings the evaluator computed; null when the junction had none.</param>
+    public static JunctionVisualDto? VisualOf(JunctionVisualReadings? visual)
+    {
+        if (visual is null)
+        {
+            return null;
+        }
+
+        return new JunctionVisualDto(
+            ToPairs(visual.IdealCoherentSumDb),
+            double.IsFinite(visual.PhaseMatchPercent) ? visual.PhaseMatchPercent : 0.0,
+            Fn(visual.ElectricalCrossingHz),
+            Fn(visual.AcousticCrossingHz),
+            double.IsFinite(visual.FrontAnchor) ? visual.FrontAnchor : 0.0,
+            visual.FrontAnchorReason);
+    }
+
+    private static List<double?[]> ToPairs(IReadOnlyList<SignalPoint> points)
+    {
+        var pairs = new List<double?[]>(points.Count);
+        foreach (SignalPoint point in points)
+        {
+            pairs.Add([point.X, double.IsFinite(point.Y) ? point.Y : null]);
+        }
+
+        return pairs;
     }
 
     /// <summary><c>POST /api/wizard/junction/align-at-cursor</c>: the delay the band-limited correlation reads at the
@@ -286,16 +346,16 @@ public static class FineTuneEndpoints
         WizardSessionSnapshot snapshot = state.GetSnapshot();
         ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
 
-        if (!TryResolve(
-                new EvaluateJunctionRequest(
-                    RoundId: request.RoundId,
-                    SubChannelId: request.SubChannelId,
-                    LeftMidbassChannelId: request.MidbassChannelId,
-                    CursorHz: request.CursorHz,
-                    PointId: request.PointId),
-                snapshot, project, out Resolved resolved, out ProblemHttpResult? problem))
+        // T22.3: the alignment reads ANY active junction, not only the bass one. The class decides which two roles the
+        // request's two channel ids name, so "sub" and "midbass" mean the lower and upper way of whichever junction the
+        // caller asked for.
+        JunctionClass junction = JunctionClass.Bass;
+        if (!string.IsNullOrWhiteSpace(request.JunctionClass) && !TryJunctionClass(request.JunctionClass, out junction))
         {
-            return problem!;
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Junção inválida", InvalidRequestCode,
+                $"A junção '{request.JunctionClass}' não existe; use " +
+                $"{string.Join(", ", JunctionClass.All.Select(c => c.Name))}.");
         }
 
         if (!(double.IsFinite(request.CursorHz) && request.CursorHz > 0.0))
@@ -306,12 +366,33 @@ public static class FineTuneEndpoints
         }
 
         IReadOnlyList<CaptureDocument> documents = ProjectMapper.ToCaptureDocuments(snapshot.Captures);
-        string pointId = request.PointId ?? resolved.DefaultPointId ?? "p1";
-        if (TryReadImpulses(project, documents, resolved, pointId, out string? impulseProblem) is not { } impulses)
+        string? roundId = request.RoundId ?? project.Rounds.OrderBy(round => round.CreatedUtc).LastOrDefault()?.Id;
+        if (string.IsNullOrWhiteSpace(roundId) || project.Round(roundId) is null)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Sem rodada", InvalidRequestCode,
+                "O projeto ainda não tem nenhuma rodada de medição.");
+        }
+
+        if (!TryResolveWays(
+                project, request.SubChannelId, request.MidbassChannelId, junction,
+                out ChannelSetup lowerWay, out ChannelSetup upperWay, out ProblemHttpResult? wayProblem))
+        {
+            return wayProblem!;
+        }
+
+        string pointId = request.PointId
+            ?? FirstCommonPoint(documents, roundId, lowerWay.ChannelId, upperWay.ChannelId)
+            ?? "p1";
+
+        if (TryReadWayImpulses(
+                project, documents, roundId, lowerWay, upperWay, pointId, snapshot.Profile,
+                out FineTuneImpulses? impulses, out string? impulseProblem) is false || impulses is null)
         {
             return ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Sem impulsos", NoImpulseCode,
-                impulseProblem ?? "As capturas do sub e do midbass no ponto pedido não estão disponíveis.");
+                impulseProblem ?? $"As capturas de '{lowerWay.ChannelId}' e '{upperWay.ChannelId}' no ponto " +
+                $"'{pointId}' não estão disponíveis.");
         }
 
         // The correlation reads the ways as the drivers and the cabin produced them: the round's own chain is divided out
@@ -737,6 +818,131 @@ public static class FineTuneEndpoints
     // The two ways' impulses at one point, decoded from the round's captures; null with the reason when a way is missing.
     // Each way carries the chain its capture was taken through, reduced to the stages the capture still has, so the
     // filtered IR can divide it out before applying the configuration's own chain (Req. 11.12, 22.5).
+    /// <summary>
+    /// The two channels a junction's alignment reads (T22.3): the class decides which roles the request's two ids name.
+    /// The bass junction reads the subwoofer against a midbass; the midbass↔mid one a midbass against a midrange; the
+    /// mid↔tweeter one a midrange against a tweeter. An id the caller gives is honoured only when its role matches, so a
+    /// tweeter id can never be read as a subwoofer.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> or <paramref name="junction"/> is null.</exception>
+    public static bool TryResolveWays(
+        ProjectSnapshot project,
+        string? lowerId,
+        string? upperId,
+        JunctionClass junction,
+        out ChannelSetup lower,
+        out ChannelSetup upper,
+        out ProblemHttpResult? problem)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(junction);
+
+        lower = null!;
+        upper = null!;
+        problem = null;
+
+        (ChannelRole LowerRole, ChannelRole UpperRole) = RolesOf(junction);
+        ChannelSetup? resolvedLower = Resolve(project, lowerId, LowerRole, ChannelSide.Mono) ??
+                                      Resolve(project, lowerId, LowerRole, ChannelSide.Left);
+        ChannelSetup? resolvedUpper = Resolve(project, upperId, UpperRole, ChannelSide.Left) ??
+                                      Resolve(project, upperId, UpperRole, ChannelSide.Mono);
+        if (resolvedLower is null || resolvedUpper is null)
+        {
+            problem = ApiProblems.Create(
+                StatusCodes.Status400BadRequest, "Canais insuficientes", UnknownChannelCode,
+                $"A junção {junction.Name} precisa de uma via inferior ({RoleName(LowerRole)}) e uma superior " +
+                $"({RoleName(UpperRole)}) no projeto.");
+            return false;
+        }
+
+        lower = resolvedLower;
+        upper = resolvedUpper;
+        return true;
+    }
+
+    /// <summary>The two roles a junction's ways play (T22.3).</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="junction"/> is null.</exception>
+    public static (ChannelRole Lower, ChannelRole Upper) RolesOf(JunctionClass junction)
+    {
+        ArgumentNullException.ThrowIfNull(junction);
+
+        return junction.Name == JunctionClass.Bass.Name
+            ? (ChannelRole.Subwoofer, ChannelRole.Midbass)
+            : junction.Name == JunctionClass.MidbassMid.Name
+                ? (ChannelRole.Midbass, ChannelRole.Midrange)
+                : (ChannelRole.Midrange, ChannelRole.Tweeter);
+    }
+
+    private static string RoleName(ChannelRole role) => role switch
+    {
+        ChannelRole.Subwoofer => "subwoofer",
+        ChannelRole.Midbass => "midbass",
+        ChannelRole.Midrange => "midrange",
+        ChannelRole.Tweeter => "tweeter",
+        _ => role.ToString()
+    };
+
+    /// <summary>
+    /// The two ways' impulses at one point, for ANY junction (T22.3): each way carries the chain its capture was taken
+    /// through, so the filtered IR can divide it out before applying the configuration's own chain. False with the reason
+    /// when a way is missing or the two cannot be compared.
+    /// </summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static bool TryReadWayImpulses(
+        ProjectSnapshot project,
+        IReadOnlyList<CaptureDocument> documents,
+        string roundId,
+        ChannelSetup lowerWay,
+        ChannelSetup upperWay,
+        string pointId,
+        DeviceProfile profile,
+        out FineTuneImpulses? impulses,
+        out string? problem)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(documents);
+        ArgumentNullException.ThrowIfNull(lowerWay);
+        ArgumentNullException.ThrowIfNull(upperWay);
+        ArgumentNullException.ThrowIfNull(profile);
+
+        impulses = null;
+        problem = null;
+
+        CaptureDocument? lower = CaptureAt(documents, roundId, lowerWay.ChannelId, pointId);
+        CaptureDocument? upper = CaptureAt(documents, roundId, upperWay.ChannelId, pointId);
+        if (lower is null || upper is null)
+        {
+            problem = $"O ponto '{pointId}' precisa das capturas de '{lowerWay.ChannelId}' e '{upperWay.ChannelId}' " +
+                      "nesta rodada.";
+            return false;
+        }
+
+        try
+        {
+            double[] lowerSamples = Float32Base64.DecodeToDoubles(lower.ImpulseFloat32Base64);
+            double[] upperSamples = Float32Base64.DecodeToDoubles(upper.ImpulseFloat32Base64);
+            if (lowerSamples.Length == 0 || upperSamples.Length == 0 || lower.SampleRateHz != upper.SampleRateHz)
+            {
+                problem = "As capturas do ponto não têm impulsos comparáveis: taxas diferentes ou impulso vazio.";
+                return false;
+            }
+
+            impulses = new FineTuneImpulses(
+                new WayImpulse(
+                    Array.AsReadOnly(lowerSamples), lower.SampleRateHz, lower.PeakIndex,
+                    project.ResidualChainFor(roundId, lower.ChannelId, lower.Id, documents)),
+                new WayImpulse(
+                    Array.AsReadOnly(upperSamples), upper.SampleRateHz, upper.PeakIndex,
+                    project.ResidualChainFor(roundId, upper.ChannelId, upper.Id, documents)));
+            return true;
+        }
+        catch (FormatException)
+        {
+            problem = "O impulso de uma das capturas do ponto não pôde ser lido.";
+            return false;
+        }
+    }
+
     private static FineTuneImpulses? TryReadImpulses(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,

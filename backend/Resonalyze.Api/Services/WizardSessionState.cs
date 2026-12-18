@@ -345,6 +345,68 @@ public sealed class WizardSessionState
         }
     }
 
+    /// <summary>
+    /// Records one channel's declared PEQ bank on the project's CURRENT configuration version (T22.4). The bank replaces
+    /// the one that version carried for that channel and every other member of the version is kept, so a manual edit is a
+    /// change to the configuration under test and not a new version: the versions are append-only and an edit is a
+    /// correction of the one being dialled. A project with no configuration version yet has nothing to edit and the call
+    /// is refused.
+    /// </summary>
+    /// <param name="channelId">The channel whose bank is recorded.</param>
+    /// <param name="bank">The bank to record.</param>
+    /// <returns>The version as it now reads, or null when the project has no current version or no such channel.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public ConfigVersion? SetChannelPeqBank(string channelId, DeclaredPeqBank bank)
+    {
+        ArgumentNullException.ThrowIfNull(bank);
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
+
+        gate.Wait();
+        try
+        {
+            if (configVersions.Count == 0)
+            {
+                return null;
+            }
+
+            ConfigVersion current = configVersions[^1];
+            int index = -1;
+            for (int i = 0; i < current.Channels.Count; i++)
+            {
+                if (string.Equals(current.Channels[i].ChannelId, channelId, StringComparison.Ordinal))
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            if (index < 0)
+            {
+                return null;
+            }
+
+            var channels = new ChannelConfig[current.Channels.Count];
+            for (int i = 0; i < channels.Length; i++)
+            {
+                channels[i] = i == index ? current.Channels[i] with { PeqBank = bank } : current.Channels[i];
+            }
+
+            var updated = current with { Channels = Array.AsReadOnly(channels) };
+            var versions = new ConfigVersion[configVersions.Count];
+            for (int i = 0; i < versions.Length; i++)
+            {
+                versions[i] = i == versions.Length - 1 ? updated : configVersions[i];
+            }
+
+            configVersions = Array.AsReadOnly(versions);
+            return updated;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>Appends one supervised step test (T20), keeping the trials already recorded.</summary>
     /// <exception cref="ArgumentException">The trial names no channel, with the reason in Portuguese.</exception>
     public void AddEnvelopeTrial(StepTestTrial trial)
