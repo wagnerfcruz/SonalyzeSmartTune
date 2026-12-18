@@ -25,6 +25,7 @@ internal static class ProjectDocumentValidator
         ?? Items(project.ConfigVersions, "configVersions", Check)
         ?? Items(project.Rounds, "rounds", Check)
         ?? Items(project.Captures, "captures", Check)
+        ?? Items(project.Observations, "mmmObservations", Check)
         ?? Items(project.Variants, "variants", Check)
         ?? Optional(project.EnvelopeMap, "envelopeMap", Check)
         ?? OptionalItems(project.EnvelopeTrials, "envelopeTrials", Check);
@@ -302,6 +303,99 @@ internal static class ProjectDocumentValidator
         ?? Present(record.NoiseFloorRatio, $"{path}.noiseFloorRatio")
         ?? Present(record.UnreliableOrders, $"{path}.unreliableOrders")
         ?? Items(record.Warnings, $"{path}.warnings", NoFurtherCheck);
+
+    // An observation is a statistical magnitude: its grid and its three per-band curves must agree in length, and its
+    // numbers must be finite (a NaN is how a band nobody measured is written, so only the grid is checked for it).
+    private static string? Check(MmmObservation observation, string path) =>
+        Present(observation.Id, $"{path}.id")
+        ?? Present(observation.RoundId, $"{path}.roundId")
+        ?? Present(observation.ChannelId, $"{path}.channelId")
+        ?? Present(observation.Region, $"{path}.region")
+        ?? Positive(observation.SampleRateHz, $"{path}.sampleRateHz")
+        ?? Positive(observation.WindowLengthSamples, $"{path}.windowLengthSamples")
+        ?? Finite(observation.OverlapFraction, $"{path}.overlapFraction")
+        ?? Present(observation.Unit, $"{path}.unit")
+        ?? Unit(observation, path)
+        ?? Defined(observation.BaseOrigin, $"{path}.baseOrigin")
+        ?? Base(observation, path)
+        ?? Defined(observation.CalibrationState, $"{path}.calibrationState")
+        ?? Items(observation.Dropouts, $"{path}.dropouts", Check)
+        ?? Grid(observation, path)
+        ?? (observation.CalibrationPoints is null
+            ? null
+            : Items(observation.CalibrationPoints, $"{path}.calibrationPoints", Check))
+        ?? (observation.LevelSeries is null
+            ? null
+            : Items(observation.LevelSeries, $"{path}.levelSeries", Check));
+
+    private static string? Check(MmmLevelSample sample, string path) =>
+        Finite(sample.TimeSeconds, $"{path}.timeSeconds")
+        ?? (sample.LevelDbfs is { } level && !double.IsFinite(level)
+            ? $"o valor de {path}.levelDbfs precisa ser um número finito"
+            : null);
+
+    private static string? Check(MmmDropoutDto dropout, string path) =>
+        (dropout.StartSample >= 0 ? null : $"o valor de {path}.startSample precisa ser zero ou maior")
+        ?? Positive(dropout.LengthSamples, $"{path}.lengthSamples")
+        ?? Present(dropout.Reason, $"{path}.reason");
+
+    private static string? Check(MmmCalibrationPoint point, string path) =>
+        Positive(point.FrequencyHz, $"{path}.frequencyHz")
+        ?? Finite(point.Decibels, $"{path}.decibels");
+
+    // The unit and the base must agree: a known origin needs a finite base, an unknown one carries none.
+    private static string? Unit(MmmObservation observation, string path) =>
+        string.Equals(observation.Unit, MmmRoundBuilder.SplUnit, StringComparison.Ordinal) ||
+        string.Equals(observation.Unit, MmmRoundBuilder.LufsUnit, StringComparison.Ordinal)
+            ? null
+            : $"o valor de {path}.unit precisa ser \"{MmmRoundBuilder.SplUnit}\" ou \"{MmmRoundBuilder.LufsUnit}\"";
+
+    private static string? Base(MmmObservation observation, string path) =>
+        observation.BaseOrigin == MmmBaseOrigin.Unknown
+            ? (observation.BaseSplDb is null
+                ? null
+                : $"o valor de {path}.baseSplDb precisa ser nulo quando a origem da base é Unknown")
+            : observation.BaseSplDb is { } baseSpl && double.IsFinite(baseSpl)
+                ? null
+                : $"o valor de {path}.baseSplDb precisa ser um número finito quando a origem da base é {observation.BaseOrigin}";
+
+    private static string? Grid(MmmObservation observation, string path)
+    {
+        int count = observation.FrequenciesHz.Count;
+        if (count == 0)
+        {
+            return $"o valor de {path}.frequenciesHz não tem nenhuma frequência";
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            double frequency = observation.FrequenciesHz[i];
+            if (!double.IsFinite(frequency) || frequency <= 0.0)
+            {
+                return string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"o valor de {path}.frequenciesHz[{i}] precisa ser um número finito maior que zero");
+            }
+
+            if (i > 0 && frequency <= observation.FrequenciesHz[i - 1])
+            {
+                return string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"o valor de {path}.frequenciesHz[{i}] precisa ser maior que o anterior");
+            }
+        }
+
+        return SameLength(observation.MeanDb, count, $"{path}.meanDb")
+            ?? SameLength(observation.SpreadDb, count, $"{path}.spreadDb")
+            ?? SameLength(observation.UncertaintyDb, count, $"{path}.uncertaintyDb");
+    }
+
+    private static string? SameLength(IReadOnlyList<double?>? values, int count, string path) =>
+        values is null ? Missing(path)
+        : values.Count == count ? null
+        : string.Create(
+            CultureInfo.InvariantCulture,
+            $"o valor de {path} precisa ter {count} pontos, um por frequência da grade");
 
     private static string? Check(VariantDocument variant, string path) =>
         Present(variant.Id, $"{path}.id")

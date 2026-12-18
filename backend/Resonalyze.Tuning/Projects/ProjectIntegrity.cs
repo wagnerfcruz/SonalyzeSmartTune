@@ -1,4 +1,5 @@
 using System.Globalization;
+using Resonalyze.Tuning.Quality;
 
 namespace Resonalyze.Tuning.Projects;
 
@@ -63,6 +64,20 @@ internal static class ProjectIntegrity
             CaptureDocument capture = project.Captures[i];
             string? problem = AddId(captureIds, capture.Id, At("captures", i, "id"))
                 ?? Reference(roundIds.ContainsKey(capture.RoundId), At("captures", i, "roundId"), "rodada de rounds");
+            if (problem is not null)
+            {
+                return problem;
+            }
+        }
+
+        // An observation id is distinct among the observations and from every capture id, so a stored observation is
+        // reachable by its id alone.
+        var observationIds = new Dictionary<string, string>(captureIds, StringComparer.Ordinal);
+        for (int i = 0; i < project.Observations.Count; i++)
+        {
+            MmmObservation observation = project.Observations[i];
+            string? problem = AddId(observationIds, observation.Id, At("mmmObservations", i, "id"))
+                ?? Reference(roundIds.ContainsKey(observation.RoundId), At("mmmObservations", i, "roundId"), "rodada de rounds");
             if (problem is not null)
             {
                 return problem;

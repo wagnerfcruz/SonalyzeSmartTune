@@ -2,11 +2,13 @@ using Resonalyze.Tuning.Envelope;
 
 namespace Resonalyze.Tuning.Projects;
 
+using Resonalyze.Tuning.Quality;
+
 /// <summary>
 /// One car's project as its file stores it (Req. 4.1): the car's channels and listening position, the processor profile
 /// with the status of each fact, the target curve, the configuration versions with their declared filters, the
-/// measurement rounds, the captures and the variants kept for A/B listening. Like any record, a document compares its
-/// collections by reference, so two documents with the same content are compared member by member.
+/// measurement rounds, the captures, the MMM observations and the variants kept for A/B listening. Like any record, a
+/// document compares its collections by reference, so two documents with the same content are compared member by member.
 /// </summary>
 /// <param name="FormatVersion">The file format; files written now carry <see cref="CurrentFormatVersion"/>.</param>
 /// <param name="ProjectId">Lowercase letters and digits in groups joined by single hyphens, 1 to 64 characters
@@ -25,6 +27,8 @@ namespace Resonalyze.Tuning.Projects;
 /// before the map was recorded.</param>
 /// <param name="EnvelopeTrials">The supervised step tests (T20), in the order they were run; null until the first test
 /// and for a project written before they were recorded.</param>
+/// <param name="MmmObservations">The MMM observations of every round (T21): statistical magnitudes, never complex
+/// responses. Null in a project written before the observations were recorded, which reads as none.</param>
 public sealed record ProjectDocument(
     int FormatVersion,
     string ProjectId,
@@ -39,8 +43,12 @@ public sealed record ProjectDocument(
     IReadOnlyList<CaptureDocument> Captures,
     IReadOnlyList<VariantDocument> Variants,
     GainStageMap? EnvelopeMap = null,
-    IReadOnlyList<StepTestTrial>? EnvelopeTrials = null)
+    IReadOnlyList<StepTestTrial>? EnvelopeTrials = null,
+    IReadOnlyList<MmmObservation>? MmmObservations = null)
 {
     /// <summary>The project file format this version of SmartTune writes and reads.</summary>
     public const int CurrentFormatVersion = 1;
+
+    /// <summary>The MMM observations, never null: a project without them reads as an empty list.</summary>
+    public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
 }

@@ -4,6 +4,7 @@ using Resonalyze.Tuning;
 using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Quality;
 
 namespace Resonalyze.Api.Services;
 
@@ -90,7 +91,12 @@ public sealed record WizardSessionSnapshot(
     IReadOnlyList<VariantDocument> Variants,
     IReadOnlyList<StoredMeasurementRecord> Captures,
     GainStageMap? EnvelopeMap = null,
-    IReadOnlyList<StepTestTrial>? EnvelopeTrials = null);
+    IReadOnlyList<StepTestTrial>? EnvelopeTrials = null,
+    IReadOnlyList<MmmObservation>? MmmObservations = null)
+{
+    /// <summary>The MMM observations of the session, never null.</summary>
+    public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
+}
 
 /// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
 public sealed record ProjectSaveOutcome(ProjectSaveResult Result, ProjectDocument? Document);
@@ -123,6 +129,7 @@ public sealed class WizardSessionState
     private IReadOnlyList<VariantDocument> variants = Array.Empty<VariantDocument>();
     private GainStageMap? envelopeMap;
     private IReadOnlyList<StepTestTrial> envelopeTrials = Array.Empty<StepTestTrial>();
+    private IReadOnlyList<MmmObservation> mmmObservations = Array.Empty<MmmObservation>();
 
     public WizardSessionState()
         : this(GlobalCaptureSession.Instance)
@@ -178,6 +185,7 @@ public sealed class WizardSessionState
             variants = Array.Empty<VariantDocument>();
             envelopeMap = null;
             envelopeTrials = Array.Empty<StepTestTrial>();
+            mmmObservations = Array.Empty<MmmObservation>();
             captureSession.ReplaceAll(Array.Empty<StoredMeasurementRecord>());
             return SnapshotCore();
         }
@@ -535,6 +543,44 @@ public sealed class WizardSessionState
         }
     }
 
+    /// <summary>
+    /// Registers an MMM observation of an existing round (T21). The id must be unique among the observations and the
+    /// captures, and the round must exist; an observation of a round the project does not have is refused, as the
+    /// project file would refuse it.
+    /// </summary>
+    /// <exception cref="ArgumentException">The id is empty or repeated, or the round does not exist.</exception>
+    public void AddMmmObservation(MmmObservation observation)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        if (string.IsNullOrWhiteSpace(observation.Id))
+        {
+            throw new ArgumentException("A observação MMM precisa ter um identificador.", nameof(observation));
+        }
+
+        gate.Wait();
+        try
+        {
+            if (mmmObservations.Any(existing => string.Equals(existing.Id, observation.Id, StringComparison.Ordinal)) ||
+                captureSession.GetAll().Any(capture => string.Equals(capture.Id, observation.Id, StringComparison.Ordinal)))
+            {
+                throw new ArgumentException($"Já existe uma captura ou observação com o identificador '{observation.Id}'.", nameof(observation));
+            }
+
+            if (!rounds.Any(round => string.Equals(round.Id, observation.RoundId, StringComparison.Ordinal)))
+            {
+                throw new ArgumentException(
+                    $"A observação '{observation.Id}' referencia a rodada '{observation.RoundId}', que não existe no projeto.",
+                    nameof(observation));
+            }
+
+            mmmObservations = Array.AsReadOnly(mmmObservations.Concat(new[] { observation }).ToArray());
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>Builds a <see cref="ProjectDocument"/> from the current wizard state and session captures.</summary>
     public ProjectDocument BuildProjectDocument(
         string targetProjectId,
@@ -672,6 +718,7 @@ public sealed class WizardSessionState
         IReadOnlyList<RoundDocument> restoredRounds = Array.AsReadOnly(document.Rounds.ToArray());
         IReadOnlyList<VariantDocument> restoredVariants = Array.AsReadOnly(
             document.Variants.Select(variant => variant with { Channels = Array.AsReadOnly(variant.Channels.ToArray()) }).ToArray());
+        IReadOnlyList<MmmObservation> restoredObservations = Array.AsReadOnly(document.Observations.ToArray());
 
         captureSession.ReplaceAll(restoredCaptures);
 
@@ -690,6 +737,7 @@ public sealed class WizardSessionState
         envelopeTrials = document.EnvelopeTrials is { } trials
             ? Array.AsReadOnly(trials.ToArray())
             : Array.Empty<StepTestTrial>();
+        mmmObservations = restoredObservations;
 
         return new ProjectLoadResult(ProjectLoadStatus.Loaded, document);
     }
@@ -714,7 +762,8 @@ public sealed class WizardSessionState
             Captures: captures,
             Variants: variants,
             EnvelopeMap: envelopeMap,
-            EnvelopeTrials: envelopeTrials);
+            EnvelopeTrials: envelopeTrials,
+            MmmObservations: mmmObservations);
 
     private string ResolveProjectName(string? requestedName, string fallbackProjectId) =>
         !string.IsNullOrWhiteSpace(requestedName) ? requestedName.Trim()
@@ -738,5 +787,6 @@ public sealed class WizardSessionState
             Variants: variants,
             Captures: captureSession.GetAll(),
             EnvelopeMap: envelopeMap,
-            EnvelopeTrials: envelopeTrials);
+            EnvelopeTrials: envelopeTrials,
+            MmmObservations: mmmObservations);
 }
