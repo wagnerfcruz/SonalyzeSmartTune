@@ -1,0 +1,401 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Resonalyze.Tuning.Projects;
+
+namespace Resonalyze.Tuning.Copilot;
+
+/// <summary>What a connectivity test of one seat answered (T27).</summary>
+public enum CopilotTestStatus
+{
+    /// <summary>The provider answered, or the offline engine needs no network.</summary>
+    Ok = 0,
+
+    /// <summary>The provider answered with an error, or could not be reached.</summary>
+    Failed = 1,
+
+    /// <summary>No credential is stored for a provider that needs one.</summary>
+    MissingCredential = 2
+}
+
+/// <summary>
+/// The answer of a seat's connectivity test (T27): the status, the reason in Portuguese, and the round trip the test took.
+/// It never carries the credential — only whether one exists — so a test can be run and shown without exposing a secret.
+/// </summary>
+/// <param name="Role">The seat tested.</param>
+/// <param name="ProviderId">The provider tested.</param>
+/// <param name="Model">The model tested.</param>
+/// <param name="Status">What the test answered.</param>
+/// <param name="HasCredential">Whether a credential is stored for the provider; never the credential itself.</param>
+/// <param name="LatencyMs">How long the test took, in ms; null when the provider was not called.</param>
+/// <param name="Message">The reason, in Portuguese.</param>
+public sealed record CopilotTestResult(
+    CopilotRole Role,
+    string ProviderId,
+    string Model,
+    CopilotTestStatus Status,
+    bool HasCredential,
+    double? LatencyMs,
+    string Message)
+{
+    /// <summary>True when the seat is usable.</summary>
+    public bool IsOk => Status == CopilotTestStatus.Ok;
+}
+
+/// <summary>
+/// One provider's answer to a copilot request (T27): the opinion text, the token counts the provider reported and the round
+/// trip. A provider never receives the session's credentials in its answer and never returns them; the caller stores the
+/// text, validates it and decides what to do with it.
+/// </summary>
+/// <param name="Content">The provider's text answer, in whatever shape it returned it.</param>
+/// <param name="PromptTokens">How many prompt tokens the provider reported; null when it reported none.</param>
+/// <param name="CompletionTokens">How many completion tokens the provider reported; null when it reported none.</param>
+/// <param name="LatencyMs">The round trip, in ms.</param>
+public sealed record CopilotProviderAnswer(
+    string Content,
+    int? PromptTokens,
+    int? CompletionTokens,
+    double LatencyMs);
+
+/// <summary>
+/// The copilot's provider abstraction (T27): a clean seam between the engine and any model, so the offline engine, a
+/// deterministic stub and an HTTP adapter share one contract. It never holds a credential: the credential is asked of the
+/// secret store at call time and is passed to the adapter, never stored in the configuration.
+/// </summary>
+public interface ICopilotProvider
+{
+    /// <summary>The provider's stable id, e.g. <c>offline</c>.</summary>
+    string ProviderId { get; }
+
+    /// <summary>True when the provider needs a credential before it can be called.</summary>
+    bool RequiresCredential { get; }
+
+    /// <summary>
+    /// Tests the seat: the provider answers a minimal request, or the offline engine reports itself ready. The test never
+    /// throws for a provider that is merely unreachable; the result says so in Portuguese.
+    /// </summary>
+    /// <param name="seat">The seat to test.</param>
+    /// <param name="credential">The credential from the secret store; null when none is stored.</param>
+    /// <param name="cancellationToken">Cancels the test.</param>
+    Task<CopilotTestResult> TestAsync(CopilotSeat seat, string? credential, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Asks the seat for an opinion over <paramref name="context"/>. The prompt is built by the caller, so the provider
+    /// adapter carries no knowledge of the project's model.
+    /// </summary>
+    /// <param name="seat">The seat to call.</param>
+    /// <param name="prompt">The prompt, already built from the deterministic context.</param>
+    /// <param name="credential">The credential from the secret store; null when none is stored.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    Task<CopilotProviderAnswer> AskAsync(
+        CopilotSeat seat, string prompt, string? credential, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// The offline provider (T27): the deterministic engine itself. It needs no network and no credential, and its answer is
+/// the engine's own summary of the context — never a model's guess — so the offline mode completes every applicable value
+/// and the adjustment ends without any external call.
+/// </summary>
+public sealed class OfflineCopilotProvider : ICopilotProvider
+{
+    /// <inheritdoc />
+    public string ProviderId => CopilotProviders.OfflineId;
+
+    /// <inheritdoc />
+    public bool RequiresCredential => false;
+
+    /// <inheritdoc />
+    public Task<CopilotTestResult> TestAsync(
+        CopilotSeat seat, string? credential, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(seat);
+        return Task.FromResult(new CopilotTestResult(
+            seat.Role,
+            seat.ProviderId,
+            seat.Model,
+            CopilotTestStatus.Ok,
+            HasCredential: false,
+            LatencyMs: 0.0,
+            "O motor determinístico está disponível: o modo desligado não chama nenhum provedor."));
+    }
+
+    /// <inheritdoc />
+    public Task<CopilotProviderAnswer> AskAsync(
+        CopilotSeat seat, string prompt, string? credential, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(seat);
+        ArgumentNullException.ThrowIfNull(prompt);
+
+        // The offline answer is the engine's, not a model's: it echoes the context's own values so a caller that expects an
+        // answer always gets one, and it costs nothing.
+        return Task.FromResult(new CopilotProviderAnswer(prompt, PromptTokens: null, CompletionTokens: null, LatencyMs: 0.0));
+    }
+}
+
+/// <summary>
+/// The copilot prompt (T27): the deterministic context, rendered as text a model can read, and the instructions that make
+/// its answer checkable — cite evidence by id, state the unit of every value, and never invent a number the context does
+/// not carry. The same context renders the same prompt on any machine and under any culture.
+/// </summary>
+public static class CopilotPrompt
+{
+    /// <summary>The instruction a model receives with the context.</summary>
+    public const string Instructions =
+        "Você recebe o contexto determinístico de uma sessão de ajuste de som automotivo. " +
+        "Responda em português do Brasil, citando apenas evidências pelos ids que constam no contexto, " +
+        "com a unidade explícita de cada valor. Apresente uma hipótese e um teste discriminante que a confirme ou refute. " +
+        "Não invente números: quando um valor não está no contexto, diga que ele não foi medido.";
+
+    /// <summary>The prompt of <paramref name="context"/> for the seat of <paramref name="role"/>.</summary>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static string Build(CopilotContext context, CopilotRole role)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var text = new StringBuilder(2048);
+        text.AppendLine(Instructions);
+        text.AppendLine();
+        text.Append("Papel: ").AppendLine(CopilotLabels.Role(role));
+        text.Append("Revisão da sessão: ").AppendLine(context.SessionRevisionId);
+        text.Append("Modo: ").AppendLine(CopilotLabels.Mode(context.Mode));
+        text.Append("Projeto: ").AppendLine(context.ProjectId);
+        text.Append("Base: ").AppendLine(context.BaseId ?? "(sem versão aplicada)");
+        text.Append("Candidatos: ").AppendLine(context.CandidateIds.Count > 0
+            ? PtBr.List(context.CandidateIds.ToList())
+            : "(nenhum)");
+        text.Append("Rodada: ").AppendLine(context.RoundId ?? "(nenhuma)");
+        text.Append("Pontos: ").AppendLine(context.PointIds.Count > 0 ? PtBr.List(context.PointIds.ToList()) : "(nenhum)");
+        text.AppendLine();
+        text.AppendLine("Valores do motor:");
+
+        foreach (CopilotQuantity value in context.Values)
+        {
+            text.Append("- ").Append(value.Key).Append(": ").AppendLine(value.Describe());
+        }
+
+        text.AppendLine();
+        text.AppendLine("Evidências:");
+        foreach (CopilotEvidence evidence in context.Evidence)
+        {
+            text.Append("- ").Append(evidence.EvidenceId).Append(" [").Append(evidence.Kind).Append("] ");
+            if (evidence.Band is { } band)
+            {
+                text.Append("banda ").Append(DescribeBand(band)).Append("; ");
+            }
+
+            if (evidence.PointId is { Length: > 0 } point)
+            {
+                text.Append("ponto ").Append(point).Append("; ");
+            }
+
+            text.AppendLine(evidence.Summary);
+
+            foreach (CopilotQuantity reading in evidence.Readings)
+            {
+                text.Append("    ").Append(reading.Key).Append(": ").AppendLine(reading.Describe());
+            }
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>The band as text, e.g. <c>grave (35–200 Hz)</c>.</summary>
+    public static string DescribeBand(CopilotBandRef band)
+    {
+        ArgumentNullException.ThrowIfNull(band);
+        string range = band is { LowHz: { } low, HighHz: { } high }
+            ? string.Create(CultureInfo.InvariantCulture, $" ({low:0.###}–{high:0.###} Hz)")
+            : string.Empty;
+        return (band.Name ?? "(faixa)") + range;
+    }
+}
+
+/// <summary>
+/// The generic HTTP provider (T27): a configurable adapter for any OpenAI-compatible chat endpoint. It is configured by
+/// URL and model and receives the credential per call, so no SDK of a vendor is coupled to the engine and no secret is
+/// stored in the configuration. The adapter is deliberately small: one request shape, one response shape, and a refusal
+/// that names the reason in Portuguese instead of a stack trace.
+/// </summary>
+/// <remarks>
+/// The provider is not exercised by the default test suite against a real endpoint: the tests inject a fake
+/// <see cref="ICopilotProvider"/> instead, which is the seam this abstraction exists for.
+/// </remarks>
+public sealed class HttpCopilotProvider : ICopilotProvider
+{
+    private readonly HttpClient http;
+
+    /// <summary>A provider over <paramref name="http"/>.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="http"/> is null.</exception>
+    public HttpCopilotProvider(HttpClient http)
+    {
+        ArgumentNullException.ThrowIfNull(http);
+        this.http = http;
+    }
+
+    /// <inheritdoc />
+    public string ProviderId => CopilotProviders.OpenAiCompatibleId;
+
+    /// <inheritdoc />
+    public bool RequiresCredential => true;
+
+    /// <inheritdoc />
+    public async Task<CopilotTestResult> TestAsync(
+        CopilotSeat seat, string? credential, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(seat);
+        if (string.IsNullOrWhiteSpace(credential))
+        {
+            return new CopilotTestResult(
+                seat.Role, seat.ProviderId, seat.Model, CopilotTestStatus.MissingCredential,
+                HasCredential: false, LatencyMs: null,
+                "Não há credencial guardada para este provedor. Guarde a chave no cofre do sistema antes de testar.");
+        }
+
+        long started = Environment.TickCount64;
+        try
+        {
+            using HttpResponseMessage response = await http.SendAsync(
+                Request(seat, "Responda apenas com a palavra ok.", credential), cancellationToken);
+            double latency = Environment.TickCount64 - started;
+
+            return new CopilotTestResult(
+                seat.Role,
+                seat.ProviderId,
+                seat.Model,
+                response.IsSuccessStatusCode ? CopilotTestStatus.Ok : CopilotTestStatus.Failed,
+                HasCredential: true,
+                latency,
+                response.IsSuccessStatusCode
+                    ? "O provedor respondeu ao teste de conexão."
+                    : $"O provedor respondeu com o status {Invariant((int)response.StatusCode)}.");
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        {
+            return new CopilotTestResult(
+                seat.Role, seat.ProviderId, seat.Model, CopilotTestStatus.Failed,
+                HasCredential: true, LatencyMs: null,
+                $"Não foi possível falar com o provedor: {exception.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<CopilotProviderAnswer> AskAsync(
+        CopilotSeat seat, string prompt, string? credential, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(seat);
+        ArgumentNullException.ThrowIfNull(prompt);
+
+        long started = Environment.TickCount64;
+        using HttpResponseMessage response = await http.SendAsync(
+            Request(seat, prompt, credential), cancellationToken);
+        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+        double latency = Environment.TickCount64 - started;
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new CopilotRefusal(
+                CopilotRefusal.InvalidCode,
+                $"O provedor '{seat.ProviderId}' respondeu com o status {Invariant((int)response.StatusCode)}.");
+        }
+
+        ChatResponse? parsed = Parse(body);
+        return new CopilotProviderAnswer(
+            parsed?.Content ?? body,
+            parsed?.PromptTokens,
+            parsed?.CompletionTokens,
+            latency);
+    }
+
+    private static HttpRequestMessage Request(CopilotSeat seat, string prompt, string? credential)
+    {
+        string endpoint = string.IsNullOrWhiteSpace(seat.Endpoint)
+            ? "https://api.openai.com/v1/chat/completions"
+            : seat.Endpoint;
+        var payload = new ChatRequest(
+            seat.Model,
+            new[] { new ChatMessage("user", prompt) },
+            Temperature: 0.0);
+        var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(payload, ChatJson.Options),
+                Encoding.UTF8,
+                "application/json")
+        };
+
+        if (!string.IsNullOrWhiteSpace(credential))
+        {
+            request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {credential}");
+        }
+
+        return request;
+    }
+
+    // A response shape this adapter does not recognise still yields its raw body, so a provider that changes its envelope
+    // degrades to "the text is here" instead of an exception.
+    private static ChatResponse? Parse(string body)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            JsonElement root = document.RootElement;
+            if (!root.TryGetProperty("choices", out JsonElement choices) ||
+                choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+            {
+                return null;
+            }
+
+            JsonElement message = choices[0].TryGetProperty("message", out JsonElement element) ? element : default;
+            string? content = message.ValueKind == JsonValueKind.Object &&
+                              message.TryGetProperty("content", out JsonElement text) &&
+                              text.ValueKind == JsonValueKind.String
+                ? text.GetString()
+                : null;
+
+            int? promptTokens = root.TryGetProperty("usage", out JsonElement usage) &&
+                                usage.ValueKind == JsonValueKind.Object &&
+                                usage.TryGetProperty("prompt_tokens", out JsonElement promptElement) &&
+                                promptElement.TryGetInt32(out int promptCount)
+                ? promptCount
+                : null;
+
+            int? completionTokens = root.TryGetProperty("usage", out JsonElement usageAgain) &&
+                                    usageAgain.ValueKind == JsonValueKind.Object &&
+                                    usageAgain.TryGetProperty("completion_tokens", out JsonElement completionElement) &&
+                                    completionElement.TryGetInt32(out int completionCount)
+                ? completionCount
+                : null;
+
+            return content is null ? null : new ChatResponse(content, promptTokens, completionTokens);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string Invariant(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    private sealed record ChatRequest(string Model, IReadOnlyList<ChatMessage> Messages, double Temperature);
+
+    private sealed record ChatMessage(string Role, string Content);
+
+    private sealed record ChatResponse(string Content, int? PromptTokens, int? CompletionTokens);
+
+    private static class ChatJson
+    {
+        public static readonly JsonSerializerOptions Options = Create();
+
+        private static JsonSerializerOptions Create()
+        {
+            var options = new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+                DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+            };
+            options.MakeReadOnly();
+            return options;
+        }
+    }
+}

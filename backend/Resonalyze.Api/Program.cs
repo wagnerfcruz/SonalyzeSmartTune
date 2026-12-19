@@ -36,6 +36,8 @@ builder.Services.AddControllers();
 builder.Services.AddSingleton(new ProjectRepository(
     ProjectRepository.ResolveRootDirectory(builder.Configuration["Projects:Root"])));
 builder.Services.AddSingleton<WizardSessionState>();
+builder.Services.AddSingleton<CopilotComparisonRegistry>();
+builder.Services.AddSingleton<ICopilotProviderRegistry>(_ => CopilotProviderRegistry.Default);
 
 // The native capture over the real audio backend; the tests hand the service a fake one instead (Req. 26.1). The probe
 // reads the host's device table so the capture can refuse a device or a channel that does not exist BEFORE the sweep.
@@ -70,6 +72,7 @@ app.MapProductEqEndpoints();
 app.MapMeasureEndpoints();
 app.MapRewEndpoints();
 app.MapRefinementEndpoints();
+app.MapCopilotEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {

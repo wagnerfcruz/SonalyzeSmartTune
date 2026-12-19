@@ -30,7 +30,8 @@ internal static class ProjectDocumentValidator
         ?? Optional(project.EnvelopeMap, "envelopeMap", Check)
         ?? OptionalItems(project.EnvelopeTrials, "envelopeTrials", Check)
         ?? OptionalItems(project.PerceptualSessions, "perceptualSessions", Check)
-        ?? OptionalItems(project.RefinementSessions, "refinementSessions", Check);
+        ?? OptionalItems(project.RefinementSessions, "refinementSessions", Check)
+        ?? Optional(project.Copilot, "copilot", Check);
 
     // A refinement session (T23): its own members, the base revision's identity and every candidate's. The references to
     // the project's rounds and versions, and the uniqueness of the ids, belong to ProjectIntegrity, which reads the whole
@@ -106,6 +107,80 @@ internal static class ProjectDocumentValidator
         Present(applied.DeltaId, $"{path}.deltaId")
         ?? Required(applied.Revision, $"{path}.revision", Check)
         ?? Items(applied.Channels, $"{path}.channels", Check);
+
+    // The copilot's persisted state (T27): the mode and the seats hold together, every opinion states its hypothesis and its
+    // test, and every number it carries is finite. The references to the session's evidence belong to ProjectIntegrity,
+    // which reads the whole project.
+    private static string? Check(Copilot.CopilotProjectState state, string path) =>
+        Check(state.Configuration, $"{path}.configuration")
+        ?? Items(state.Opinions, $"{path}.opinions", Check);
+
+    private static string? Check(Copilot.CopilotConfiguration configuration, string path) =>
+        Defined(configuration.Mode, $"{path}.mode")
+        ?? Required(configuration.Primary, $"{path}.primary", Check)
+        ?? Optional(configuration.Reviewer, $"{path}.reviewer", Check)
+        ?? (configuration.FindProblem() is { } problem ? $"{path}: {problem}" : null);
+
+    private static string? Check(Copilot.CopilotSeat seat, string path) =>
+        Defined(seat.Role, $"{path}.role")
+        ?? Present(seat.ProviderId, $"{path}.providerId")
+        ?? Present(seat.Model, $"{path}.model");
+
+    private static string? Check(Copilot.CopilotAcceptedOpinion accepted, string path) =>
+        Required(accepted.Opinion, $"{path}.opinion", Check)
+        ?? Optional(accepted.Review, $"{path}.review", Check)
+        ?? Items(accepted.ContextEvidenceIds, $"{path}.contextEvidenceIds", NoFurtherCheck);
+
+    private static string? Check(Copilot.CopilotOpinion opinion, string path) =>
+        Present(opinion.SessionRevisionId, $"{path}.sessionRevisionId")
+        ?? Present(opinion.BaseId, $"{path}.baseId")
+        ?? Items(opinion.CandidateIds, $"{path}.candidateIds", NoFurtherCheck)
+        ?? Required(opinion.Band, $"{path}.band", Check)
+        ?? Items(opinion.Observations, $"{path}.observations", Check)
+        ?? Items(opinion.EvidenceIds, $"{path}.evidenceIds", NoFurtherCheck)
+        ?? Items(opinion.Uncertainties, $"{path}.uncertainties", Check)
+        ?? Present(opinion.Hypothesis, $"{path}.hypothesis")
+        ?? Present(opinion.DiscriminatingTest, $"{path}.discriminatingTest")
+        ?? Required(opinion.Provenance, $"{path}.provenance", Check);
+
+    private static string? Check(Copilot.CopilotBandRef band, string path) =>
+        OptionalFinite(band.LowHz, $"{path}.lowHz")
+        ?? OptionalFinite(band.HighHz, $"{path}.highHz")
+        ?? (band.IsUsable ? null : $"{path} precisa nomear a banda ou declarar uma faixa em Hz");
+
+    private static string? Check(Copilot.CopilotObservation observation, string path) =>
+        Present(observation.EvidenceId, $"{path}.evidenceId")
+        ?? Required(observation.Quantity, $"{path}.quantity", Check);
+
+    private static string? Check(Copilot.CopilotUncertainty uncertainty, string path) =>
+        Present(uncertainty.Key, $"{path}.key")
+        ?? Present(uncertainty.Description, $"{path}.description")
+        ?? Optional(uncertainty.Quantity, $"{path}.quantity", Check);
+
+    private static string? Check(Copilot.CopilotQuantity quantity, string path) =>
+        Present(quantity.Key, $"{path}.key")
+        ?? Present(quantity.Label, $"{path}.label")
+        ?? Present(quantity.Unit, $"{path}.unit")
+        ?? OptionalFinite(quantity.Value, $"{path}.value")
+        ?? OptionalFinite(quantity.Uncertainty, $"{path}.uncertainty");
+
+    private static string? Check(Copilot.CopilotProvenance provenance, string path) =>
+        Present(provenance.Provider, $"{path}.provider")
+        ?? Present(provenance.Model, $"{path}.model")
+        ?? Defined(provenance.Role, $"{path}.role")
+        ?? Present(provenance.SessionRevisionId, $"{path}.sessionRevisionId");
+
+    private static string? Check(Copilot.CopilotReview review, string path) =>
+        Present(review.SessionRevisionId, $"{path}.sessionRevisionId")
+        ?? Present(review.PrimaryProvider, $"{path}.primaryProvider")
+        ?? Present(review.PrimaryModel, $"{path}.primaryModel")
+        ?? Defined(review.Verdict, $"{path}.verdict")
+        ?? Items(review.DisputedEvidenceIds, $"{path}.disputedEvidenceIds", NoFurtherCheck)
+        ?? Present(review.Reasoning, $"{path}.reasoning")
+        ?? Required(review.Provenance, $"{path}.provenance", Check)
+        ?? (review.Verdict == Copilot.CopilotReviewVerdict.Disagrees && string.IsNullOrWhiteSpace(review.DiscriminatingTest)
+            ? $"falta o valor de {path}.discriminatingTest: uma revisão que discorda precisa do teste que resolveria a divergência"
+            : null);
 
     // A perceptual session (T26): the session's own members and the structural rules of its presets and sheets. The
     // references to the project's versions and variants, the uniqueness of the ids and the front-bass rule belong to

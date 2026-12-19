@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning;
+using Resonalyze.Tuning.Copilot;
 using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Perceptual;
 using Resonalyze.Tuning.Profiles;
@@ -96,7 +97,8 @@ public sealed record WizardSessionSnapshot(
     IReadOnlyList<StepTestTrial>? EnvelopeTrials = null,
     IReadOnlyList<MmmObservation>? MmmObservations = null,
     IReadOnlyList<PerceptualSessionDocument>? PerceptualSessions = null,
-    IReadOnlyList<RefinementSessionDocument>? RefinementSessions = null)
+    IReadOnlyList<RefinementSessionDocument>? RefinementSessions = null,
+    CopilotProjectState? Copilot = null)
 {
     /// <summary>The MMM observations of the session, never null.</summary>
     public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
@@ -108,6 +110,9 @@ public sealed record WizardSessionSnapshot(
     /// <summary>The refinement sessions (T23) of the session, never null.</summary>
     public IReadOnlyList<RefinementSessionDocument> Refinements =>
         RefinementSessions ?? Array.Empty<RefinementSessionDocument>();
+
+    /// <summary>The copilot's state of the session, never null: a session without it reads as the copilot off.</summary>
+    public CopilotProjectState CopilotState => Copilot ?? CopilotProjectState.Off;
 }
 
 /// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
@@ -144,6 +149,7 @@ public sealed class WizardSessionState
     private IReadOnlyList<MmmObservation> mmmObservations = Array.Empty<MmmObservation>();
     private IReadOnlyList<PerceptualSessionDocument> perceptualSessions = Array.Empty<PerceptualSessionDocument>();
     private IReadOnlyList<RefinementSessionDocument> refinementSessions = Array.Empty<RefinementSessionDocument>();
+    private CopilotProjectState copilot = CopilotProjectState.Off;
 
     public WizardSessionState()
         : this(GlobalCaptureSession.Instance)
@@ -202,6 +208,7 @@ public sealed class WizardSessionState
             mmmObservations = Array.Empty<MmmObservation>();
             perceptualSessions = Array.Empty<PerceptualSessionDocument>();
             refinementSessions = Array.Empty<RefinementSessionDocument>();
+            copilot = CopilotProjectState.Off;
             captureSession.ReplaceAll(Array.Empty<StoredMeasurementRecord>());
             return SnapshotCore();
         }
@@ -1048,6 +1055,110 @@ public sealed class WizardSessionState
         }
     }
 
+    /// <summary>
+    /// Replaces the copilot's non-sensitive configuration (T27): the mode and each role's provider and model. A
+    /// configuration the project file would refuse is refused here with the same reason, so the in-memory session and the
+    /// saved one always agree. No credential passes through this method.
+    /// </summary>
+    /// <exception cref="CopilotRefusal">The configuration does not hold together; the message is in Portuguese.</exception>
+    public CopilotConfiguration SetCopilotConfiguration(CopilotConfiguration? configuration)
+    {
+        if (configuration is null)
+        {
+            throw new CopilotRefusal(CopilotRefusal.InvalidCode, "Informe a configuração do copiloto.");
+        }
+
+        if (configuration.FindProblem() is { } problem)
+        {
+            throw new CopilotRefusal(CopilotRefusal.InvalidCode, $"A configuração do copiloto é inválida: {problem}.");
+        }
+
+        gate.Wait();
+        try
+        {
+            copilot = copilot with { Configuration = configuration };
+            return copilot.Configuration;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Records an accepted opinion and, when the mode has a reviewer, its review (T27). The opinion is validated against
+    /// <paramref name="context"/> first — the same validator the HTTP route runs — so a stale or unsupported opinion never
+    /// reaches the session. Accepting an opinion of a revision replaces the earlier one of that same revision.
+    /// </summary>
+    /// <param name="opinion">The opinion to record.</param>
+    /// <param name="review">The reviewer's answer; null when the mode has none.</param>
+    /// <param name="context">The deterministic context it was produced from.</param>
+    /// <param name="nowUtc">When it is accepted.</param>
+    /// <exception cref="CopilotRefusal">The opinion or the review is refused; the message is in Portuguese.</exception>
+    public CopilotAcceptedOpinion AcceptCopilotOpinion(
+        CopilotOpinion? opinion,
+        CopilotReview? review,
+        CopilotContext context,
+        DateTimeOffset? nowUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        CopilotOpinion accepted = CopilotOpinionValidator.Accept(opinion, context);
+        CopilotReview? acceptedReview = review is null
+            ? null
+            : CopilotOpinionValidator.Accept(review, accepted, context);
+
+        gate.Wait();
+        try
+        {
+            if (!copilot.Configuration.UsesReviewer && acceptedReview is not null)
+            {
+                throw new CopilotRefusal(
+                    CopilotRefusal.NoReviewerCode,
+                    "O modo atual não tem revisor: configure o modo com revisor antes de registrar uma revisão.");
+            }
+
+            if (copilot.Configuration.UsesReviewer && acceptedReview is null)
+            {
+                throw new CopilotRefusal(
+                    CopilotRefusal.NoReviewerCode,
+                    "O modo com revisor exige a revisão do segundo modelo antes de registrar o parecer.");
+            }
+
+            var evidenceIds = new List<string>(context.Evidence.Count);
+            foreach (CopilotEvidence evidence in context.Evidence)
+            {
+                evidenceIds.Add(evidence.EvidenceId);
+            }
+
+            var entry = new CopilotAcceptedOpinion(
+                accepted,
+                acceptedReview,
+                nowUtc ?? DateTimeOffset.UtcNow,
+                Array.AsReadOnly(evidenceIds.ToArray()));
+
+            // The opinions of one revision are a single answer: a second opinion of the same revision replaces the first, so
+            // the list never holds two contradictory answers to the same question.
+            var kept = new List<CopilotAcceptedOpinion>(copilot.Accepted.Count + 1);
+            foreach (CopilotAcceptedOpinion existing in copilot.Accepted)
+            {
+                if (!string.Equals(
+                        existing.Opinion.SessionRevisionId, accepted.SessionRevisionId, StringComparison.Ordinal))
+                {
+                    kept.Add(existing);
+                }
+            }
+
+            kept.Add(entry);
+            copilot = copilot with { Opinions = Array.AsReadOnly(kept.ToArray()) };
+            return entry;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     private int IndexOfSession(string? sessionId)
     {
         if (!string.IsNullOrWhiteSpace(sessionId))
@@ -1234,6 +1345,7 @@ public sealed class WizardSessionState
         mmmObservations = restoredObservations;
         perceptualSessions = restoredSessions;
         refinementSessions = restoredRefinements;
+        copilot = document.CopilotState;
 
         return new ProjectLoadResult(ProjectLoadStatus.Loaded, document);
     }
@@ -1261,7 +1373,8 @@ public sealed class WizardSessionState
             EnvelopeTrials: envelopeTrials,
             MmmObservations: mmmObservations,
             PerceptualSessions: perceptualSessions,
-            RefinementSessions: refinementSessions);
+            RefinementSessions: refinementSessions,
+            Copilot: copilot);
 
     private string ResolveProjectName(string? requestedName, string fallbackProjectId) =>
         !string.IsNullOrWhiteSpace(requestedName) ? requestedName.Trim()
@@ -1288,5 +1401,6 @@ public sealed class WizardSessionState
             EnvelopeTrials: envelopeTrials,
             MmmObservations: mmmObservations,
             PerceptualSessions: perceptualSessions,
-            RefinementSessions: refinementSessions);
+            RefinementSessions: refinementSessions,
+            Copilot: copilot);
 }

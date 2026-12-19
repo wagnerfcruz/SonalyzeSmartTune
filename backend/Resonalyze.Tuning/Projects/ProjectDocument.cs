@@ -34,6 +34,9 @@ using Resonalyze.Tuning.Quality;
 /// <param name="RefinementSessions">The refinement sessions (T23), in the order they were created: the base preset A with
 /// its backup memory, the candidates evaluated and the delta accepted into the other memory. Null in a project written
 /// before the sessions were recorded, which reads as none.</param>
+/// <param name="Copilot">The copilot's non-sensitive configuration and the opinions accepted against a session revision
+/// (T27). It never holds a credential: the key lives in the operating system's secret store. Null in a project written
+/// before the copilot was configured, which reads as the copilot off.</param>
 public sealed record ProjectDocument(
     int FormatVersion,
     string ProjectId,
@@ -51,7 +54,8 @@ public sealed record ProjectDocument(
     IReadOnlyList<StepTestTrial>? EnvelopeTrials = null,
     IReadOnlyList<MmmObservation>? MmmObservations = null,
     IReadOnlyList<Perceptual.PerceptualSessionDocument>? PerceptualSessions = null,
-    IReadOnlyList<Refinement.RefinementSessionDocument>? RefinementSessions = null)
+    IReadOnlyList<Refinement.RefinementSessionDocument>? RefinementSessions = null,
+    Copilot.CopilotProjectState? Copilot = null)
 {
     /// <summary>The project file format this version of SmartTune writes and reads.</summary>
     public const int CurrentFormatVersion = 1;
@@ -66,4 +70,8 @@ public sealed record ProjectDocument(
     /// <summary>The refinement sessions, never null: a project without them reads as an empty list.</summary>
     public IReadOnlyList<Refinement.RefinementSessionDocument> Refinements =>
         RefinementSessions ?? Array.Empty<Refinement.RefinementSessionDocument>();
+
+    /// <summary>The copilot's state, never null: a project without it reads as the copilot off with no opinion.</summary>
+    public global::Resonalyze.Tuning.Copilot.CopilotProjectState CopilotState =>
+        Copilot ?? global::Resonalyze.Tuning.Copilot.CopilotProjectState.Off;
 }

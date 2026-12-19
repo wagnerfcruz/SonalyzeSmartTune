@@ -149,6 +149,44 @@ internal static class ProjectIntegrity
             }
         }
 
+        // The copilot's accepted opinions (T27) are history of a revision: each must cite evidence it recorded alongside,
+        // so a stored opinion never points at an id that only the live context happened to carry. The configuration is
+        // checked here too, because a reviewer seat outside the reviewer mode is a contradiction the file must not hold.
+        if (project.Copilot is { } copilot)
+        {
+            string? configuration = copilot.Configuration.FindProblem();
+            if (configuration is not null)
+            {
+                return $"copilot.configuration: {configuration}";
+            }
+
+            for (int i = 0; i < copilot.Accepted.Count; i++)
+            {
+                Copilot.CopilotAcceptedOpinion accepted = copilot.Accepted[i];
+                string path = At("copilot.opinions", i, "opinion");
+                var known = new HashSet<string>(accepted.ContextEvidenceIds, StringComparer.Ordinal);
+                foreach (string cited in accepted.Opinion.CitedEvidenceIds())
+                {
+                    if (!known.Contains(cited))
+                    {
+                        return $"{path} cita a evidência '{cited}', que não está entre as evidências registradas do contexto";
+                    }
+                }
+
+                // The review's disputes are citations too: a reviewer pointing at an id the context never carried would be
+                // disputing evidence nobody recorded.
+                IReadOnlyList<string> disputed = accepted.Review?.DisputedEvidenceIds ?? Array.Empty<string>();
+                for (int j = 0; j < disputed.Count; j++)
+                {
+                    if (!known.Contains(disputed[j]))
+                    {
+                        return At($"copilot.opinions[{i}].review", j, "disputedEvidenceIds") +
+                               $" cita a evidência '{disputed[j]}', que não está entre as evidências registradas do contexto";
+                    }
+                }
+            }
+        }
+
         return null;
     }
 

@@ -112,7 +112,24 @@ case studies* are CC BY-SA 4.0 and are only paraphrased — never reproduced, an
 | The retime and the structural alternative | `Resonalyze.Tuning/Junctions/SubIntegrationSolver.cs` and `Eq/ProductEqEngine.cs` (this project) | MIT (this project) | The retime is the bass junction solver's own best candidate; the structural alternative moves the crossover on the profile's grid and fits the product EQ against the predicted channel response. Nothing from a third-party optimiser is used. |
 | Memory slots A and B | A convention of this project (T23) | MIT (this project) | Slot A is the backup and is never written; an accepted delta always lands in slot B and the flow can return to A. The names are this project's and describe the DSP's own memories, not a third-party preset bank. |
 
-## 10. Backend Test-Only Packages (Not Bundled)
+## 10. Copilot and Optional Audit (T27)
+
+The optional copilot in `Resonalyze.Tuning/Copilot/` interprets what the deterministic engine and the listening panel
+already produced. **No model, provider SDK, credential or prompt corpus is redistributed**: the engine computes every
+applicable value, the copilot is off by default, and the offline mode finishes the adjustment without any external call.
+The provider seam (`ICopilotProvider`) has an offline implementation and one generic HTTP adapter written for this
+project; no vendor SDK is referenced.
+
+| Material | Origin and version | Licence | What is used |
+|---------|--------------------|---------|--------------|
+| AgentBridge (Resonalyze upstream) | `DIMOSUS/Resonalyze` (`v0.8.8`, commit `4de20ec`), `source/Integration/AgentBridge/` | MIT | The *approach*: a JSON contract with stable ids, a package of evidence built for a model, a validator that refuses a proposal naming an id the package does not carry, and provenance recorded with every answer. Reimplemented in C# for this project (`CopilotEvidence.cs`, `CopilotOpinion.cs`, `CopilotOpinionValidator.cs`). No AgentBridge source file is copied, and the clipboard transport, the WinForms packaging and the vendor prompt text are not part of this implementation. |
+| autosound-tuning-skill (review loop) | MIT (code) / CC BY-SA 4.0 (documentation, paraphrased) | MIT / CC BY-SA 4.0 | The *procedure* of a second reviewer answering the first model's divergences after a control measurement, and of judging an adopted change by trial rather than by confidence. Restated in `CopilotMode.cs`, `CopilotOpinionValidator.cs` and `CopilotComparison.cs`; no skill text, prompt or case study is reproduced. |
+| autosound-tcc | Apache-2.0 | Apache-2.0 | The retained-case benchmark shape — confirmed hypotheses, re-measurements, time and cost per resolved case — as a way to decide whether a second review earns its cost. No code is copied; the aggregate in `CopilotComparisonBuilder` is a plain sum and ratio written here. |
+| OpenAI-compatible chat protocol | The de-facto `POST {base}/chat/completions` request/response shape, documented publicly | Protocol, not code | The request body (`model`, `messages`, `temperature`) and the response fields the adapter reads (`choices[0].message.content`, `usage.prompt_tokens`, `usage.completion_tokens`) in `HttpCopilotProvider`. No SDK, no client library and no vendor resource is bundled; the endpoint and the model are the user's own configuration. |
+| Provider names | Used only to label which model produced which opinion | Trademarks of their respective owners, not used as marks of this app | A provider id appears in a seat's configuration and in an opinion's provenance so the user can compare providers. No logo, badge or endorsement is implied, and no provider is bundled or required. |
+| Credentials | Supplied by the user, stored in the operating system's keychain | Belongs to the user | `KeychainCopilotSecretStore` writes the key through the macOS `security` tool into the login keychain under `com.sonalyze.smarttune.copilot`, passes it to a provider per call, and never writes it to a project file, a log or a DTO — the API answers only whether a credential exists. On a platform without that keychain the store is in-memory and the key does not survive the process. |
+
+## 11. Backend Test-Only Packages (Not Bundled)
 
 The packages below are referenced only by the automated test project `backend/Resonalyze.Tests` (property-based tests). They are not compiled into or distributed with the `Resonalyze.Tauri` application.
 
