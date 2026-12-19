@@ -129,7 +129,23 @@ project; no vendor SDK is referenced.
 | Provider names | Used only to label which model produced which opinion | Trademarks of their respective owners, not used as marks of this app | A provider id appears in a seat's configuration and in an opinion's provenance so the user can compare providers. No logo, badge or endorsement is implied, and no provider is bundled or required. |
 | Credentials | Supplied by the user, stored in the operating system's keychain | Belongs to the user | `KeychainCopilotSecretStore` writes the key through the macOS `security` tool into the login keychain under `com.sonalyze.smarttune.copilot`, passes it to a provider per call, and never writes it to a project file, a log or a DTO — the API answers only whether a credential exists. On a platform without that keychain the store is in-memory and the key does not survive the process. |
 
-## 11. Backend Test-Only Packages (Not Bundled)
+## 11. DSP Export and Round-Trip Conference (T25)
+
+The export in `Resonalyze.Tuning/Export/` writes the EQ profile files of the formats `Resonalyze.Dsp` already carries
+(`IEqProfileFormat` and its implementations, inherited from upstream **DIMOSUS/Resonalyze** v0.8.8, MIT) and reads them
+back through the same implementations' own readers. **No third-party codec, reader, preset sample or fixture is added
+by T25**: the writers and readers are the project's own code, and the conference's tolerances are derived from the
+device profile's own resolution.
+
+| Material | Origin and version | Licence | What is used |
+|---------|--------------------|---------|--------------|
+| EQ profile formats (Equalizer APO text, REW filter settings, Generic CSV, EasyEffects JSON, CamillaDSP YAML, Audiotec-Fischer 30-band bank, miniDSP biquads, GraphicEQ) | `Resonalyze.Dsp` (upstream DIMOSUS/Resonalyze v0.8.8, commit `4de20ec`), already incorporated | MIT | The writers and readers themselves, unchanged: T25 only maps a channel's declared PEQ bank onto the curve each format carries, and reads it back through the same `TryImport`. No format grammar, codec or sample file is added or copied. |
+| Device preset samples | None | — | SmartTune ships no manufacturer preset, no device-saved file and no third-party preset bank. The fixtures are synthetic banks built in the tests (`backend/Resonalyze.Tests/Tuning/DspExportTests.cs`, `DspExportPersistenceTests.cs`). |
+| Round-trip tolerances | Written for this project (T25) | MIT (this project) | The frequency, gain, Q, preamp and cascade tolerances are derived from the profile's own grid and band gain step (`DspRoundTripVerifier`), so no third-party tolerance table is copied. |
+| Q conventions (RBJ / symmetric / classic) | `Resonalyze.Dsp/PeqQConvention.cs`, already incorporated (upstream) | MIT | The exact, invertible Q rescale the export restates a band with and the conference converts back from. No new convention is introduced. |
+| SHA-256 content hash | .NET BCL (`System.Security.Cryptography`) | MIT | The file's content hash, as the project file and the round-trip record identify the text that was written and the text that was read back. |
+
+## 12. Backend Test-Only Packages (Not Bundled)
 
 The packages below are referenced only by the automated test project `backend/Resonalyze.Tests` (property-based tests). They are not compiled into or distributed with the `Resonalyze.Tauri` application.
 

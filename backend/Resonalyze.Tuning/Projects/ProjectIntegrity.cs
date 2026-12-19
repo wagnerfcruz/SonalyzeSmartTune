@@ -187,6 +187,24 @@ internal static class ProjectIntegrity
             }
         }
 
+        // A DSP export (T25) refers to the project's version by id, and its own id must be unique: two exports of the
+        // same revision are two records, and a record nobody can name again is unreachable.
+        var exportIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < project.Exports.Count; i++)
+        {
+            Export.DspExportRecord export = project.Exports[i];
+            string? problem = AddId(exportIds, export.Id, At("dspExports", i, "id"))
+                ?? Reference(
+                    versionIds.Contains(export.ConfigVersionId),
+                    At("dspExports", i, "configVersionId"),
+                    "versão de configVersions")
+                ?? Export.DspExportRecord.FindProblem(export);
+            if (problem is not null)
+            {
+                return At("dspExports", i, problem);
+            }
+        }
+
         return null;
     }
 

@@ -5,6 +5,7 @@ using Resonalyze.Tuning.Copilot;
 using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Perceptual;
 using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Export;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
 using Resonalyze.Tuning.Refinement;
@@ -98,7 +99,8 @@ public sealed record WizardSessionSnapshot(
     IReadOnlyList<MmmObservation>? MmmObservations = null,
     IReadOnlyList<PerceptualSessionDocument>? PerceptualSessions = null,
     IReadOnlyList<RefinementSessionDocument>? RefinementSessions = null,
-    CopilotProjectState? Copilot = null)
+    CopilotProjectState? Copilot = null,
+    IReadOnlyList<DspExportRecord>? DspExports = null)
 {
     /// <summary>The MMM observations of the session, never null.</summary>
     public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
@@ -113,6 +115,9 @@ public sealed record WizardSessionSnapshot(
 
     /// <summary>The copilot's state of the session, never null: a session without it reads as the copilot off.</summary>
     public CopilotProjectState CopilotState => Copilot ?? CopilotProjectState.Off;
+
+    /// <summary>The DSP exports (T25) of the session, never null.</summary>
+    public IReadOnlyList<DspExportRecord> Exports => DspExports ?? Array.Empty<DspExportRecord>();
 }
 
 /// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
@@ -150,6 +155,7 @@ public sealed class WizardSessionState
     private IReadOnlyList<PerceptualSessionDocument> perceptualSessions = Array.Empty<PerceptualSessionDocument>();
     private IReadOnlyList<RefinementSessionDocument> refinementSessions = Array.Empty<RefinementSessionDocument>();
     private CopilotProjectState copilot = CopilotProjectState.Off;
+    private IReadOnlyList<DspExportRecord> dspExports = Array.Empty<DspExportRecord>();
 
     public WizardSessionState()
         : this(GlobalCaptureSession.Instance)
@@ -209,6 +215,7 @@ public sealed class WizardSessionState
             perceptualSessions = Array.Empty<PerceptualSessionDocument>();
             refinementSessions = Array.Empty<RefinementSessionDocument>();
             copilot = CopilotProjectState.Off;
+            dspExports = Array.Empty<DspExportRecord>();
             captureSession.ReplaceAll(Array.Empty<StoredMeasurementRecord>());
             return SnapshotCore();
         }
@@ -1184,6 +1191,132 @@ public sealed class WizardSessionState
         return Array.AsReadOnly(copy);
     }
 
+    /// <summary>
+    /// Records a DSP export (T25.3): the export of an accepted revision, with its files, its sheet and the fields the
+    /// operator must dial by hand. The record's version must exist and its id must be new; a record the project file
+    /// would refuse never reaches the in-memory state.
+    /// </summary>
+    /// <param name="record">The export to record.</param>
+    /// <returns>The record as it was stored.</returns>
+    /// <exception cref="DspExportRefusal">The record cannot be stored; the code says why.</exception>
+    public DspExportRecord AddDspExport(DspExportRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        gate.Wait();
+        try
+        {
+            if (dspExports.Any(existing => string.Equals(existing.Id, record.Id, StringComparison.Ordinal)))
+            {
+                throw new DspExportRefusal(
+                    DspExportCodes.UnknownExportCode,
+                    $"Já existe uma exportação com o identificador '{record.Id}'.");
+            }
+
+            if (DspExportRecord.FindProblem(record) is { } problem)
+            {
+                throw new DspExportRefusal(DspExportCodes.UnknownExportCode, problem);
+            }
+
+            if (!configVersions.Any(version =>
+                    string.Equals(version.Id, record.ConfigVersionId, StringComparison.Ordinal)))
+            {
+                throw new DspExportRefusal(
+                    DspExportCodes.NoConfigVersionCode,
+                    $"A versão de configuração '{record.ConfigVersionId}' da exportação não existe no projeto.");
+            }
+
+            DspExportRecord copied = record with
+            {
+                Files = Array.AsReadOnly(record.Files.ToArray()),
+                Sheet = Array.AsReadOnly(record.Sheet.ToArray())
+            };
+
+            dspExports = Array.AsReadOnly(dspExports.Concat(new[] { copied }).ToArray());
+            return copied;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Attaches one channel's round-trip conference result to an export (T25.3). The record must exist, the channel must
+    /// be one of its files, and only THAT channel must still be pending: a format carries one channel's chain, so each
+    /// file is read back on its own, and conferring the midbass never blocks the tweeter. The SHA-256 of the text read
+    /// back is stored with the verdict, so the record says which file the verdict was made on — a file the device's
+    /// software re-saved has its own hash, and that is what the conference is there to catch.
+    /// </summary>
+    /// <param name="exportId">The export to confer.</param>
+    /// <param name="channelId">The channel whose file was read back.</param>
+    /// <param name="content">The file's text, as saved or as the device wrote it.</param>
+    /// <param name="result">The conference's result for that channel.</param>
+    /// <param name="nowUtc">When the file was read back.</param>
+    /// <returns>The record with the channel's verdict attached and the aggregate verdict re-derived.</returns>
+    /// <exception cref="DspExportRefusal">The record cannot be conferred; the code says why.</exception>
+    public DspExportRecord VerifyDspExport(
+        string? exportId,
+        string? channelId,
+        string? content,
+        DspRoundTripResult result,
+        DateTimeOffset? nowUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+
+        gate.Wait();
+        try
+        {
+            int index = IndexOfExport(exportId);
+            DspExportRecord record = dspExports[index];
+
+            DspExportFileRecord? file = string.IsNullOrWhiteSpace(channelId) ? null : record.FileOf(channelId);
+            if (file is null)
+            {
+                throw new DspExportRefusal(
+                    DspExportCodes.UnknownChannelCode,
+                    $"A exportação '{record.Id}' não tem o canal '{channelId}'.");
+            }
+
+            DspExportRecord updated = record.WithChannelRoundTrip(
+                channelId!,
+                result,
+                DspExporter.Sha256(content ?? string.Empty),
+                nowUtc ?? DateTimeOffset.UtcNow);
+            dspExports = ReplaceExport(index, updated);
+            return updated;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private int IndexOfExport(string? exportId)
+    {
+        if (!string.IsNullOrWhiteSpace(exportId))
+        {
+            for (int i = 0; i < dspExports.Count; i++)
+            {
+                if (string.Equals(dspExports[i].Id, exportId, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+        }
+
+        throw new DspExportRefusal(
+            DspExportCodes.UnknownExportCode,
+            $"A exportação '{exportId}' não está no projeto aberto.");
+    }
+
+    private IReadOnlyList<DspExportRecord> ReplaceExport(int index, DspExportRecord record)
+    {
+        DspExportRecord[] copy = dspExports.ToArray();
+        copy[index] = record;
+        return Array.AsReadOnly(copy);
+    }
+
     /// <summary>Builds a <see cref="ProjectDocument"/> from the current wizard state and session captures.</summary>
     public ProjectDocument BuildProjectDocument(
         string targetProjectId,
@@ -1324,6 +1457,7 @@ public sealed class WizardSessionState
         IReadOnlyList<MmmObservation> restoredObservations = Array.AsReadOnly(document.Observations.ToArray());
         IReadOnlyList<PerceptualSessionDocument> restoredSessions = Array.AsReadOnly(document.Sessions.ToArray());
         IReadOnlyList<RefinementSessionDocument> restoredRefinements = Array.AsReadOnly(document.Refinements.ToArray());
+        IReadOnlyList<DspExportRecord> restoredExports = Array.AsReadOnly(document.Exports.ToArray());
 
         captureSession.ReplaceAll(restoredCaptures);
 
@@ -1346,6 +1480,7 @@ public sealed class WizardSessionState
         perceptualSessions = restoredSessions;
         refinementSessions = restoredRefinements;
         copilot = document.CopilotState;
+        dspExports = restoredExports;
 
         return new ProjectLoadResult(ProjectLoadStatus.Loaded, document);
     }
@@ -1374,7 +1509,8 @@ public sealed class WizardSessionState
             MmmObservations: mmmObservations,
             PerceptualSessions: perceptualSessions,
             RefinementSessions: refinementSessions,
-            Copilot: copilot);
+            Copilot: copilot,
+            DspExports: dspExports);
 
     private string ResolveProjectName(string? requestedName, string fallbackProjectId) =>
         !string.IsNullOrWhiteSpace(requestedName) ? requestedName.Trim()
@@ -1402,5 +1538,6 @@ public sealed class WizardSessionState
             MmmObservations: mmmObservations,
             PerceptualSessions: perceptualSessions,
             RefinementSessions: refinementSessions,
-            Copilot: copilot);
+            Copilot: copilot,
+            DspExports: dspExports);
 }

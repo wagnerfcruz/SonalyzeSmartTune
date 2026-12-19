@@ -31,7 +31,69 @@ internal static class ProjectDocumentValidator
         ?? OptionalItems(project.EnvelopeTrials, "envelopeTrials", Check)
         ?? OptionalItems(project.PerceptualSessions, "perceptualSessions", Check)
         ?? OptionalItems(project.RefinementSessions, "refinementSessions", Check)
-        ?? Optional(project.Copilot, "copilot", Check);
+        ?? Optional(project.Copilot, "copilot", Check)
+        ?? OptionalItems(project.Exports, "dspExports", Check);
+
+    // A DSP export (T25): its own members, the revision's identity, every file's and the round-trip verdict's. The
+    // references to the project's versions belong to ProjectIntegrity, which reads the whole project.
+    private static string? Check(Export.DspExportRecord export, string path) =>
+        Present(export.Id, $"{path}.id")
+        ?? Present(export.ConfigVersionId, $"{path}.configVersionId")
+        ?? Present(export.RevisionId, $"{path}.revisionId")
+        ?? Present(export.Fingerprint, $"{path}.fingerprint")
+        ?? Defined(export.Slot, $"{path}.slot")
+        ?? Present(export.FormatId, $"{path}.formatId")
+        ?? Present(export.FormatName, $"{path}.formatName")
+        ?? Present(export.Extension, $"{path}.extension")
+        ?? Present(export.ProfileRevision, $"{path}.profileRevision")
+        ?? Items(export.Files, $"{path}.files", Check)
+        ?? Items(export.Sheet, $"{path}.sheet", Check)
+        ?? Defined(export.RoundTripVerdict, $"{path}.roundTripVerdict")
+        ?? Items(export.Divergences, $"{path}.divergences", Check)
+        ?? (export.RoundTripVerdict == Export.DspRoundTripVerdict.Pending
+            ? (export.VerifiedUtc is null ? null : $"o valor de {path}.verifiedUtc precisa ser nulo enquanto a conferência está pendente")
+            : export.VerifiedUtc is not null
+                ? null
+                : $"falta o valor de {path}.verifiedUtc: a exportação já foi conferida")
+        ?? Export.DspExportRecord.FindProblem(export);
+
+    private static string? Check(Export.DspExportFileRecord file, string path) =>
+        Present(file.ChannelId, $"{path}.channelId")
+        ?? Present(file.SuggestedFileName, $"{path}.suggestedFileName")
+        ?? Present(file.ContentSha256, $"{path}.contentSha256")
+        ?? Items(file.OmittedOrManualFields, $"{path}.omittedOrManualFields", Check);
+
+    private static string? Check(Export.DspOmittedField field, string path) =>
+        Present(field.Field, $"{path}.field")
+        ?? Present(field.Reason, $"{path}.reason")
+        ?? Present(field.Guidance, $"{path}.guidance");
+
+    private static string? Check(Export.DspExportSheetRow row, string path) =>
+        Present(row.ChannelId, $"{path}.channelId")
+        ?? Present(row.ChannelName, $"{path}.channelName")
+        ?? (row.DspOutput >= 1 ? null : $"o valor de {path}.dspOutput precisa ser 1 ou maior")
+        ?? Finite(row.DelayMs, $"{path}.delayMs")
+        ?? Finite(row.DelayCm, $"{path}.delayCm")
+        ?? Finite(row.GainDb, $"{path}.gainDb")
+        ?? Optional(row.HighPass, $"{path}.highPass", Check)
+        ?? Optional(row.LowPass, $"{path}.lowPass", Check)
+        ?? OptionalFinite(row.RotationDegrees, $"{path}.rotationDegrees")
+        ?? Optional(row.AllPass, $"{path}.allPass", Check)
+        ?? Finite(row.PreampDb, $"{path}.preampDb")
+        ?? Defined(row.QConvention, $"{path}.qConvention")
+        ?? Items(row.Slots, $"{path}.slots", Check);
+
+    private static string? Check(Export.DspExportSlot slot, string path) =>
+        (slot.Slot >= 1 ? null : $"o valor de {path}.slot precisa ser 1 ou maior")
+        ?? Defined(slot.Type, $"{path}.type")
+        ?? Defined(slot.Convention, $"{path}.convention")
+        ?? Finite(slot.FrequencyHz, $"{path}.frequencyHz")
+        ?? Finite(slot.GainDb, $"{path}.gainDb")
+        ?? Finite(slot.Q, $"{path}.q");
+
+    private static string? Check(Export.DspRoundTripDivergence divergence, string path) =>
+        Present(divergence.Code, $"{path}.code")
+        ?? Present(divergence.Message, $"{path}.message");
 
     // A refinement session (T23): its own members, the base revision's identity and every candidate's. The references to
     // the project's rounds and versions, and the uniqueness of the ids, belong to ProjectIntegrity, which reads the whole

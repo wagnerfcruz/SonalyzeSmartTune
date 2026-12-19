@@ -22,6 +22,10 @@ public sealed class MiniDspFormat : IEqProfileFormat
     }
 
     public string Name => $"miniDSP biquads ({sampleRateHz / 1000:0.#} kHz devices)";
+
+    /// <summary>The device rate the coefficients are computed at; the format's identity, since the numbers are
+    /// rate-specific.</summary>
+    public double RateHz => sampleRateHz;
     public string Extension => "txt";
     public bool CanImport => false;
     public bool CanExport => true;
