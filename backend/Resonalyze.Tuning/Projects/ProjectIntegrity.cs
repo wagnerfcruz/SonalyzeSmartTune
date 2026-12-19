@@ -116,6 +116,39 @@ internal static class ProjectIntegrity
             }
         }
 
+        // A refinement session (T23) refers to the project's round and version, and its own base and applied revisions
+        // must hold together: a session whose base is not in slot A, or that claims memory B with no delta, could not
+        // return the operator to the memory they started from.
+        var refinementIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < project.Refinements.Count; i++)
+        {
+            Refinement.RefinementSessionDocument session = project.Refinements[i];
+            string? problem = AddId(refinementIds, session.Id, At("refinementSessions", i, "id"))
+                ?? Refinement.RefinementSessionLog.FindProblem(session)
+                ?? Reference(
+                    roundIds.ContainsKey(session.RoundId),
+                    At("refinementSessions", i, "roundId"),
+                    "rodada de rounds")
+                ?? Reference(
+                    versionIds.Contains(session.AppliedConfigVersionId),
+                    At("refinementSessions", i, "appliedConfigVersionId"),
+                    "versão de configVersions")
+                ?? Reference(
+                    versionIds.Contains(session.Base.ConfigVersionId),
+                    At("refinementSessions", i, "base.configVersionId"),
+                    "versão de configVersions")
+                ?? (session.Applied is { } applied
+                    ? Reference(
+                        versionIds.Contains(applied.Revision.ConfigVersionId),
+                        At("refinementSessions", i, "applied.revision.configVersionId"),
+                        "versão de configVersions")
+                    : null);
+            if (problem is not null)
+            {
+                return At("refinementSessions", i, problem);
+            }
+        }
+
         return null;
     }
 

@@ -69,6 +69,7 @@ app.MapEnvelopeEndpoints();
 app.MapProductEqEndpoints();
 app.MapMeasureEndpoints();
 app.MapRewEndpoints();
+app.MapRefinementEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {

@@ -181,6 +181,48 @@ public sealed class DeviceGrid
         return StepMath.Value(index, Gain.StepDb, gainDecimals);
     }
 
+    /// <summary>
+    /// Accepted when <paramref name="db"/> sits inside the gain range and on the gain step; rejected with the reason when
+    /// it does not, so a caller that builds a configuration out of a sum can refuse a gain the device cannot dial instead
+    /// of silently clamping it to a different level.
+    /// </summary>
+    /// <param name="db">The gain to check, in dB.</param>
+    /// <param name="channel">The channel the gain belongs to, named in the reason when given.</param>
+    public GridResult<double> CheckGainDb(double db, string? channel = null)
+    {
+        string ofChannel = string.IsNullOrWhiteSpace(channel) ? string.Empty : $" do canal {channel}";
+        if (!double.IsFinite(db))
+        {
+            return GridResult.Rejected(
+                db,
+                "GAIN_NOT_FINITE",
+                $"O ganho{ofChannel} precisa ser um número finito de decibéis.");
+        }
+
+        if (db < Gain.MinDb - 1e-9 || db > Gain.MaxDb + 1e-9)
+        {
+            return GridResult.Rejected(
+                db,
+                "GAIN_OUT_OF_RANGE",
+                $"O ganho de {PtBr.Number(db, 2)} dB{ofChannel} fica fora da faixa de " +
+                $"{PtBr.Number(Gain.MinDb, 1)} dB a {PtBr.Number(Gain.MaxDb, 1)} dB deste perfil.");
+        }
+
+        // A gain that is not a multiple of the step is refused rather than snapped: the caller asked for a level the
+        // device cannot dial, and quantizing it would hand back a different configuration under the same name.
+        double quantized = QuantizeGainDb(db);
+        if (Math.Abs(quantized - db) > 1e-8)
+        {
+            return GridResult.Rejected(
+                db,
+                "GAIN_OFF_GRID",
+                $"O ganho de {PtBr.Number(db, 3)} dB{ofChannel} não é múltiplo do passo de " +
+                $"{PtBr.Number(Gain.StepDb, 3)} dB deste perfil.");
+        }
+
+        return GridResult.Accepted(quantized);
+    }
+
     /// <summary>The multiple of the crossover-frequency step nearest to <paramref name="hz"/>, ties away from zero.</summary>
     public double QuantizeFrequencyHz(double hz)
     {

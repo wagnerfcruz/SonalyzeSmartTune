@@ -6,6 +6,7 @@ using Resonalyze.Tuning.Perceptual;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
+using Resonalyze.Tuning.Refinement;
 
 namespace Resonalyze.Api.Services;
 
@@ -94,7 +95,8 @@ public sealed record WizardSessionSnapshot(
     GainStageMap? EnvelopeMap = null,
     IReadOnlyList<StepTestTrial>? EnvelopeTrials = null,
     IReadOnlyList<MmmObservation>? MmmObservations = null,
-    IReadOnlyList<PerceptualSessionDocument>? PerceptualSessions = null)
+    IReadOnlyList<PerceptualSessionDocument>? PerceptualSessions = null,
+    IReadOnlyList<RefinementSessionDocument>? RefinementSessions = null)
 {
     /// <summary>The MMM observations of the session, never null.</summary>
     public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
@@ -102,6 +104,10 @@ public sealed record WizardSessionSnapshot(
     /// <summary>The perceptual sessions of the session, never null.</summary>
     public IReadOnlyList<PerceptualSessionDocument> Sessions =>
         PerceptualSessions ?? Array.Empty<PerceptualSessionDocument>();
+
+    /// <summary>The refinement sessions (T23) of the session, never null.</summary>
+    public IReadOnlyList<RefinementSessionDocument> Refinements =>
+        RefinementSessions ?? Array.Empty<RefinementSessionDocument>();
 }
 
 /// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
@@ -137,6 +143,7 @@ public sealed class WizardSessionState
     private IReadOnlyList<StepTestTrial> envelopeTrials = Array.Empty<StepTestTrial>();
     private IReadOnlyList<MmmObservation> mmmObservations = Array.Empty<MmmObservation>();
     private IReadOnlyList<PerceptualSessionDocument> perceptualSessions = Array.Empty<PerceptualSessionDocument>();
+    private IReadOnlyList<RefinementSessionDocument> refinementSessions = Array.Empty<RefinementSessionDocument>();
 
     public WizardSessionState()
         : this(GlobalCaptureSession.Instance)
@@ -194,6 +201,7 @@ public sealed class WizardSessionState
             envelopeTrials = Array.Empty<StepTestTrial>();
             mmmObservations = Array.Empty<MmmObservation>();
             perceptualSessions = Array.Empty<PerceptualSessionDocument>();
+            refinementSessions = Array.Empty<RefinementSessionDocument>();
             captureSession.ReplaceAll(Array.Empty<StoredMeasurementRecord>());
             return SnapshotCore();
         }
@@ -783,6 +791,263 @@ public sealed class WizardSessionState
         }
     }
 
+    /// <summary>
+    /// Appends a refinement session (T23) to the project. The session's own content is checked by
+    /// <see cref="RefinementSessionLog.FindProblem"/> and its round and versions must exist, so a session the project file
+    /// would refuse never reaches the in-memory state.
+    /// </summary>
+    /// <param name="session">The session to record.</param>
+    /// <exception cref="RefinementRefusal">The session cannot be recorded; the code says why.</exception>
+    public RefinementSessionDocument AddRefinementSession(RefinementSessionDocument session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        gate.Wait();
+        try
+        {
+            if (refinementSessions.Any(existing =>
+                    string.Equals(existing.Id, session.Id, StringComparison.Ordinal)))
+            {
+                throw new RefinementRefusal(
+                    RefinementSessionLog.UnknownSessionCode,
+                    $"Já existe uma sessão de refinamento com o identificador '{session.Id}'.");
+            }
+
+            if (RefinementSessionLog.FindProblem(session) is { } problem)
+            {
+                throw new RefinementRefusal(RefinementSessionLog.InvalidCandidatesCode, problem);
+            }
+
+            if (!rounds.Any(round => string.Equals(round.Id, session.RoundId, StringComparison.Ordinal)))
+            {
+                throw new RefinementRefusal(
+                    RefinementSessionLog.InvalidCandidatesCode,
+                    $"A sessão '{session.Id}' referencia a rodada '{session.RoundId}', que não existe no projeto.");
+            }
+
+            RequireVersion(session.AppliedConfigVersionId);
+            RequireVersion(session.Base.ConfigVersionId);
+            if (session.Applied is { } applied)
+            {
+                RequireVersion(applied.Revision.ConfigVersionId);
+            }
+
+            RefinementSessionDocument copied = session with
+            {
+                Base = session.Base,
+                Candidates = Array.AsReadOnly(session.Candidates.ToArray()),
+                Applied = session.Applied is { } record
+                    ? record with { Channels = Array.AsReadOnly(record.Channels.ToArray()) }
+                    : null
+            };
+
+            refinementSessions = Array.AsReadOnly(refinementSessions.Concat(new[] { copied }).ToArray());
+            return copied;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Accepts a refinement delta into another memory (T23): the session plays the accepted revision from slot B, the base
+    /// memory A is left untouched, and the state is mutated for real — a route that only answered 200 would discard the
+    /// acceptance the operator just made.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="delta">The delta to accept.</param>
+    /// <param name="revisionId">The new revision's id.</param>
+    /// <param name="configVersionId">The configuration version the new revision describes.</param>
+    /// <param name="nowUtc">When it is applied.</param>
+    /// <exception cref="RefinementRefusal">The delta cannot be accepted; the code says why.</exception>
+    public RefinementSessionDocument ApplyRefinementDelta(
+        string? sessionId,
+        RefinementDelta delta,
+        string? revisionId,
+        string? configVersionId,
+        DateTimeOffset? nowUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(delta);
+
+        gate.Wait();
+        try
+        {
+            int index = IndexOfRefinement(sessionId);
+            RefinementSessionDocument session = refinementSessions[index];
+
+            // The version B is recorded under must be a version of B's OWN settings, never A's: a verification of the
+            // accepted revision (T18) reads the version by id and would then check A against B's sums, reporting a
+            // divergence the DSP never made. An explicit id is accepted only when it already dials exactly the delta.
+            string versionId;
+            if (string.IsNullOrWhiteSpace(configVersionId))
+            {
+                ConfigVersion recorded = AppendConfigVersionCore(new ConfigVersion(
+                    Id: ConfigVersion.IdFor(configVersions.Count),
+                    Sequence: configVersions.Count,
+                    Kind: ConfigKind.Manual,
+                    CreatedUtc: nowUtc ?? DateTimeOffset.UtcNow,
+                    Note: $"Refinamento {session.Id}: {delta.DeltaId}",
+                    SourceSolutionId: null,
+                    Channels: delta.Channels));
+                versionId = recorded.Id;
+            }
+            else
+            {
+                ConfigVersion existing = configVersions.FirstOrDefault(version =>
+                    string.Equals(version.Id, configVersionId.Trim(), StringComparison.Ordinal))
+                    ?? throw new RefinementRefusal(
+                        RefinementCodes.StaleBaseCode,
+                        $"A versão de configuração '{configVersionId}' não existe no projeto.");
+                if (!string.Equals(
+                        RefinementFingerprint.Of(existing.Channels), delta.Fingerprint, StringComparison.Ordinal))
+                {
+                    throw new RefinementRefusal(
+                        RefinementCodes.StaleBaseCode,
+                        $"A versão '{existing.Id}' não diala as configurações do delta '{delta.DeltaId}': " +
+                        "aplicar o delta sobre ela descreveria uma configuração que ninguém mediu.");
+                }
+
+                versionId = existing.Id;
+            }
+
+            IReadOnlyList<ChannelConfig> currentChannels = CurrentRefinementChannels(session);
+
+            RefinementSessionDocument updated = RefinementSessionLog.Accept(
+                session,
+                delta,
+                currentChannels,
+                string.IsNullOrWhiteSpace(revisionId) ? $"rev-b{index + 1}" : revisionId.Trim(),
+                versionId,
+                nowUtc ?? DateTimeOffset.UtcNow);
+
+            refinementSessions = ReplaceRefinement(index, updated);
+            return updated;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    // Appends a version to the session's own list, with the numbering rule the project file enforces. The caller already
+    // holds the gate, so this never waits on it again.
+    private ConfigVersion AppendConfigVersionCore(ConfigVersion draft)
+    {
+        DateTimeOffset stamp = draft.CreatedUtc;
+        ProjectDocument container = BuildDocumentCore(
+            id: projectId ?? "draft",
+            name: projectName,
+            created: createdUtc ?? stamp,
+            updated: stamp,
+            captures: Array.Empty<CaptureDocument>());
+
+        ProjectDocument updated = ConfigVersionLog.Append(container, draft);
+        configVersions = updated.ConfigVersions;
+        return configVersions[^1];
+    }
+
+    /// <summary>
+    /// Returns the DSP to the initial memory A of a refinement session (T23), keeping the accepted revision recorded so the
+    /// operator can go back to it. Idempotent: a session already on A is returned unchanged.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="nowUtc">When the return happened.</param>
+    /// <exception cref="RefinementRefusal">The session does not exist.</exception>
+    public RefinementSessionDocument ReturnRefinementToBase(string? sessionId, DateTimeOffset? nowUtc = null)
+    {
+        gate.Wait();
+        try
+        {
+            int index = IndexOfRefinement(sessionId);
+            RefinementSessionDocument updated = RefinementSessionLog.ReturnToBase(
+                refinementSessions[index], nowUtc ?? DateTimeOffset.UtcNow);
+            if (!ReferenceEquals(updated, refinementSessions[index]))
+            {
+                refinementSessions = ReplaceRefinement(index, updated);
+            }
+
+            return updated;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// The channel settings the session's current revision dials (T23): the accepted delta's when it plays memory B, and
+    /// A's otherwise — read from the version the session names, never from the project's current version, which may have
+    /// moved on since the refinement started.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <exception cref="RefinementRefusal">The session, or the version it names, does not exist.</exception>
+    public IReadOnlyList<ChannelConfig> RefinementChannels(string? sessionId)
+    {
+        gate.Wait();
+        try
+        {
+            RefinementSessionDocument session = refinementSessions[IndexOfRefinement(sessionId)];
+            return CurrentRefinementChannels(session);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private IReadOnlyList<ChannelConfig> CurrentRefinementChannels(RefinementSessionDocument session)
+    {
+        if (!session.IsOnBase)
+        {
+            return session.Applied!.Channels;
+        }
+
+        ConfigVersion version = configVersions.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, session.Base.ConfigVersionId, StringComparison.Ordinal))
+            ?? throw new RefinementRefusal(
+                RefinementSessionLog.UnknownSessionCode,
+                $"A versão de configuração '{session.Base.ConfigVersionId}' da sessão '{session.Id}' não existe no projeto.");
+        return version.Channels;
+    }
+
+    private int IndexOfRefinement(string? sessionId)
+    {
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            for (int i = 0; i < refinementSessions.Count; i++)
+            {
+                if (string.Equals(refinementSessions[i].Id, sessionId, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+        }
+
+        throw new RefinementRefusal(
+            RefinementSessionLog.UnknownSessionCode,
+            $"A sessão de refinamento '{sessionId}' não está no projeto aberto.");
+    }
+
+    private IReadOnlyList<RefinementSessionDocument> ReplaceRefinement(
+        int index, RefinementSessionDocument session)
+    {
+        RefinementSessionDocument[] copy = refinementSessions.ToArray();
+        copy[index] = session;
+        return Array.AsReadOnly(copy);
+    }
+
+    private void RequireVersion(string? versionId)
+    {
+        if (string.IsNullOrWhiteSpace(versionId) ||
+            !configVersions.Any(version => string.Equals(version.Id, versionId, StringComparison.Ordinal)))
+        {
+            throw new RefinementRefusal(
+                RefinementSessionLog.InvalidCandidatesCode,
+                $"A versão de configuração '{versionId}' não existe no projeto.");
+        }
+    }
+
     private int IndexOfSession(string? sessionId)
     {
         if (!string.IsNullOrWhiteSpace(sessionId))
@@ -947,6 +1212,7 @@ public sealed class WizardSessionState
             document.Variants.Select(variant => variant with { Channels = Array.AsReadOnly(variant.Channels.ToArray()) }).ToArray());
         IReadOnlyList<MmmObservation> restoredObservations = Array.AsReadOnly(document.Observations.ToArray());
         IReadOnlyList<PerceptualSessionDocument> restoredSessions = Array.AsReadOnly(document.Sessions.ToArray());
+        IReadOnlyList<RefinementSessionDocument> restoredRefinements = Array.AsReadOnly(document.Refinements.ToArray());
 
         captureSession.ReplaceAll(restoredCaptures);
 
@@ -967,6 +1233,7 @@ public sealed class WizardSessionState
             : Array.Empty<StepTestTrial>();
         mmmObservations = restoredObservations;
         perceptualSessions = restoredSessions;
+        refinementSessions = restoredRefinements;
 
         return new ProjectLoadResult(ProjectLoadStatus.Loaded, document);
     }
@@ -993,7 +1260,8 @@ public sealed class WizardSessionState
             EnvelopeMap: envelopeMap,
             EnvelopeTrials: envelopeTrials,
             MmmObservations: mmmObservations,
-            PerceptualSessions: perceptualSessions);
+            PerceptualSessions: perceptualSessions,
+            RefinementSessions: refinementSessions);
 
     private string ResolveProjectName(string? requestedName, string fallbackProjectId) =>
         !string.IsNullOrWhiteSpace(requestedName) ? requestedName.Trim()
@@ -1019,5 +1287,6 @@ public sealed class WizardSessionState
             EnvelopeMap: envelopeMap,
             EnvelopeTrials: envelopeTrials,
             MmmObservations: mmmObservations,
-            PerceptualSessions: perceptualSessions);
+            PerceptualSessions: perceptualSessions,
+            RefinementSessions: refinementSessions);
 }

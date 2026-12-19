@@ -29,7 +29,83 @@ internal static class ProjectDocumentValidator
         ?? Items(project.Variants, "variants", Check)
         ?? Optional(project.EnvelopeMap, "envelopeMap", Check)
         ?? OptionalItems(project.EnvelopeTrials, "envelopeTrials", Check)
-        ?? OptionalItems(project.PerceptualSessions, "perceptualSessions", Check);
+        ?? OptionalItems(project.PerceptualSessions, "perceptualSessions", Check)
+        ?? OptionalItems(project.RefinementSessions, "refinementSessions", Check);
+
+    // A refinement session (T23): its own members, the base revision's identity and every candidate's. The references to
+    // the project's rounds and versions, and the uniqueness of the ids, belong to ProjectIntegrity, which reads the whole
+    // project.
+    private static string? Check(Refinement.RefinementSessionDocument session, string path) =>
+        Present(session.Id, $"{path}.id")
+        ?? Present(session.RoundId, $"{path}.roundId")
+        ?? Present(session.AppliedConfigVersionId, $"{path}.appliedConfigVersionId")
+        ?? Required(session.Base, $"{path}.base", Check)
+        ?? Items(session.Candidates, $"{path}.candidates", Check)
+        ?? Optional(session.Applied, $"{path}.applied", Check)
+        ?? Defined(session.CurrentSlot, $"{path}.currentSlot");
+
+    private static string? Check(Refinement.RefinementRevision revision, string path) =>
+        Present(revision.RevisionId, $"{path}.revisionId")
+        ?? Present(revision.ConfigVersionId, $"{path}.configVersionId")
+        ?? Present(revision.Fingerprint, $"{path}.fingerprint")
+        ?? Defined(revision.Slot, $"{path}.slot");
+
+    private static string? Check(Refinement.RefinementCandidateRecord candidate, string path) =>
+        Present(candidate.DeltaId, $"{path}.deltaId")
+        ?? Defined(candidate.Kind, $"{path}.kind")
+        ?? Present(candidate.Fingerprint, $"{path}.fingerprint")
+        ?? Items(candidate.Channels, $"{path}.channels", Check)
+        ?? Items(candidate.Changes, $"{path}.changes", Check)
+        ?? (candidate.ChangeCount >= 0 ? null : $"o valor de {path}.changeCount precisa ser zero ou maior")
+        ?? Required(candidate.Metrics, $"{path}.metrics", Check)
+        ?? Required(candidate.Comparison, $"{path}.comparison", Check)
+        ?? Present(candidate.Reason, $"{path}.reason");
+
+    private static string? Check(Refinement.RefinementMetrics metrics, string path) =>
+        OptionalFinite(metrics.TimbreDifferenceDb, $"{path}.timbreDifferenceDb")
+        ?? OptionalFinite(metrics.TimbreDeviationDb, $"{path}.timbreDeviationDb")
+        ?? OptionalFinite(metrics.SymmetryDb, $"{path}.symmetryDb")
+        ?? OptionalFinite(metrics.WorstJunctionDipDb, $"{path}.worstJunctionDipDb")
+        ?? (metrics.ChangeCount >= 0 ? null : $"o valor de {path}.changeCount precisa ser zero ou maior")
+        ?? JunctionDips(metrics.JunctionDipsDb, $"{path}.junctionDipsDb");
+
+    // A dip the prediction could not read is absent, not zero: the value may be null, so it is checked as a dictionary of
+    // nullable numbers rather than through the class-only Entries helper.
+    private static string? JunctionDips(IReadOnlyDictionary<string, double?>? dips, string path)
+    {
+        if (dips is null)
+        {
+            return Missing(path);
+        }
+
+        foreach ((string junction, double? dip) in dips)
+        {
+            string? problem = OptionalFinite(dip, $"{path}.{junction}");
+            if (problem is not null)
+            {
+                return problem;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? Check(Refinement.RefinementComparison comparison, string path) =>
+        OptionalFinite(comparison.GainDb, $"{path}.gainDb")
+        ?? OptionalFinite(comparison.JunctionGainDb, $"{path}.junctionGainDb")
+        ?? OptionalFinite(comparison.SymmetryGainDb, $"{path}.symmetryGainDb")
+        ?? OptionalFinite(comparison.TimbreGainDb, $"{path}.timbreGainDb");
+
+    private static string? Check(Refinement.RefinementChange change, string path) =>
+        Present(change.ChannelId, $"{path}.channelId")
+        ?? Defined(change.Kind, $"{path}.kind")
+        ?? Present(change.Before, $"{path}.before")
+        ?? Present(change.After, $"{path}.after");
+
+    private static string? Check(Refinement.RefinementApplicationRecord applied, string path) =>
+        Present(applied.DeltaId, $"{path}.deltaId")
+        ?? Required(applied.Revision, $"{path}.revision", Check)
+        ?? Items(applied.Channels, $"{path}.channels", Check);
 
     // A perceptual session (T26): the session's own members and the structural rules of its presets and sheets. The
     // references to the project's versions and variants, the uniqueness of the ids and the front-bass rule belong to

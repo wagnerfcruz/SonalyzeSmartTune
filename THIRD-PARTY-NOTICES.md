@@ -97,7 +97,22 @@ classification, and it states in every sheet and summary that it never estimates
 | Blind order generator (`PerceptualBlindPlanner.cs`) | Written for this project (T26) | MIT (this project) | A Fisher–Yates shuffle over a SplitMix64 stream, so a recorded seed reproduces the same order on any runtime. The algorithm is standard and no third-party implementation is copied. |
 | Levelling reused for the trim | `Resonalyze.Tuning/Verification/VariantLeveler.cs` (T18, this project) | MIT (this project) | The trim and the residual each preset carries into a session are the ones the A/B levelling already computed; the panel reuses them and does not re-derive a level. |
 
-## 9. Backend Test-Only Packages (Not Bundled)
+## 9. Refinement over an Existing Preset (T23)
+
+The refinement in `Resonalyze.Tuning/Refinement/` builds on the junction method of T10–12, the verification of T18 and the
+product EQ of T22. **No source file, curve or measurement from a third party is copied or redistributed.** The
+distinction the roadmap asks for is kept explicit below: the *code* of the tuning skill is MIT, and its *documentation and
+case studies* are CC BY-SA 4.0 and are only paraphrased — never reproduced, and never quoted as text or as a measurement.
+
+| Material | Origin and version | Licence | What is used |
+|---------|--------------------|---------|--------------|
+| The A/B delta workflow (base A, candidate B, empty delta reproduces A, a stale delta is refused, a tie inside the repeatability preserves A) | The design of this project (T23), informed by the practices described in `autosound-tuning-skill` v3.3.3 | MIT (code) / CC BY-SA 4.0 (documentation, paraphrased) | The workflow itself is written for this project in `RefinementDelta.cs`, `RefinementRevision.cs` and `RefinementCandidates.cs`. From the skill's documentation only the *practice* is taken — evaluate the current preset as its own candidate and keep it when a change is not measurable — paraphrased in this project's own words. No paragraph, checklist, table or case study of the documentation is reproduced. Any adaptation of that documentation that this project distributes remains under CC BY-SA 4.0, as its licence requires, and this notice is the attribution. |
+| The repeatability used to preserve A (`RefinementRepeatability.GainDb`) | `JunctionConstants.NearTieLossDb` (this project, T10–12) | MIT (this project) | The 0.1 dB near-tie the junction method already uses for two candidates is reused as the refinement's repeatability, so the refinement is never more sensitive than the method that feeds it. No new threshold is introduced and no third-party number is copied. |
+| The four candidates' readings (timbre, left/right symmetry, junction sum, change count) | `Resonalyze.Tuning/Verification/SumPredictor.cs` and `Junctions/JunctionMetrics.cs` (this project) | MIT (this project) | The predicted sums are the verification's own, read on the verification's shared grid by the same reader; the Vale is `JunctionMetrics.DipDb`. The refinement adds no metric of its own and re-derives nothing. |
+| The retime and the structural alternative | `Resonalyze.Tuning/Junctions/SubIntegrationSolver.cs` and `Eq/ProductEqEngine.cs` (this project) | MIT (this project) | The retime is the bass junction solver's own best candidate; the structural alternative moves the crossover on the profile's grid and fits the product EQ against the predicted channel response. Nothing from a third-party optimiser is used. |
+| Memory slots A and B | A convention of this project (T23) | MIT (this project) | Slot A is the backup and is never written; an accepted delta always lands in slot B and the flow can return to A. The names are this project's and describe the DSP's own memories, not a third-party preset bank. |
+
+## 10. Backend Test-Only Packages (Not Bundled)
 
 The packages below are referenced only by the automated test project `backend/Resonalyze.Tests` (property-based tests). They are not compiled into or distributed with the `Resonalyze.Tauri` application.
 

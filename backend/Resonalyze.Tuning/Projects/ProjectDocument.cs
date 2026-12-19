@@ -31,6 +31,9 @@ using Resonalyze.Tuning.Quality;
 /// responses. Null in a project written before the observations were recorded, which reads as none.</param>
 /// <param name="PerceptualSessions">The blind listening sessions (T26), in the order they were created. Null in a project
 /// written before the sessions were recorded, which reads as none.</param>
+/// <param name="RefinementSessions">The refinement sessions (T23), in the order they were created: the base preset A with
+/// its backup memory, the candidates evaluated and the delta accepted into the other memory. Null in a project written
+/// before the sessions were recorded, which reads as none.</param>
 public sealed record ProjectDocument(
     int FormatVersion,
     string ProjectId,
@@ -47,7 +50,8 @@ public sealed record ProjectDocument(
     GainStageMap? EnvelopeMap = null,
     IReadOnlyList<StepTestTrial>? EnvelopeTrials = null,
     IReadOnlyList<MmmObservation>? MmmObservations = null,
-    IReadOnlyList<Perceptual.PerceptualSessionDocument>? PerceptualSessions = null)
+    IReadOnlyList<Perceptual.PerceptualSessionDocument>? PerceptualSessions = null,
+    IReadOnlyList<Refinement.RefinementSessionDocument>? RefinementSessions = null)
 {
     /// <summary>The project file format this version of SmartTune writes and reads.</summary>
     public const int CurrentFormatVersion = 1;
@@ -58,4 +62,8 @@ public sealed record ProjectDocument(
     /// <summary>The perceptual sessions, never null: a project without them reads as an empty list.</summary>
     public IReadOnlyList<Perceptual.PerceptualSessionDocument> Sessions =>
         PerceptualSessions ?? Array.Empty<Perceptual.PerceptualSessionDocument>();
+
+    /// <summary>The refinement sessions, never null: a project without them reads as an empty list.</summary>
+    public IReadOnlyList<Refinement.RefinementSessionDocument> Refinements =>
+        RefinementSessions ?? Array.Empty<Refinement.RefinementSessionDocument>();
 }
