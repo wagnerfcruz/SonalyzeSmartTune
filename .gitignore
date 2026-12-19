@@ -23,3 +23,7 @@ test_audio.py
 
 # Semantic review reports (audit artifacts, not product code)
 /semantic-review/
+
+# Python bytecode of the T29 review bench
+__pycache__/
+*.pyc

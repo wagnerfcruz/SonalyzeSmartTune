@@ -928,13 +928,34 @@ public static class SubIntegrationSolver
             centre.PredictedSumDb);
     }
 
-    private static SimulatedSide[] SimulateSides(
-        SubSolveRequest request, JunctionClass junction, double shiftMs, double subGainDb, double frontGainDb,
-        bool invert, RotationChoice? rotation, AllPassChoice? allPass)
+    /// <summary>
+    /// The chains a candidate dials, resolved exactly as <see cref="SimulateSides"/> applies them (T29): the subwoofer's
+    /// chain and each side's own midbass chain, with that side's declared delay added to the candidate's common shift and
+    /// that side's own crossover. The dual-engine review serializes THESE chains, so the Python bench multiplies the same
+    /// factors the C# engine does instead of re-deriving them from the request.
+    /// </summary>
+    /// <param name="request">The junction's request.</param>
+    /// <param name="junction">The junction's class.</param>
+    /// <param name="shiftMs">The front's shift relative to the sub, in ms.</param>
+    /// <param name="subGainDb">The subwoofer's physical gain, in dB.</param>
+    /// <param name="frontGainDb">The front's physical gain, in dB.</param>
+    /// <param name="invert">The subwoofer's polarity is inverted.</param>
+    /// <param name="rotation">The rotation dialled on the subwoofer; null for none.</param>
+    /// <param name="allPass">The all-pass dialled on the subwoofer; null for none.</param>
+    /// <exception cref="ArgumentNullException">The request or one of its parts is null.</exception>
+    public static (ChannelChain Sub, ChannelChain Left, ChannelChain Right) ChainsFor(
+        SubSolveRequest request,
+        JunctionClass junction,
+        double shiftMs,
+        double subGainDb,
+        double frontGainDb,
+        bool invert,
+        RotationChoice? rotation,
+        AllPassChoice? allPass)
     {
-        int processorRate = request.Profile.Grid.ProcessorSampleRateHz;
-        IPhaseRotationLaw law = ChainSimulator.LawFor(request.Profile);
-        double besselScale = ChainSimulator.BesselCornerScaleOf(request.Profile);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(junction);
+
         var subChain = new ChannelChain(
             HighPass: request.Filters.SubHighPass,
             LowPass: request.Filters.SubLowPass,
@@ -945,22 +966,165 @@ public static class SubIntegrationSolver
             RotationReferenceHz: RotationReferenceOf(request, junction),
             AllPass: allPass?.Setting);
 
+        return (subChain,
+            MidbassChain(request, request.Left, shiftMs, frontGainDb),
+            MidbassChain(request, request.Right, shiftMs, frontGainDb));
+    }
+
+    // The side's own midbass channel dials its own filters; the request's are the shared fallback. Replicating one side's
+    // chain on the other would predict a junction the car does not have (Req. 14.1, 14.6).
+    private static ChannelChain MidbassChain(
+        SubSolveRequest request, JunctionSide side, double shiftMs, double frontGainDb)
+    {
+        MidbassFilters midbassFilters = side.Filters
+            ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass);
+        return new ChannelChain(
+            HighPass: midbassFilters.HighPass,
+            LowPass: midbassFilters.LowPass,
+            GainDb: frontGainDb,
+            DelayMs: shiftMs + side.SideDelayMs);
+    }
+
+    /// <summary>
+    /// One physical point's reading of a candidate (T29): the metrics the junction reads there, and the summed response
+    /// itself, so a second engine can be compared point by point instead of only through the worst-case aggregate.
+    /// </summary>
+    /// <param name="Side">The side as the user reads it: "esquerdo" or "direito".</param>
+    /// <param name="PointId">The microphone point.</param>
+    /// <param name="CrossingHz">The measured acoustic crossing the metrics read, in Hz; NaN when the ways do not cross.</param>
+    /// <param name="WidthOct">The Largura_30 at this point, in octaves.</param>
+    /// <param name="LossDb">The Perda_de_Soma at this point, in dB.</param>
+    /// <param name="DipDb">The Vale at this point, in dB.</param>
+    /// <param name="RobustNullDb">The Nulo_Robusto at this point, in dB; NaN when unavailable.</param>
+    /// <param name="ResidualGroupDelayMs">The residual group delay at this point, in ms; NaN when the phase does not
+    /// support an estimate.</param>
+    /// <param name="SumDb">The summed response's magnitude, in dB, on the class's grid; null where the sum has no reading.</param>
+    /// <param name="SumPhaseDeg">The summed response's phase, in degrees, on the class's grid; null where it has none.</param>
+    public sealed record PointJunctionReading(
+        string Side,
+        string PointId,
+        double CrossingHz,
+        double WidthOct,
+        double LossDb,
+        double DipDb,
+        double RobustNullDb,
+        double ResidualGroupDelayMs,
+        IReadOnlyList<double?> SumDb,
+        IReadOnlyList<double?> SumPhaseDeg);
+
+    /// <summary>
+    /// Reads one candidate at every physical point (T29): the same chains, the same common crossing column and the same
+    /// metrics <see cref="EvaluateCore"/> aggregates, reported per point instead of reduced to the worst case. The
+    /// dual-engine review compares this reading against the Python bench's, so a divergence is located at the seat it
+    /// happens at.
+    /// </summary>
+    /// <param name="request">The junction's request.</param>
+    /// <param name="frontShiftTicks">The front's delay, in device ticks.</param>
+    /// <param name="subInvert">The subwoofer's polarity is inverted.</param>
+    /// <param name="subLevelDb">The subwoofer's level relative to the front, in dB.</param>
+    /// <param name="rotation">The rotation dialled on the subwoofer; null for none.</param>
+    /// <param name="allPass">The all-pass dialled on the subwoofer; null for none.</param>
+    /// <exception cref="ArgumentNullException">The request or one of its parts is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The shift is outside the profile's grid.</exception>
+    public static IReadOnlyList<PointJunctionReading> ReadPoints(
+        SubSolveRequest request,
+        int frontShiftTicks,
+        bool subInvert,
+        double subLevelDb,
+        RotationChoice? rotation = null,
+        AllPassChoice? allPass = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        JunctionClass junction = request.JunctionClass ?? JunctionClass.Bass;
+        DeviceGrid grid = request.Profile.Grid;
+        int largestInternalTicks = Math.Max(0, grid.ToDelayTicks(request.Front.LargestInternalDelayMs));
+        int maxShiftTicks = grid.MaxDelayTicks - largestInternalTicks;
+        if (frontShiftTicks < 0 || frontShiftTicks > maxShiftTicks)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(frontShiftTicks), "O deslocamento do bloco frontal excede a grade de delay do perfil.");
+        }
+
+        double shiftMs = grid.DelayMs(frontShiftTicks);
+        (double subGainDb, double frontGainDb) = RealizableGains(subLevelDb, request.Filters.SubLevelHighDb, grid);
+        SimulatedSide[] sides = SimulateSides(
+            request, junction, shiftMs, subGainDb, frontGainDb, subInvert, rotation, allPass);
+        int commonColumn = CommonCrossingColumn(sides, junction);
+
+        var readings = new List<PointJunctionReading>(request.Left.Points.Count + request.Right.Points.Count);
+        for (int s = 0; s < sides.Length; s++)
+        {
+            string sideName = s == 0 ? "esquerdo" : "direito";
+            foreach (SimulatedPoint point in sides[s].Points)
+            {
+                PointSpectrum sum = JunctionReader.Sum(point.Sub, point.Mid);
+                var sumDb = new double?[sum.Count];
+                var sumPhase = new double?[sum.Count];
+                for (int i = 0; i < sum.Count; i++)
+                {
+                    if (sum.Values[i] is { } value && double.IsFinite(value.Real) && double.IsFinite(value.Imaginary))
+                    {
+                        double magnitude = value.Magnitude;
+                        sumDb[i] = magnitude > 0.0 ? 20.0 * Math.Log10(magnitude) : JunctionConstants.SumLossFloorDb;
+                        sumPhase[i] = value.Phase * 180.0 / Math.PI;
+                    }
+                }
+
+                if (commonColumn < 0)
+                {
+                    readings.Add(new PointJunctionReading(
+                        sideName, point.PointId, double.NaN, 0.0, JunctionConstants.SumLossFloorDb,
+                        JunctionConstants.SumLossFloorDb, double.NaN, double.NaN,
+                        Array.AsReadOnly(sumDb), Array.AsReadOnly(sumPhase)));
+                    continue;
+                }
+
+                double fx = point.Sub.FrequenciesHz[commonColumn];
+                Complex[] a = ToArray(point.Sub);
+                Complex[] b = ToArray(point.Mid);
+                Complex?[] nullableA = ToNullableValues(point.Sub);
+                Complex?[] nullableB = ToNullableValues(point.Mid);
+
+                readings.Add(new PointJunctionReading(
+                    sideName,
+                    point.PointId,
+                    fx,
+                    JunctionMetrics.Width30Oct(a, b, commonColumn),
+                    JunctionMetrics.SumLossDb(nullableA, nullableB, point.Sub.FrequenciesHz, fx),
+                    JunctionMetrics.DipDb(
+                        ToNullableValues(sum), sum.FrequenciesHz,
+                        TargetOn(sum, request.TargetDb, request.TargetFrequenciesHz), junction),
+                    JunctionMetrics.RobustWorstNullDb(
+                        nullableA, nullableB, point.Sub.FrequenciesHz,
+                        (junction.CrossingWindow.Lo, junction.CrossingWindow.Hi)),
+                    JunctionMetrics.ResidualGroupDelayMs(
+                        a, b, point.Sub.FrequenciesHz, (junction.CrossingWindow.Lo, junction.CrossingWindow.Hi)).MedianMs,
+                    Array.AsReadOnly(sumDb),
+                    Array.AsReadOnly(sumPhase)));
+            }
+        }
+
+        return Array.AsReadOnly(readings.ToArray());
+    }
+
+    private static SimulatedSide[] SimulateSides(
+        SubSolveRequest request, JunctionClass junction, double shiftMs, double subGainDb, double frontGainDb,
+        bool invert, RotationChoice? rotation, AllPassChoice? allPass)
+    {
+        int processorRate = request.Profile.Grid.ProcessorSampleRateHz;
+        IPhaseRotationLaw law = ChainSimulator.LawFor(request.Profile);
+        double besselScale = ChainSimulator.BesselCornerScaleOf(request.Profile);
+        (ChannelChain subChain, ChannelChain leftChain, ChannelChain rightChain) =
+            ChainsFor(request, junction, shiftMs, subGainDb, frontGainDb, invert, rotation, allPass);
+
         // Each side keeps its simulated spectra by canonical point id: the residual group delay, the power sum and the leak
         // all read them, and none re-simulates a chain that was already built.
         var sides = new SimulatedSide[2];
         for (int s = 0; s < 2; s++)
         {
             JunctionSide side = s == 0 ? request.Left : request.Right;
-
-            // The side's own midbass channel dials its own filters; the request's are the shared fallback. Replicating one
-            // side's chain on the other would predict a junction the car does not have (Req. 14.1, 14.6).
-            MidbassFilters midbassFilters = side.Filters
-                ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass);
-            var midbassChain = new ChannelChain(
-                HighPass: midbassFilters.HighPass,
-                LowPass: midbassFilters.LowPass,
-                GainDb: frontGainDb,
-                DelayMs: shiftMs + side.SideDelayMs);
+            ChannelChain midbassChain = s == 0 ? leftChain : rightChain;
 
             var simulated = new List<SimulatedPoint>(side.Points.Count);
             foreach (JunctionPoint point in side.Points)

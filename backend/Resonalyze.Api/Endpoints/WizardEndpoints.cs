@@ -322,7 +322,7 @@ public static partial class WizardEndpoints
     /// refused by a gate or measured with a capture that cannot be summed makes the whole round incomplete — the junction
     /// reads the worst point, and a partial set would score a car nobody measured (Req. 11.2, 11.8, 13.15).
     /// </summary>
-    private static string? MandatoryPointsRefusal(
+    internal static string? MandatoryPointsRefusal(
         Dictionary<string, CaptureDocument> sub, Dictionary<string, CaptureDocument> left,
         Dictionary<string, CaptureDocument> right, string leftChannelId, string rightChannelId,
         List<SideRefusal> refusals)
@@ -355,7 +355,7 @@ public static partial class WizardEndpoints
         return "A rodada está incompleta para a junção do sub: " + string.Join(" | ", problems);
     }
 
-    private static string DescribeRefusal(SideRefusal refusal) =>
+    internal static string DescribeRefusal(SideRefusal refusal) =>
         $"ponto '{refusal.PointId}' ({string.Join(", ", refusal.CaptureIds)}): {refusal.Reason}";
 
     /// <summary>A pair of captures the junction could not use, and why (Req. 13.15).</summary>
@@ -418,7 +418,7 @@ public static partial class WizardEndpoints
             project, documents, roundId, midbass, profile, subByPoint, midByPoint, refusals, junctionClass);
     }
 
-    private static BuiltSide PairCaptures(
+    internal static BuiltSide PairCaptures(
         ProjectSnapshot project, IReadOnlyList<CaptureDocument> documents, string roundId, ChannelSetup midbass,
         DeviceProfile profile, Dictionary<string, CaptureDocument> subByPoint, Dictionary<string, CaptureDocument> midByPoint,
         List<SideRefusal>? existingRefusals = null, JunctionClass? junctionClass = null)
@@ -594,7 +594,7 @@ public static partial class WizardEndpoints
         return null;
     }
 
-    private static Dictionary<string, CaptureDocument> CapturesByPoint(
+    internal static Dictionary<string, CaptureDocument> CapturesByPoint(
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
         string channelId,
@@ -746,7 +746,7 @@ public static partial class WizardEndpoints
     /// is unknown is not a declared bank, and an active rotation needs a verified law; either makes the prediction
     /// indeterminate (Req. 11.11, 12.7). The reason is in Portuguese.
     /// </summary>
-    private static string? UnavailableReason(
+    internal static string? UnavailableReason(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
@@ -807,7 +807,7 @@ public static partial class WizardEndpoints
     // The version is ALWAYS explicit: a route reading the round's raw version and a route evaluating the project's current
     // one must not share an implicit choice, or a configuration's own delays end up under another version's ceiling. The
     // callers that follow the round pass `project.ConfigVersionOfRound(roundId)?.Id`; the diagnosis passes the current one.
-    private static double LargestInternalDelayMs(
+    internal static double LargestInternalDelayMs(
         ProjectSnapshot project, string? configVersionId, string subwooferChannelId)
     {
         ArgumentNullException.ThrowIfNull(project);
@@ -831,7 +831,7 @@ public static partial class WizardEndpoints
         return largest;
     }
 
-    private static ChannelSetup? ResolveChannel(
+    internal static ChannelSetup? ResolveChannel(
         ProjectSnapshot project, string? requestedId, ChannelRole role, ChannelSide side)
     {
         if (!string.IsNullOrWhiteSpace(requestedId))

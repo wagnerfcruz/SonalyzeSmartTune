@@ -74,6 +74,7 @@ app.MapRewEndpoints();
 app.MapRefinementEndpoints();
 app.MapCopilotEndpoints();
 app.MapDspExportEndpoints();
+app.MapPythonReviewEndpoints();
 
 static double ComputePeakDbfs(float[]? samples)
 {

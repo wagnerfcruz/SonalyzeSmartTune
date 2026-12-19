@@ -166,6 +166,24 @@ The packages below are referenced only by the automated test project `backend/Re
 | FsCheck, FsCheck.Xunit | 2.16.6 | BSD-3-Clause | Copyright (c) 2008-2014, Kurt Schelfthout |
 | FSharp.Core (transitive dependency of FsCheck) | 4.2.3 | MIT | Copyright (c) Microsoft Corporation |
 
+## 13. Python Review Bench (T29)
+
+The dual-engine review in `Resonalyze.Tuning/Review/` runs the C# engine and an optional Python bench over the same
+contract. **No third-party Python package is bundled, installed or imported**: the bench (`scripts/t29_python_review.py`)
+uses only the Python standard library (`cmath`, `json`, `math`, `sys`, `functools`), so it runs on a machine where the
+native C# flow already works, without installing anything. The bench is an independent implementation of the same
+published method, not a port of the C# code: it reads no file of this repository, imports no module of it and calls no
+C# code. The native flow never depends on it — a missing interpreter, a crash or a timeout is a state the report carries.
+
+| Material | Origin and version | Licence | What is used |
+|---------|--------------------|---------|--------------|
+| Python bench (`scripts/t29_python_review.py`) | Written for this project (T29) | MIT (this project) | The biquad synthesis (RBJ cookbook, Butterworth/Linkwitz-Riley/Bessel/Chebyshev prototypes), the all-pass sections, the rotation law, the PEQ bands, the delay, the polarity and the gain, re-derived from the contract's own numbers; the junction metrics (Largura_30, Perda_de_Soma, Vale, Nulo_Robusto, the crossing column, the residual group delay) and the ordering rule. No C# source file is read, imported or called. |
+| Shared origin of the formulas | `autosound-tuning-skill` v3.3.3 (MIT code © 2026 ayukhno; documentation CC BY-SA 4.0, paraphrased) | MIT / CC BY-SA 4.0 | Both engines follow the same published table of the method: the ±30° phase window, the 96-points-per-octave grid, the −3.5 dB dip limit, the seven robust-null perturbations, the near-tie tolerances and the ordering rule. The bench restates them in Python from the design's table; no skill text, prompt, table or case study is reproduced. Any adaptation of that documentation that this project distributes remains under CC BY-SA 4.0, as its licence requires, and this notice is the attribution. |
+| Contract (`Resonalyze.Tuning/Review/PythonReviewContract.cs`) | Written for this project (T29) | MIT (this project) | The JSON both engines read: the plants on the decision grid, the profile's grid, the junction class, the resolved chains and the candidates. The chains are resolved by the solver's own `ChainsFor`, so the bench cannot re-derive a different chain from the request. |
+| Runner (`Resonalyze.Tuning/Review/PythonReviewRunner.cs`) | Written for this project (T29) | MIT (this project) | The external process: the contract on stdin, the answer on stdout, a timeout and an explicit unavailable/failed state. No third-party process wrapper is used; the .NET BCL's `System.Diagnostics.Process` is the only dependency. |
+| Report and tolerances (`Resonalyze.Tuning/Review/PythonReviewReport.cs`) | Written for this project (T29) | MIT (this project) | The two-stage comparison (the sum of the same adjustment first, the ordering of the same candidates second), the per-position result and the classification of a divergence as calculation or criterion. The tolerances are this project's own, stated once in `PythonReviewTolerances`. |
+| Python interpreter | The user's own installation (`python3`, or `SONALYZE_PYTHON`) | Not bundled | The bench is run as an external process; no interpreter, wheel, virtual environment or package is shipped with SmartTune. |
+
 ## MIT License
 
 ```text
