@@ -1,0 +1,1225 @@
+{
+  "base_smarttune": "ec7c1e91157292f2d9cb712fe214406ed449cb0e",
+  "times": {
+    "creation": "2026-12-19T10:35:43.3244160-03:00",
+    "queuing": "2026-12-19T10:35:43.3244160-03:00",
+    "start": "2026-12-19T10:35:42.5173620-03:00",
+    "finish": "2026-12-19T10:41:52.2314040-03:00"
+  },
+  "counters": {
+    "total": "239",
+    "executed": "239",
+    "passed": "239",
+    "failed": "0",
+    "error": "0",
+    "timeout": "0",
+    "aborted": "0",
+    "inconclusive": "0",
+    "passedButRunAborted": "0",
+    "notRunnable": "0",
+    "notExecuted": "0",
+    "disconnected": "0",
+    "warning": "0",
+    "completed": "0",
+    "inProgress": "0",
+    "pending": "0"
+  },
+  "trx_sha256": "fa70d481b7e00aa10269bf20effce14efd88df5b62b87464c40048b27b0a00a7",
+  "results": [
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AProjectWrittenBeforeTheCopilotStillLoads",
+      "outcome": "Passed",
+      "duration": "00:00:00.3847422"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AQuantityRefusesNonFiniteReadings",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001390"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AReviewMustComeFromADifferentSeatAndDisputeCitedEvidence",
+      "outcome": "Passed",
+      "duration": "00:00:00.0031024"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AnObservationOverAnUnknownEvidenceIsAlsoRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0004629"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AnOpinionCitingAnUnknownEvidenceIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001162"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AnOpinionCitingEvidenceOutsideItsRecordedContextIsRefusedOnWrite",
+      "outcome": "Passed",
+      "duration": "00:00:00.0441405"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AnOpinionOfAnUnknownCandidateOrBaseIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0002799"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AnOpinionOfAnotherRevisionIsRefusedAsStale",
+      "outcome": "Passed",
+      "duration": "00:00:00.0200102"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.AnOpinionWithoutAHypothesisOrATestIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001343"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.TheAcceptedOpinionRoundTripsThroughTheProjectFile",
+      "outcome": "Passed",
+      "duration": "00:00:00.0387180"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.TheContextAndItsDtoAreIdenticalUnderBothCultures",
+      "outcome": "Passed",
+      "duration": "00:00:00.0547102"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.TheContextCarriesEvidenceWithUnitsAndStableIds",
+      "outcome": "Passed",
+      "duration": "00:00:00.0012039"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.TheContextConsumesTheVerificationAndAuditReports",
+      "outcome": "Passed",
+      "duration": "00:00:00.0154653"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.TheDtoNeverCarriesNonFiniteNumbersOrACredential",
+      "outcome": "Passed",
+      "duration": "00:00:00.0223077"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CopilotContractTests.TheRevisionIsStableAndChangesWithTheSession",
+      "outcome": "Passed",
+      "duration": "00:00:00.0024903"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.ABasePlan_ResolvesTheBassJunctionFirst_ThenTheUpperOnesInOrder",
+      "outcome": "Passed",
+      "duration": "00:00:28.9518837"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.ADriverAtTwelvePercentThd_IsDemotedBelowItsCleanEquivalent",
+      "outcome": "Passed",
+      "duration": "00:00:16.7291597"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.ALinkwitzRiley12IsNeverOfferedOnAProfileWhoseLinkwitzRileyIsTwentyFourOnly",
+      "outcome": "Passed",
+      "duration": "00:00:00.0114674"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.ATwelvePercentChannelOutsideTheJunction_DoesNotDemoteIt",
+      "outcome": "Passed",
+      "duration": "00:00:36.2822717"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.AcousticSeparationOfAMidbassMidPairUsesItsClassEvenInsideTheBassCrossingWindow",
+      "outcome": "Passed",
+      "duration": "00:00:00.0046046"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.AnIdealLinkwitzRiley24Pair_SumsFlatWithinHalfADecibel(crossingHz: 1000, rate: 192000)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001599"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.AnIdealLinkwitzRiley24Pair_SumsFlatWithinHalfADecibel(crossingHz: 300, rate: 96000)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000871"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.AnIdealLinkwitzRiley24Pair_SumsFlatWithinHalfADecibel(crossingHz: 40, rate: 48000)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001301"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.AnIdealLinkwitzRiley24Pair_SumsFlatWithinHalfADecibel(crossingHz: 5000, rate: 48000)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0015724"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.AnIdealLinkwitzRiley24Pair_SumsFlatWithinHalfADecibel(crossingHz: 80, rate: 192000)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0022581"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.BassRefinementMeasuresNewNeighboursAtP5",
+      "outcome": "Passed",
+      "duration": "00:00:00.0137232"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.EveryCandidateOfAPlan_IsOnTheGrid_AndTheSeedsAreAllPresent",
+      "outcome": "Passed",
+      "duration": "00:00:00.0013962"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.EveryProposedUpperPair_IsSeparatedAcoustically_AndOnTheOfferedGrid",
+      "outcome": "Passed",
+      "duration": "00:00:17.6499844"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.SeparatePairsInOrder_AlwaysOffersTheWidestPair_AndOnlyValidDistinctPairs(count: 2)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000216"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.SeparatePairsInOrder_AlwaysOffersTheWidestPair_AndOnlyValidDistinctPairs(count: 3)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0156721"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.SeparatePairsInOrder_AlwaysOffersTheWidestPair_AndOnlyValidDistinctPairs(count: 4)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000179"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.SeparatePairsInOrder_AlwaysOffersTheWidestPair_AndOnlyValidDistinctPairs(count: 6)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0007253"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.SeparatePairsInOrder_AlwaysOffersTheWidestPair_AndOnlyValidDistinctPairs(count: 9)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000433"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheDeliveredPredictedSum_IsOnTheGradeLog_AndAnIdealLinkwitzRiley24PairSumsFlatWithinHalfADecibel",
+      "outcome": "Passed",
+      "duration": "00:00:00.1009024"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheFallbackWithoutTuneSides_OffersTheWidestPairOfEveryGroup_AndNoInvertedOrDuplicatePair",
+      "outcome": "Passed",
+      "duration": "00:00:00.5007659"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheLeftRightDifference_IsTheOppositeOfTheArrivalDifference_WithinTheTolerance",
+      "outcome": "Passed",
+      "duration": "00:00:00.0005544"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheLeftRightDifference_StaysOnTheGrid_ForAnArrivalOffTheStep",
+      "outcome": "Passed",
+      "duration": "00:00:00.0019994"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheMidTweeterScore_SeesACancellationAtTheCentreOfTheHead_NotOnlyPerChannel",
+      "outcome": "Passed",
+      "duration": "00:00:43.5491600"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheMidbassWarning_ComparesTheTopOfTheBand_TwoHundredFiftyHertz",
+      "outcome": "Passed",
+      "duration": "00:00:00.0167682"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheMidbassWarning_FiresWithTheHighPassAtTwoHundredHertz_AndStaysSilentAtEighty",
+      "outcome": "Passed",
+      "duration": "00:00:00.0620251"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheMidbassWarning_StaysSilentForAResponseFlatUpToThreeHundredFiftyHertz",
+      "outcome": "Passed",
+      "duration": "00:00:00.0045319"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheMinimaxChoice_BreaksAnExactTieByTheOrdinalKey",
+      "outcome": "Passed",
+      "duration": "00:00:00.0033432"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheMinimaxChoice_TakesTheBestWorstSide_AndIgnoresTheInputOrder",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001253"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheRealBassMarginProtection_RefusesEveryLowPassTheBandAllows_AndSaysWhy(rate: 192000)",
+      "outcome": "Passed",
+      "duration": "00:00:28.7601492"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheRealBassMarginProtection_RefusesEveryLowPassTheBandAllows_AndSaysWhy(rate: 48000)",
+      "outcome": "Passed",
+      "duration": "00:00:34.3415163"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheRealBassMarginProtection_RefusesEveryLowPassTheBandAllows_AndSaysWhy(rate: 96000)",
+      "outcome": "Passed",
+      "duration": "00:00:25.7272656"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheRealBassSolve_DeliversTheCoincidentPair_WithAGradedCurveAndARealLeak(rate: 192000)",
+      "outcome": "Passed",
+      "duration": "00:00:41.3904792"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheRealBassSolve_DeliversTheCoincidentPair_WithAGradedCurveAndARealLeak(rate: 48000)",
+      "outcome": "Passed",
+      "duration": "00:00:46.5851311"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheRealBassSolve_DeliversTheCoincidentPair_WithAGradedCurveAndARealLeak(rate: 96000)",
+      "outcome": "Passed",
+      "duration": "00:00:42.2022551"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheSeparationRule_HoldsForACoincidentLinkwitzRileyPair_AndFailsForAnOverlap",
+      "outcome": "Passed",
+      "duration": "00:00:00.0027460"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheTunerOptionGroups_KeepEverySlopeEachFamilyOffers_AndNeverMixFamilyWithAForeignSlope",
+      "outcome": "Passed",
+      "duration": "00:00:00.0138695"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.TheWarningReadsTheHighPass_SoAValidLowPassAt250HzDoesNotFire",
+      "outcome": "Passed",
+      "duration": "00:00:00.0012172"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.UpperReachUsesOnlyAdmissibleTicks(stepMs: 0,01, expected: 2)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000025"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.UpperReachUsesOnlyAdmissibleTicks(stepMs: 0,012, expected: 1)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0018820"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.UpperReachUsesOnlyAdmissibleTicks(stepMs: 0,050000000000000003, expected: 1)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001451"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.UpperSeparationAndPublishedFrequencyUseTheSameInClassCrossing",
+      "outcome": "Passed",
+      "duration": "00:00:00.0546759"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.CrossoverPlannerExampleTests.VerifiedBesselScaleControlsElectricalSeparationAndThePublishedAcousticSum",
+      "outcome": "Passed",
+      "duration": "00:00:05.8362978"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.ABandBeyondTheResolutionBlocksEquivalence",
+      "outcome": "Passed",
+      "duration": "00:00:00.0034293"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AChannelOutsideTheCarIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0005946"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AChannelWithAnAllPassTheFormatOmitsIsNeverEquivalent",
+      "outcome": "Passed",
+      "duration": "00:00:00.0126836"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AChannelWithGainInAFormatWithoutPreampIsNeverEquivalent",
+      "outcome": "Passed",
+      "duration": "00:00:00.0008398"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AChannelWithoutGainAndWithoutAnOmittedAllPassStaysEquivalent",
+      "outcome": "Passed",
+      "duration": "00:00:00.0019630"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.ADelayAboveTheCeilingIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0056301"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFaithfulRoundTripPreservesChannelBankAndResponse(formatId: \"audiotec-fischer\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0075614"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFaithfulRoundTripPreservesChannelBankAndResponse(formatId: \"camilla-dsp-yaml\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.1545545"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFaithfulRoundTripPreservesChannelBankAndResponse(formatId: \"equalizer-apo\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0084533"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFaithfulRoundTripPreservesChannelBankAndResponse(formatId: \"generic-csv\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0129262"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFaithfulRoundTripPreservesChannelBankAndResponse(formatId: \"rew-filter\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0059124"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFileWhoseTextIsAnotherChannelsIsASwap",
+      "outcome": "Passed",
+      "duration": "00:00:00.0031193"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFilterOffTheDeviceGridIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0006380"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFormatThatCannotRealizeAShelfListsItAsManual",
+      "outcome": "Passed",
+      "duration": "00:00:00.0160508"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFormatWithoutAPreampListsTheGainAsManual",
+      "outcome": "Passed",
+      "duration": "00:00:00.0006243"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AFormatWithoutAReaderNeverAttestsEquivalence",
+      "outcome": "Passed",
+      "duration": "00:00:00.0010420"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AGainOffTheStepIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0004410"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.ALostPreampBlocksEquivalence",
+      "outcome": "Passed",
+      "duration": "00:00:00.0009694"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AMissingShelfBlocksEquivalence",
+      "outcome": "Passed",
+      "duration": "00:00:00.0019673"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AQConventionSwappedAtExportBlocksEquivalence",
+      "outcome": "Passed",
+      "duration": "00:00:00.0114756"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.ARevisionOfAnotherVersionIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0004925"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AStatedDestinationThatDiffersFromTheChannelsOwnIsASwap",
+      "outcome": "Passed",
+      "duration": "00:00:00.1264553"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.ASwappedDestinationBlocksEquivalence",
+      "outcome": "Passed",
+      "duration": "00:00:00.0034612"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.ATextThatIsNotTheFormatIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0077671"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AnActiveSlotTheFormatOmitsIsNeverEquivalent",
+      "outcome": "Passed",
+      "duration": "00:00:00.0052320"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AnOmittedAllPassBlocksEquivalence",
+      "outcome": "Passed",
+      "duration": "00:00:00.0034461"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AnUnknownBankIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0041198"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.AnUnknownFormatIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001230"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.EveryQConventionRoundTripsThroughTheProfileConvention(presetId: \"amp-panacea-v1-v2\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0036469"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.EveryQConventionRoundTripsThroughTheProfileConvention(presetId: \"jl-audio-twk-88\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0025709"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.EveryQConventionRoundTripsThroughTheProfileConvention(presetId: \"steg-ss-dsp12\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0094325"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.TheClassicConventionRoundTripsThroughACut",
+      "outcome": "Passed",
+      "duration": "00:00:00.0021771"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.TheExportCarriesTheRevisionIdentityAndOneFilePerChannel",
+      "outcome": "Passed",
+      "duration": "00:00:00.0050911"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.TheExportIsBoundToTheAcceptedRefinementRevision",
+      "outcome": "Passed",
+      "duration": "00:00:00.0042012"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.TheExportIsTheSameUnderBothCultures",
+      "outcome": "Passed",
+      "duration": "00:00:00.0049327"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.TheFormatIdsAreStableAndTheMiniDspEntriesCarryTheirRate",
+      "outcome": "Passed",
+      "duration": "00:00:00.0003673"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.TheSheetListsTheDestinationAndTheOmittedFields",
+      "outcome": "Passed",
+      "duration": "00:00:00.0184594"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.DspExportTests.TheSymmetricConventionIsWrittenAsTheDeviceDialsIt",
+      "outcome": "Passed",
+      "duration": "00:00:00.0007029"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.AChannelCanSitBehindMoreThanOneControl",
+      "outcome": "Passed",
+      "duration": "00:00:00.0007438"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.AControlThatFeedsMoreThanOneChannelIsShared",
+      "outcome": "Passed",
+      "duration": "00:00:00.0003852"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.ALimitIsMeasuredOnlyWhenATestObservedIt",
+      "outcome": "Passed",
+      "duration": "00:00:00.0002822"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.ALimitWithoutANumberIsUnknownWhateverOriginTheCallerPassed",
+      "outcome": "Passed",
+      "duration": "00:00:00.0083374"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.ANominalLimitNeverPassesForAMeasuredOne",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001940"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.AnEnvelopeWithNoChannelHasEveryLimitUnknown",
+      "outcome": "Passed",
+      "duration": "00:00:00.0027972"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.ChangingAControlThatFeedsOneChannelInvalidatesOnlyThatChannelsPresets",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001625"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.ChangingAControlTheMapDoesNotKnowInvalidatesNothing",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000926"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.ChangingASharedControlInvalidatesEveryPresetThatUsesIt",
+      "outcome": "Passed",
+      "duration": "00:00:00.0203660"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.CombiningLimitsCanOnlyLowerTheTrust",
+      "outcome": "Passed",
+      "duration": "00:00:00.0006644"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.EveryCatalogIdIsUniqueAndTheNeutralOneIsNotDerivedFromItsName",
+      "outcome": "Passed",
+      "duration": "00:00:00.0006177"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.TheEnvelopeFindsItsChannelById",
+      "outcome": "Passed",
+      "duration": "00:00:00.0007018"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.TheNeutralProfileAnswersWithTheCatalogGenericDefaults",
+      "outcome": "Passed",
+      "duration": "00:00:00.0170918"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.TheNeutralProfileIsTheFirstCatalogEntryAndStatesNoManufacturer",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001463"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.EnvelopeDomainTests.TheStegStaysInTheCatalogWithItsOwnFacts",
+      "outcome": "Passed",
+      "duration": "00:00:00.0069171"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.AChainWithAnUnknownPeqBank_IsNeverTransparent_AndAConfirmedEmptyOneIs",
+      "outcome": "Passed",
+      "duration": "00:00:00.0002345"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.ANearTiePrefersTheSmallerDelay_ThenTheNormalPolarity_WhateverTheOrderOfTheInput",
+      "outcome": "Passed",
+      "duration": "00:00:00.0063151"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.ANotchInTheDeclaredBank_ChangesTheChainResponse",
+      "outcome": "Passed",
+      "duration": "00:00:00.0009233"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.AResidualGroupDelayIsRecoveredFromATwoMillisecondOffset",
+      "outcome": "Passed",
+      "duration": "00:00:00.0003282"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.AStageTheCaptureAlreadyCompensated_IsNotDividedASecondTime",
+      "outcome": "Passed",
+      "duration": "00:00:00.0026586"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.ArrivalTriangulation_InTheSubsOwnBand_ReportsTheOnsetIsIllPosed",
+      "outcome": "Passed",
+      "duration": "00:00:00.0070230"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.ArrivalTriangulation_MarksAWeakFirstArrivalFollowedByAStrongReflection",
+      "outcome": "Passed",
+      "duration": "00:00:00.0129957"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.ArrivalTriangulation_MarksTwoComparableArrivals",
+      "outcome": "Passed",
+      "duration": "00:00:00.0181166"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.ArrivalTriangulation_OfAWideSymmetricLobe_IsNotFooledByItsSymmetry",
+      "outcome": "Passed",
+      "duration": "00:00:00.0285869"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.ArrivalTriangulation_PublishesTheFourEstimators_AndTheirOwnSpread",
+      "outcome": "Passed",
+      "duration": "00:00:00.0114888"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.CapturesOfDifferentPoints_AreRefusedByTheSummabilityRule",
+      "outcome": "Passed",
+      "duration": "00:00:00.0010797"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.Metrics_IgnoreAReflectionAtPlusSixHundredMilliseconds",
+      "outcome": "Passed",
+      "duration": "00:00:00.3899619"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.Solve_DiscardsShiftsPastTheDelayCeiling",
+      "outcome": "Passed",
+      "duration": "00:00:10.6830374"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.Solve_IsStableUnderACentimetreOfJitter",
+      "outcome": "Passed",
+      "duration": "00:03:09.3156959"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.Solve_PlacesTheFrontAtTheSubArrival_AndLabelsTheWholeCycleNeighbour",
+      "outcome": "Passed",
+      "duration": "00:00:24.1533094"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.Solve_TakesTheWorstSide",
+      "outcome": "Passed",
+      "duration": "00:00:27.0144184"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.Solve_WarnsWhenTheDelayDivergesFromTheTapeByMoreThanThreeSigmas",
+      "outcome": "Passed",
+      "duration": "00:00:19.9967687"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.TheRanking_PutsTheDipPassersFirst_AndFlagsEveryCandidateWhenNonePasses",
+      "outcome": "Passed",
+      "duration": "00:00:00.0013025"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.TheSubCandidatesEndpoint_RefusesAProjectWithoutASubwoofer",
+      "outcome": "Passed",
+      "duration": "00:00:00.0111340"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.JunctionExampleTests.TheSubCandidatesEndpoint_ReportsAMissingRound",
+      "outcome": "Passed",
+      "duration": "00:00:00.0332855"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.BandLevel_IsIndependentOfWindowLength_AndMatchesTheSignalDbfs",
+      "outcome": "Passed",
+      "duration": "00:00:00.0232665"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.BandLevelsDb_AreTheLogOfTheMeanPower",
+      "outcome": "Passed",
+      "duration": "00:00:00.0780977"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.Complete_ClosesASilentRunThatEndsWithTheStream",
+      "outcome": "Passed",
+      "duration": "00:00:00.0279510"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.DigitalSilence_HasNoFiniteLevel",
+      "outcome": "Passed",
+      "duration": "00:00:00.0008508"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.Dropout_ExcludesTheAffectedStretch_WithoutContaminatingNeighbours",
+      "outcome": "Passed",
+      "duration": "00:00:00.1934257"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.IdenticalRepeatedWindows_PreserveRmsExactly",
+      "outcome": "Passed",
+      "duration": "00:00:00.0534559"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.NonFiniteSample_ExcludesItsWindowAndIsReported",
+      "outcome": "Passed",
+      "duration": "00:00:00.0248974"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.Options_RejectInvalidValues",
+      "outcome": "Passed",
+      "duration": "00:00:00.0007419"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.OverlappingWindows_AccumulateEveryHop",
+      "outcome": "Passed",
+      "duration": "00:00:00.1460639"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.PureTone_PeaksInItsOwnBand_AndIsRejectedTwoOctavesAbove",
+      "outcome": "Passed",
+      "duration": "00:00:00.0148797"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.SameStream_DifferentBlockSizes_YieldSameAccumulation",
+      "outcome": "Passed",
+      "duration": "00:00:00.1101532"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.MmmStreamingTests.SilenceShorterThanTheLimit_IsNotADropout",
+      "outcome": "Passed",
+      "duration": "00:00:00.1550438"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.AFrontBassTokenOutsideTheSessionIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001238"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.APreferenceWithoutATokenIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0004531"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.ARepeatedPresetIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001421"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.ARevealedSessionAcceptsNoNewSheet",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001482"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.ATieAndAnInconclusiveVerdictAreAcceptedAndCarryNoToken",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001838"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.ATieWithATokenIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0005630"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.AnEmptySessionIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000855"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.DifferentSeedsProposeDifferentOrders",
+      "outcome": "Passed",
+      "duration": "00:00:00.0191540"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.EveryPresetGetsATokenAndTheTokensFollowTheListeningOrder",
+      "outcome": "Passed",
+      "duration": "00:00:00.0092896"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.RevealingTwiceKeepsTheFirstTimestamp",
+      "outcome": "Passed",
+      "duration": "00:00:00.0086386"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheExcerptsAreTheUsersOwnIdentifiersAndCountTheirRounds",
+      "outcome": "Passed",
+      "duration": "00:00:00.0072701"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheFrontBassAttackIsAcceptedOverAnAppliedPreset",
+      "outcome": "Passed",
+      "duration": "00:00:00.0175366"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheFrontBassAttackIsRefusedWhenItsPresetVersionNoLongerExists",
+      "outcome": "Passed",
+      "duration": "00:00:00.0013805"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheFrontBassAttackIsRefusedWithoutAnAppliedPreset",
+      "outcome": "Passed",
+      "duration": "00:00:00.0002134"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.ThePlannerCarriesTheLevelledTrimAndResidual",
+      "outcome": "Passed",
+      "duration": "00:00:00.0102720"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheSameSeedProposesTheSameOrder",
+      "outcome": "Passed",
+      "duration": "00:00:00.0005947"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheSeedRoundTripsThroughItsTextForm",
+      "outcome": "Passed",
+      "duration": "00:00:00.0095256"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheSessionStaysBlindUntilItIsRevealed",
+      "outcome": "Passed",
+      "duration": "00:00:00.0003366"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheSummaryCountsWinsPerAttributeAndKeepsTiesOutOfTheTokens",
+      "outcome": "Passed",
+      "duration": "00:00:00.0010876"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheSummaryNeverEstimatesAnOfficialScore",
+      "outcome": "Passed",
+      "duration": "00:00:00.0002642"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.PerceptualDomainTests.TheTokenLeaksNothingAboutThePreset",
+      "outcome": "Passed",
+      "duration": "00:00:00.0009503"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.ACutsOnlyProposalNeverBoostsAndStillImprovesTheShape",
+      "outcome": "Passed",
+      "duration": "00:00:00.2414646"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.AFullBankReturnsTheCurrentOneWithTheReason",
+      "outcome": "Passed",
+      "duration": "00:00:00.0112723"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.ALockedSlotSurvivesTheProposalUntouched",
+      "outcome": "Passed",
+      "duration": "00:00:00.0734375"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.APairReadsBothSidesAgainstTheSameTarget",
+      "outcome": "Passed",
+      "duration": "00:00:00.5081541"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.AProposalIsDeterministic",
+      "outcome": "Passed",
+      "duration": "00:00:00.4086587"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.ARateMismatchIsReportedAndTheCascadeIsReadAtTheDeviceRate",
+      "outcome": "Passed",
+      "duration": "00:00:00.4552121"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.AReferencedSoloIsNotAStatisticalMagnitude",
+      "outcome": "Passed",
+      "duration": "00:00:00.0015855"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.ASourceWithNoUsablePointIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0003003"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.ASpatiallyInconsistentDipIsNotBoosted",
+      "outcome": "Passed",
+      "duration": "00:00:00.6040162"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.AnMmmObservationCarriesItsStatisticalIdentityAndItsDispersion",
+      "outcome": "Passed",
+      "duration": "00:00:00.0010234"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.AnUnknownBankIsNotTreatedAsTransparent",
+      "outcome": "Passed",
+      "duration": "00:00:00.1780917"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.NoBudgetImprovementReturnsTheBankAndSaysWhyInPortuguese",
+      "outcome": "Passed",
+      "duration": "00:00:00.0070932"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.TheBoostCeilingTakesTheWeakerOfTheEnvelopeAndTheDevice",
+      "outcome": "Passed",
+      "duration": "00:00:00.0002594"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.TheCapabilitiesComeFromTheProfileAndNeverWidenItsRange",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001282"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.TheProposalIsQuantizedToTheDeviceGrid",
+      "outcome": "Passed",
+      "duration": "00:00:00.0946437"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqEngineTests.TheResonanceIsCorrectedBeforeTheBroadShape",
+      "outcome": "Passed",
+      "duration": "00:00:00.2037060"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.ACascadeAcrossTwoWindowsTouchesBoth",
+      "outcome": "Passed",
+      "duration": "00:00:00.0018013"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.ACascadeInTheMidTweeterWindowTouchesOnlyThatJunction",
+      "outcome": "Passed",
+      "duration": "00:00:00.0116249"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.ACombinedSetIsAcceptedWhenEveryJunctionMoved",
+      "outcome": "Passed",
+      "duration": "00:00:00.0042911"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.ACombinedSetIsNotAcceptedAsAWholeWhenOneJunctionKeepsItsPreviousValues",
+      "outcome": "Passed",
+      "duration": "00:00:16.7258780"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.AJunctionWhoseWindowTheCascadeNeverReachesIsNotReRun",
+      "outcome": "Passed",
+      "duration": "00:00:00.0039810"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.ANearTieInsideTheRepeatabilityPreservesThePreviousValues",
+      "outcome": "Passed",
+      "duration": "00:00:34.5350325"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.APeqInTheSubMidbassTransitionMovesTheBestDelay",
+      "outcome": "Passed",
+      "duration": "00:00:47.4279853"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.AnEmptyDecisionSetIsNotAcceptedAsAWhole",
+      "outcome": "Passed",
+      "duration": "00:00:00.0006514"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.MismatchedImpactsAndDecisionsAreRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0012359"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.TheImpactNamesTheBandTheCascadeMoves",
+      "outcome": "Passed",
+      "duration": "00:00:00.0006200"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.ThePreviousAlignmentIsKeptWhenTheSearchFindsTheSameConfiguration",
+      "outcome": "Passed",
+      "duration": "00:00:34.1658139"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.ThePreviousAlignmentIsReEvaluatedUnderTheNewEqBeforeTheComparison",
+      "outcome": "Passed",
+      "duration": "00:00:33.6177900"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.ProductEqRealignmentTests.TheSameConfigurationIsRecognisedByDelayPolarityAndLevel",
+      "outcome": "Passed",
+      "duration": "00:00:00.0003632"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.ADeltaForAnotherRevisionIsRefusedWithItsOwnCode",
+      "outcome": "Passed",
+      "duration": "00:00:29.2245181"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.ADivergenceBetweenPredictedAndMeasuredABlocksTheCalculationOfB",
+      "outcome": "Passed",
+      "duration": "00:00:00.9700125"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.ARoundWithNoVerificationSumBlocksWithTheReasonToMeasure",
+      "outcome": "Passed",
+      "duration": "00:00:00.0293336"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.AnUnknownSessionAnswers404AndAnUnknownDelta400",
+      "outcome": "Passed",
+      "duration": "00:00:27.6980730"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.TheBaseCheckPassesWhenThePredictionReproducesTheMeasurement",
+      "outcome": "Passed",
+      "duration": "00:00:00.2443783"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.TheEvaluationComparesTheFourCandidatesOnTimbreSymmetryJunctionsAndChanges",
+      "outcome": "Passed",
+      "duration": "00:00:25.8236244"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.TheEvaluationSerialisesWithNoNaNOrInfinity",
+      "outcome": "Passed",
+      "duration": "00:00:22.1987213"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.TheRoutesAnswerTheSameUnderBothCultures",
+      "outcome": "Passed",
+      "duration": "00:00:51.4995229"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RefinementAcceptanceTests.TheSessionIsPersistedAppliedIntoMemoryBAndReturnedToA",
+      "outcome": "Passed",
+      "duration": "00:00:25.4049565"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.ABodyThatIsNotBase64OfFloat32SamplesIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0010604"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.AClosedRewIsReportedAsUnreachableAndNotAsAnError",
+      "outcome": "Passed",
+      "duration": "00:00:00.0184204"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.ACommandBodyCarriesItsParametersInTheShapeTheRewTakes",
+      "outcome": "Passed",
+      "duration": "00:00:00.0023195"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.AMeasurementTheRewDoesNotTypeIsProbedInsteadOfGuessed",
+      "outcome": "Passed",
+      "duration": "00:00:00.0011776"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.AMeasurementWithoutLoopbackIsRefusedBecauseItsT0HasNoMeaning",
+      "outcome": "Passed",
+      "duration": "00:00:00.0082482"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.AMinimumPhaseMeasurementIsRefusedBecauseItsArrivalIsGone",
+      "outcome": "Passed",
+      "duration": "00:00:00.0011156"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.APortNoSocketAcceptsFallsBackToTheRewsDefault",
+      "outcome": "Passed",
+      "duration": "00:00:00.0083063"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.APortugueseNoteIsNeverReadAsAMeasurementType(notes: \"Midbass porta esquerda — cortada em 80 Hz\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000025"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.APortugueseNoteIsNeverReadAsAMeasurementType(notes: \"porta aberta\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000028"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.APortugueseNoteIsNeverReadAsAMeasurementType(notes: \"porta-malas\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000738"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.APortugueseNoteIsNeverReadAsAMeasurementType(notes: \"sub cortada em 60 Hz, aberta\")",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000784"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.ARateThatIsNotAWholeNumberOfSamplesIsNotSilentlyRoundedIntoOne",
+      "outcome": "Passed",
+      "duration": "00:00:00.0003732"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.ARewWithoutASpecificationIsProbedByUseInsteadOfRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0149366"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.ARtaMeasurementIsRefusedAsAStatisticAndNeverAsAnImpulseResponse",
+      "outcome": "Passed",
+      "duration": "00:00:00.0078411"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.ASweepWithAPortugueseNoteIsListedAsAnImpulseResponseAndImports",
+      "outcome": "Passed",
+      "duration": "00:00:00.0007114"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.ATimeZeroOutsideTheBufferIsRefused",
+      "outcome": "Passed",
+      "duration": "00:00:00.0014439"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.AnEntryWithoutAUuidIsNotAMeasurementTheBridgeCanUse",
+      "outcome": "Passed",
+      "duration": "00:00:00.0046907"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.AnErrorStatusBecomesARefusalWithItsOwnCode",
+      "outcome": "Passed",
+      "duration": "00:00:00.0003698"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.AnIrPayloadWithoutTheTimeBaseIsRefusedInsteadOfPlacedAtZero",
+      "outcome": "Passed",
+      "duration": "00:00:00.0015076"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.AnUnreadableBodyIsRefusedAsSuch",
+      "outcome": "Passed",
+      "duration": "00:00:00.0019579"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.MeasurementsAreListedByUuidAndClassifiedByWhatTheyAre",
+      "outcome": "Passed",
+      "duration": "00:00:00.0245418"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheCallerCancellingStaysACancellationAndIsNotReportedAsARewFailure",
+      "outcome": "Passed",
+      "duration": "00:00:00.0096741"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheImpulseResponseIsReadWholeUnnormalisedAndOnItsOwnTimeBase",
+      "outcome": "Passed",
+      "duration": "00:00:00.0133116"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"Impulse response\", timing: null, expected: ImpulseResponse)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0001689"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"Log Swept Sine\", timing: null, expected: ImpulseResponse)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000015"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"RTA 1/12\", timing: null, expected: StatisticalMagnitude)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000028"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"RTA\", timing: null, expected: StatisticalMagnitude)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000009"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"Spectrum\", timing: null, expected: StatisticalMagnitude)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000015"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"Statistical average\", timing: null, expected: StatisticalMagnitude)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000017"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"Stepped measurement\", timing: null, expected: StatisticalMagnitude)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000040"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"Sweep\", timing: null, expected: ImpulseResponse)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000010"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: \"rta\", timing: null, expected: StatisticalMagnitude)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0321104"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: null, timing: \"Loopback\", expected: Unknown)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000014"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheMeasurementTypeIsReadByMeaning(rawKind: null, timing: null, expected: Unknown)",
+      "outcome": "Passed",
+      "duration": "00:00:00.0000013"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheRewArrayDecoderFollowsTheDocumentedBigEndianExample",
+      "outcome": "Passed",
+      "duration": "00:00:00.0006128"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheRewDisappearingMidOperationIsARefusalNotAnException",
+      "outcome": "Passed",
+      "duration": "00:00:00.0009647"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheUnwindowedUnnormalisedDataIsWhatTheBridgeAsksFor",
+      "outcome": "Passed",
+      "duration": "00:00:00.0031842"
+    },
+    {
+      "testName": "Resonalyze.Tests.Tuning.RewApiBridgeTests.TheVersionAndThePathsComeFromTheRewItself",
+      "outcome": "Passed",
+      "duration": "00:00:00.0077226"
+    }
+  ]
+}

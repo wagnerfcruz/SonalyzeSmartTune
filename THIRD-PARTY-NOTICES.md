@@ -51,6 +51,18 @@ The upstream Windows WinForms application (`DIMOSUS/Resonalyze`) additionally re
 
 ## 6. Method and Protocol Credits
 
+### Audited source revisions (T28)
+
+The traceability audit in [docs/T28-SKILL-TCC-COVERAGE.md](docs/T28-SKILL-TCC-COVERAGE.md)
+pins `ayukhno/autosound-tuning-skill` at `3eacb53e2becd6a2039d9a54941c94b3fc24c5d6`
+(MIT code; CC BY-SA 4.0 documentation) and `ayukhno/autosound-tcc` at
+`e0babdc4a954f5a3b4c82715c828de374f431541` (Apache-2.0; its Lucide assets have separate ISC notices).
+The TCC pins the skill at `a7966a0bc468abdfcf7a5ef907633571d35bda8d`; both audited skill trees
+pin their Resonalyze fork at `b0ce9fb685cfc7886d071c45c2b99a1c3b69eb48`. These are reference
+revisions, not a claim that those repositories or assets are bundled. T28 adds only path/object metadata
+and original traceability analysis; no third-party source, documentation text or asset is copied.
+The fork pin is distinct from SmartTune's DIMOSUS baseline recorded in section 1.
+
 Ideas, thresholds and procedures from the projects below were reimplemented in C# in `Resonalyze.Tuning` and the
 corresponding UI flows. No source file is copied, and documentation released under a share-alike licence is only
 paraphrased, never reproduced.
