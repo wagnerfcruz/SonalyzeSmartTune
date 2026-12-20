@@ -40,6 +40,9 @@ using Resonalyze.Tuning.Quality;
 /// <param name="DspExports">The DSP exports (T25), in the order they were made: the file, the synchronized sheet and
 /// the round-trip conference of each accepted revision that was exported. Null in a project written before the
 /// exports were recorded, which reads as none.</param>
+/// <param name="GuidedDecisions">The guided decisions (T30), in the order they were opened: the predictions taken
+/// before the presets were applied, the plan they justify, the control measurements and the verdict. Null in a project
+/// written before the decisions were recorded, which reads as none.</param>
 public sealed record ProjectDocument(
     int FormatVersion,
     string ProjectId,
@@ -59,7 +62,8 @@ public sealed record ProjectDocument(
     IReadOnlyList<Perceptual.PerceptualSessionDocument>? PerceptualSessions = null,
     IReadOnlyList<Refinement.RefinementSessionDocument>? RefinementSessions = null,
     Copilot.CopilotProjectState? Copilot = null,
-    IReadOnlyList<Export.DspExportRecord>? DspExports = null)
+    IReadOnlyList<Export.DspExportRecord>? DspExports = null,
+    IReadOnlyList<Review.GuidedDecisionRecord>? GuidedDecisions = null)
 {
     /// <summary>The project file format this version of SmartTune writes and reads.</summary>
     public const int CurrentFormatVersion = 1;
@@ -81,4 +85,8 @@ public sealed record ProjectDocument(
 
     /// <summary>The DSP exports, never null: a project without them reads as an empty list.</summary>
     public IReadOnlyList<Export.DspExportRecord> Exports => DspExports ?? Array.Empty<Export.DspExportRecord>();
+
+    /// <summary>The guided decisions (T30), never null: a project without them reads as an empty list.</summary>
+    public IReadOnlyList<Review.GuidedDecisionRecord> GuidedDecisionRecords =>
+        GuidedDecisions ?? Array.Empty<Review.GuidedDecisionRecord>();
 }

@@ -32,7 +32,98 @@ internal static class ProjectDocumentValidator
         ?? OptionalItems(project.PerceptualSessions, "perceptualSessions", Check)
         ?? OptionalItems(project.RefinementSessions, "refinementSessions", Check)
         ?? Optional(project.Copilot, "copilot", Check)
-        ?? OptionalItems(project.Exports, "dspExports", Check);
+        ?? OptionalItems(project.Exports, "dspExports", Check)
+        ?? OptionalItems(project.GuidedDecisions, "guidedDecisions", Check);
+
+    // A guided decision (T30): its own members, the predictions taken before the presets were applied, the plan, the
+    // control measurements and the verdict. The references to the project's rounds and versions, the uniqueness of the
+    // ids and the coherence of the verdict with the measurements belong to ProjectIntegrity and to the record's own
+    // FindProblem, which reads the decision as a whole.
+    private static string? Check(Review.GuidedDecisionRecord record, string path) =>
+        Present(record.Id, $"{path}.id")
+        ?? Present(record.RoundId, $"{path}.roundId")
+        ?? Present(record.ConfigVersionId, $"{path}.configVersionId")
+        ?? Present(record.CandidateKey, $"{path}.candidateKey")
+        ?? Finite(record.RepeatabilityDb, $"{path}.repeatabilityDb")
+        ?? Finite(record.RepeatabilityWidthOct, $"{path}.repeatabilityWidthOct")
+        ?? Required(record.Predictions, $"{path}.predictions", Check)
+        ?? Required(record.Plan, $"{path}.plan", Check)
+        ?? Items(record.Measurements, $"{path}.measurements", Check)
+        ?? Optional(record.Ab, $"{path}.ab", Check)
+        ?? Optional(record.Outcome, $"{path}.outcome", Check)
+        ?? Review.GuidedDecisionRecord.FindProblem(record);
+
+    private static string? Check(Review.GuidedPredictionSnapshot snapshot, string path) =>
+        Present(snapshot.ContractVersion, $"{path}.contractVersion")
+        ?? Present(snapshot.JunctionClassName, $"{path}.junctionClassName")
+        ?? Present(snapshot.ReviewStatus, $"{path}.reviewStatus")
+        ?? Items(snapshot.Positions, $"{path}.positions", Check)
+        ?? Items(snapshot.Candidates, $"{path}.candidates", Check);
+
+    private static string? Check(Review.GuidedPositionChoice choice, string path) =>
+        Present(choice.Position, $"{path}.position");
+
+    private static string? Check(Review.GuidedCandidatePrediction candidate, string path) =>
+        Present(candidate.Key, $"{path}.key")
+        ?? OptionalFinite(candidate.CSharpMarginOct, $"{path}.cSharpMarginOct")
+        ?? OptionalFinite(candidate.PythonMarginOct, $"{path}.pythonMarginOct")
+        ?? Items(candidate.Points, $"{path}.points", Check);
+
+    private static string? Check(Review.GuidedPointPrediction point, string path) =>
+        Present(point.Position, $"{path}.position")
+        ?? Present(point.PointId, $"{path}.pointId")
+        ?? Present(point.Side, $"{path}.side")
+        ?? OptionalFinite(point.CSharpWidthOct, $"{path}.cSharpWidthOct")
+        ?? OptionalFinite(point.PythonWidthOct, $"{path}.pythonWidthOct")
+        ?? OptionalFinite(point.CSharpLossDb, $"{path}.cSharpLossDb")
+        ?? OptionalFinite(point.PythonLossDb, $"{path}.pythonLossDb")
+        ?? OptionalFinite(point.CSharpDipDb, $"{path}.cSharpDipDb")
+        ?? OptionalFinite(point.PythonDipDb, $"{path}.pythonDipDb");
+
+    private static string? Check(Review.GuidedMeasurementPlan plan, string path) =>
+        (plan.Reason is null ? Missing($"{path}.reason") : null)
+        ?? Items(plan.DivergentPositions, $"{path}.divergentPositions", NoFurtherCheck)
+        ?? Items(plan.CandidateKeys, $"{path}.candidateKeys", NoFurtherCheck)
+        ?? Items(plan.Steps, $"{path}.steps", Check);
+
+    private static string? Check(Review.GuidedMeasurementStep step, string path) =>
+        Present(step.Id, $"{path}.id")
+        ?? Defined(step.Kind, $"{path}.kind")
+        ?? Defined(step.Way, $"{path}.way")
+        ?? Present(step.Position, $"{path}.position")
+        ?? Present(step.Description, $"{path}.description");
+
+    private static string? Check(Review.GuidedMeasurement measurement, string path) =>
+        Present(measurement.StepId, $"{path}.stepId")
+        ?? Defined(measurement.Kind, $"{path}.kind")
+        ?? Defined(measurement.Way, $"{path}.way")
+        ?? Present(measurement.Position, $"{path}.position")
+        ?? Finite(measurement.LevelDb, $"{path}.levelDb")
+        ?? OptionalFinite(measurement.WidthOct, $"{path}.widthOct")
+        ?? OptionalFinite(measurement.LossDb, $"{path}.lossDb")
+        ?? OptionalFinite(measurement.DipDb, $"{path}.dipDb");
+
+    private static string? Check(Review.GuidedAbResult ab, string path) =>
+        Finite(ab.LevelDifferenceDb, $"{path}.levelDifferenceDb")
+        ?? Finite(ab.ResidualDb, $"{path}.residualDb")
+        ?? (ab.Comparisons >= 0 ? null : $"o valor de {path}.comparisons precisa ser zero ou maior");
+
+    private static string? Check(Review.GuidedDecisionOutcome outcome, string path) =>
+        Defined(outcome.Verdict, $"{path}.verdict")
+        ?? Present(outcome.Explanation, $"{path}.explanation")
+        ?? OptionalDefined(outcome.CorrectEngine, $"{path}.correctEngine")
+        ?? OptionalDefined(outcome.ErringEngine, $"{path}.erringEngine")
+        ?? Defined(outcome.Cause, $"{path}.cause")
+        ?? Items(outcome.MissingSteps, $"{path}.missingSteps", NoFurtherCheck)
+        ?? Items(outcome.Readings, $"{path}.readings", Check);
+
+    private static string? Check(Review.GuidedMetricReading reading, string path) =>
+        Present(reading.Metric, $"{path}.metric")
+        ?? Defined(reading.Engine, $"{path}.engine")
+        ?? Finite(reading.Predicted, $"{path}.predicted")
+        ?? Finite(reading.Measured, $"{path}.measured")
+        ?? Finite(reading.Difference, $"{path}.difference")
+        ?? Finite(reading.Tolerance, $"{path}.tolerance");
 
     // A DSP export (T25): its own members, the revision's identity, every file's and the round-trip verdict's. The
     // references to the project's versions belong to ProjectIntegrity, which reads the whole project.
@@ -712,6 +803,11 @@ internal static class ProjectDocumentValidator
     private static string? Defined<TEnum>(TEnum value, string path)
         where TEnum : struct, Enum =>
         Enum.IsDefined(value) ? null : $"o valor de {path} não é válido";
+
+    // A nullable enum the model allows to be absent: null is "the engine did not read this", not a missing member.
+    private static string? OptionalDefined<TEnum>(TEnum? value, string path)
+        where TEnum : struct, Enum =>
+        value is not { } defined || Enum.IsDefined(defined) ? null : $"o valor de {path} não é válido";
 
     // JSON null is a value (a law nobody stated yet); only an element that holds nothing is missing.
     private static string? Defined(JsonElement value, string path) =>

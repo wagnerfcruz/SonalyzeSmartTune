@@ -205,6 +205,29 @@ internal static class ProjectIntegrity
             }
         }
 
+        // A guided decision (T30) refers to the project's round and version by id, and its own id must be unique: two
+        // decisions with the same id would be one record nobody could tell apart, and a decision whose round or version
+        // the project lost could not be re-read against the evidence it cites.
+        var guidedIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < project.GuidedDecisionRecords.Count; i++)
+        {
+            Review.GuidedDecisionRecord decision = project.GuidedDecisionRecords[i];
+            string? problem = AddId(guidedIds, decision.Id, At("guidedDecisions", i, "id"))
+                ?? Reference(
+                    roundIds.ContainsKey(decision.RoundId),
+                    At("guidedDecisions", i, "roundId"),
+                    "rodada de rounds")
+                ?? Reference(
+                    versionIds.Contains(decision.ConfigVersionId),
+                    At("guidedDecisions", i, "configVersionId"),
+                    "versão de configVersions")
+                ?? Review.GuidedDecisionRecord.FindProblem(decision);
+            if (problem is not null)
+            {
+                return At("guidedDecisions", i, problem);
+            }
+        }
+
         return null;
     }
 

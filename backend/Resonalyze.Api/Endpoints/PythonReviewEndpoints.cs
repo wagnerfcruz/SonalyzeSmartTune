@@ -158,16 +158,43 @@ public static class PythonReviewEndpoints
         PythonReviewRequest? request, WizardSessionState state)
     {
         ArgumentNullException.ThrowIfNull(state);
+        if (TryReview(request, state, out PythonReviewReport? report, out ProblemHttpResult? problem))
+        {
+            return TypedResults.Json(ToDto(report!), JsonOptions, statusCode: StatusCodes.Status200OK);
+        }
+
+        return problem!;
+    }
+
+    /// <summary>
+    /// The review itself, for a caller that needs the report rather than the DTO — the guided decision (T30) plans its
+    /// trial from the same two engines. False when the project cannot be served, with the problem to answer with.
+    /// </summary>
+    /// <param name="request">The review's request; null reads the current round and the project's own channels.</param>
+    /// <param name="state">The open project.</param>
+    /// <param name="report">The review's report, when it ran.</param>
+    /// <param name="problem">The refusal, when the project cannot be served.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="state"/> is null.</exception>
+    public static bool TryReview(
+        PythonReviewRequest? request,
+        WizardSessionState state,
+        out PythonReviewReport? report,
+        out ProblemHttpResult? problem)
+    {
+        ArgumentNullException.ThrowIfNull(state);
         request ??= new PythonReviewRequest();
+        report = null;
+        problem = null;
 
         // A non-positive timeout would reach WaitForExit as −1 (an infinite wait) or as a value below it (a thrown
         // exception): it is refused here, before the sweep and before the bench, with the reason in Portuguese.
         if (request.TimeoutMs is { } timeout && timeout <= 0)
         {
-            return ApiProblems.Create(
+            problem = ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Tempo limite inválido", InvalidRequestCode,
                 $"O tempo limite do revisor Python precisa ser positivo, em milissegundos; recebi " +
                 $"{timeout.ToString(System.Globalization.CultureInfo.InvariantCulture)} ms.");
+            return false;
         }
 
         WizardSessionSnapshot snapshot = state.GetSnapshot();
@@ -176,18 +203,20 @@ public static class PythonReviewEndpoints
         string? roundId = request.RoundId ?? project.Rounds.OrderBy(round => round.CreatedUtc).LastOrDefault()?.Id;
         if (string.IsNullOrWhiteSpace(roundId))
         {
-            return ApiProblems.Create(
+            problem = ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Sem rodada", InvalidRequestCode,
                 "O projeto ainda não tem nenhuma rodada de medição.");
+            return false;
         }
 
         ChannelSetup? sub = WizardEndpoints.ResolveChannel(
             project, request.SubChannelId, ChannelRole.Subwoofer, ChannelSide.Mono);
         if (sub is null)
         {
-            return ApiProblems.Create(
+            problem = ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Sem subwoofer", UnknownChannelCode,
                 "O projeto não tem um canal de subwoofer.");
+            return false;
         }
 
         ChannelSetup? left = WizardEndpoints.ResolveChannel(
@@ -196,9 +225,10 @@ public static class PythonReviewEndpoints
             project, request.RightMidbassChannelId, ChannelRole.Midbass, ChannelSide.Right);
         if (left is null || right is null)
         {
-            return ApiProblems.Create(
+            problem = ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Sem midbass", UnknownChannelCode,
                 "O projeto não tem os dois canais de midbass, esquerdo e direito.");
+            return false;
         }
 
         DeviceProfile profile = snapshot.Profile;
@@ -219,8 +249,9 @@ public static class PythonReviewEndpoints
             subPoints, leftPoints, rightPoints, left.ChannelId, right.ChannelId, refusals);
         if (incomplete is not null)
         {
-            return ApiProblems.Create(
+            problem = ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Capturas insuficientes", InvalidRequestCode, incomplete);
+            return false;
         }
 
         WizardEndpoints.BuiltSide leftBuilt = WizardEndpoints.PairCaptures(
@@ -231,7 +262,8 @@ public static class PythonReviewEndpoints
         {
             string detail = string.Join(" | ", leftBuilt.Refusals.Concat(rightBuilt.Refusals)
                 .Select(WizardEndpoints.DescribeRefusal));
-            return ApiProblems.Create(StatusCodes.Status400BadRequest, "Junção indisponível", RefusedSumCode, detail);
+            problem = ApiProblems.Create(StatusCodes.Status400BadRequest, "Junção indisponível", RefusedSumCode, detail);
+            return false;
         }
 
         string? versionId = project.ConfigVersionOfRound(roundId)?.Id;
@@ -286,9 +318,8 @@ public static class PythonReviewEndpoints
         }
 
         PythonReviewInput input = PythonReviewContract.Build(solveRequest, candidates);
-        PythonReviewReport report = PythonReview.Run(input, solveRequest, timeoutMs: request.TimeoutMs);
-
-        return TypedResults.Json(ToDto(report), JsonOptions, statusCode: StatusCodes.Status200OK);
+        report = PythonReview.Run(input, solveRequest, timeoutMs: request.TimeoutMs);
+        return true;
     }
 
     /// <summary>

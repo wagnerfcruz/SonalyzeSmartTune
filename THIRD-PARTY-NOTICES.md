@@ -184,6 +184,19 @@ C# code. The native flow never depends on it — a missing interpreter, a crash 
 | Report and tolerances (`Resonalyze.Tuning/Review/PythonReviewReport.cs`) | Written for this project (T29) | MIT (this project) | The two-stage comparison (the sum of the same adjustment first, the ordering of the same candidates second), the per-position result and the classification of a divergence as calculation or criterion. The tolerances are this project's own, stated once in `PythonReviewTolerances`. |
 | Python interpreter | The user's own installation (`python3`, or `SONALYZE_PYTHON`) | Not bundled | The bench is run as an external process; no interpreter, wheel, virtual environment or package is shipped with SmartTune. |
 
+## 14. Guided Decision Trial (T30)
+
+The guided measurement that decides between the candidates lives in `Resonalyze.Tuning/Review/GuidedDecision*.cs`. It
+adds **no third-party code and no third-party asset of any kind**: it reads the T29 report, the T18 verification's own
+leveler and predictor, and the project's own records, and it writes nothing but its own records and its own Portuguese
+text. Nothing is downloaded, embedded or copied at build time or at run time, and the endpoints run entirely in-process.
+
+| Material | Origin and version | Licence | What is used |
+|---------|--------------------|---------|--------------|
+| Guided decision domain (`Resonalyze.Tuning/Review/GuidedDecisionModels.cs`, `GuidedMeasurementPlanner.cs`, `GuidedDecisionEvaluator.cs`, `GuidedDecisionBenchmark.cs`) | Written for this project (T30) | MIT (this project) | The prediction snapshot taken before the presets are applied, the planner's two-part rule (the divergence must exceed the measured repeatability AND move the choice), the first trial's steps, the verdict's rules and the retained cases' aggregate. No third-party algorithm, table or text is reproduced. |
+| Reuse of T18 and T29 | This project's own code | MIT (this project) | The levelled A/B comes from `Resonalyze.Tuning/Verification/VariantLeveler.cs` and the measured sum from `VerificationService.cs` / `SumPredictor.cs`; the predictions come from `PythonReviewReport.cs`. The guided flow calls them and never re-implements a leveler, a predictor or a comparison. |
+| Endpoints (`Resonalyze.Api/Endpoints/GuidedDecisionEndpoints.cs`) | Written for this project (T30) | MIT (this project) | The HTTP surface: the plan, the decision, the consultation and the benchmark. The only dependency is ASP.NET Core's own `Microsoft.AspNetCore.Http`. |
+
 ## MIT License
 
 ```text

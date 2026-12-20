@@ -9,6 +9,7 @@ using Resonalyze.Tuning.Export;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
 using Resonalyze.Tuning.Refinement;
+using Resonalyze.Tuning.Review;
 
 namespace Resonalyze.Api.Services;
 
@@ -100,7 +101,8 @@ public sealed record WizardSessionSnapshot(
     IReadOnlyList<PerceptualSessionDocument>? PerceptualSessions = null,
     IReadOnlyList<RefinementSessionDocument>? RefinementSessions = null,
     CopilotProjectState? Copilot = null,
-    IReadOnlyList<DspExportRecord>? DspExports = null)
+    IReadOnlyList<DspExportRecord>? DspExports = null,
+    IReadOnlyList<GuidedDecisionRecord>? GuidedDecisions = null)
 {
     /// <summary>The MMM observations of the session, never null.</summary>
     public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
@@ -118,6 +120,10 @@ public sealed record WizardSessionSnapshot(
 
     /// <summary>The DSP exports (T25) of the session, never null.</summary>
     public IReadOnlyList<DspExportRecord> Exports => DspExports ?? Array.Empty<DspExportRecord>();
+
+    /// <summary>The guided decisions (T30) of the session, never null.</summary>
+    public IReadOnlyList<GuidedDecisionRecord> GuidedDecisionRecords =>
+        GuidedDecisions ?? Array.Empty<GuidedDecisionRecord>();
 }
 
 /// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
@@ -156,6 +162,7 @@ public sealed class WizardSessionState
     private IReadOnlyList<RefinementSessionDocument> refinementSessions = Array.Empty<RefinementSessionDocument>();
     private CopilotProjectState copilot = CopilotProjectState.Off;
     private IReadOnlyList<DspExportRecord> dspExports = Array.Empty<DspExportRecord>();
+    private IReadOnlyList<GuidedDecisionRecord> guidedDecisions = Array.Empty<GuidedDecisionRecord>();
 
     public WizardSessionState()
         : this(GlobalCaptureSession.Instance)
@@ -216,6 +223,7 @@ public sealed class WizardSessionState
             refinementSessions = Array.Empty<RefinementSessionDocument>();
             copilot = CopilotProjectState.Off;
             dspExports = Array.Empty<DspExportRecord>();
+            guidedDecisions = Array.Empty<GuidedDecisionRecord>();
             captureSession.ReplaceAll(Array.Empty<StoredMeasurementRecord>());
             return SnapshotCore();
         }
@@ -1310,6 +1318,180 @@ public sealed class WizardSessionState
             $"A exportação '{exportId}' não está no projeto aberto.");
     }
 
+    /// <summary>
+    /// Opens a guided decision (T30): the predictions taken BEFORE the presets were applied, the plan they justify and
+    /// the repeatability the plan was read with. The record's id must be new and its round and version must exist, so a
+    /// decision the project file would refuse never reaches the in-memory state.
+    /// </summary>
+    /// <param name="record">The decision to open, with its verdict still pending.</param>
+    /// <returns>The decision as it was stored.</returns>
+    /// <exception cref="GuidedDecisionRefusal">The decision cannot be stored; the code says why.</exception>
+    public GuidedDecisionRecord AddGuidedDecision(GuidedDecisionRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        gate.Wait();
+        try
+        {
+            if (guidedDecisions.Any(existing => string.Equals(existing.Id, record.Id, StringComparison.Ordinal)))
+            {
+                throw new GuidedDecisionRefusal(
+                    GuidedDecisionCodes.UnknownDecisionCode,
+                    $"Já existe uma decisão guiada com o identificador '{record.Id}'.");
+            }
+
+            if (record.Outcome is not null)
+            {
+                throw new GuidedDecisionRefusal(
+                    GuidedDecisionCodes.InvalidRecordCode,
+                    $"A decisão '{record.Id}' é aberta com o plano e as previsões: o veredito só é gravado ao decidir.");
+            }
+
+            if (!rounds.Any(round => string.Equals(round.Id, record.RoundId, StringComparison.Ordinal)))
+            {
+                throw new GuidedDecisionRefusal(
+                    GuidedDecisionCodes.InvalidRecordCode,
+                    $"A rodada '{record.RoundId}' da decisão guiada não existe no projeto.");
+            }
+
+            if (!configVersions.Any(version =>
+                    string.Equals(version.Id, record.ConfigVersionId, StringComparison.Ordinal)))
+            {
+                throw new GuidedDecisionRefusal(
+                    GuidedDecisionCodes.InvalidRecordCode,
+                    $"A versão de configuração '{record.ConfigVersionId}' da decisão guiada não existe no projeto.");
+            }
+
+            if (GuidedDecisionRecord.FindProblem(record) is { } problem)
+            {
+                throw new GuidedDecisionRefusal(GuidedDecisionCodes.InvalidRecordCode, problem);
+            }
+
+            GuidedDecisionRecord copied = CopyOf(record);
+            guidedDecisions = Array.AsReadOnly(guidedDecisions.Concat(new[] { copied }).ToArray());
+            return copied;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Attaches one control measurement to an open guided decision (T30). The step must be one of the plan's own, and a
+    /// finalized decision refuses further measurements: the first verdict is the one that stands.
+    /// </summary>
+    /// <param name="decisionId">The decision to attach the measurement to.</param>
+    /// <param name="measurement">The measurement.</param>
+    /// <returns>The decision with the measurement attached.</returns>
+    /// <exception cref="GuidedDecisionRefusal">The decision or the step does not exist, or the decision is finalized.</exception>
+    public GuidedDecisionRecord RecordGuidedMeasurement(string? decisionId, GuidedMeasurement measurement)
+    {
+        ArgumentNullException.ThrowIfNull(measurement);
+
+        gate.Wait();
+        try
+        {
+            int index = IndexOfGuidedDecision(decisionId);
+            GuidedDecisionRecord updated = guidedDecisions[index].WithMeasurement(measurement);
+            guidedDecisions = ReplaceGuidedDecision(index, updated);
+            return guidedDecisions[index];
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Writes the verdict of an open guided decision (T30). The verdict is evaluated from the record's own predictions,
+    /// plan and measurements, so a caller never types an outcome that contradicts the evidence it attached.
+    /// </summary>
+    /// <param name="decisionId">The decision to finalize.</param>
+    /// <param name="ab">The levelled A/B, when it was heard; null otherwise.</param>
+    /// <param name="nowUtc">When the verdict is written; the current UTC time when null.</param>
+    /// <returns>The finalized decision.</returns>
+    /// <exception cref="GuidedDecisionRefusal">The decision does not exist or already carries a verdict.</exception>
+    public GuidedDecisionRecord FinalizeGuidedDecision(
+        string? decisionId, GuidedAbResult? ab = null, DateTimeOffset? nowUtc = null)
+    {
+        gate.Wait();
+        try
+        {
+            int index = IndexOfGuidedDecision(decisionId);
+            GuidedDecisionRecord record = guidedDecisions[index];
+            if (record.IsFinalized)
+            {
+                throw new GuidedDecisionRefusal(
+                    GuidedDecisionCodes.AlreadyFinalizedCode,
+                    $"A decisão guiada '{record.Id}' já foi finalizada com o veredito {record.Verdict}.");
+            }
+
+            GuidedDecisionRecord withAb = ab is null ? record : record with { Ab = ab };
+            GuidedDecisionOutcome outcome = GuidedDecisionEvaluator.Evaluate(withAb);
+            GuidedDecisionRecord updated = withAb.WithOutcome(outcome, nowUtc);
+            guidedDecisions = ReplaceGuidedDecision(index, updated);
+            return guidedDecisions[index];
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>The guided decision named <paramref name="decisionId"/>; null when the project has none.</summary>
+    /// <param name="decisionId">The decision's id.</param>
+    public GuidedDecisionRecord? GuidedDecisionOf(string? decisionId)
+    {
+        gate.Wait();
+        try
+        {
+            return guidedDecisions.FirstOrDefault(decision =>
+                string.Equals(decision.Id, decisionId, StringComparison.Ordinal));
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private int IndexOfGuidedDecision(string? decisionId)
+    {
+        if (!string.IsNullOrWhiteSpace(decisionId))
+        {
+            for (int i = 0; i < guidedDecisions.Count; i++)
+            {
+                if (string.Equals(guidedDecisions[i].Id, decisionId, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+        }
+
+        throw new GuidedDecisionRefusal(
+            GuidedDecisionCodes.UnknownDecisionCode,
+            $"A decisão guiada '{decisionId}' não está no projeto aberto.");
+    }
+
+    private IReadOnlyList<GuidedDecisionRecord> ReplaceGuidedDecision(int index, GuidedDecisionRecord record)
+    {
+        GuidedDecisionRecord[] copy = guidedDecisions.ToArray();
+        copy[index] = record;
+        return Array.AsReadOnly(copy);
+    }
+
+    // The record's lists are copied, so the state never shares a mutable list with the caller.
+    private static GuidedDecisionRecord CopyOf(GuidedDecisionRecord record) => record with
+    {
+        Predictions = record.Predictions with
+        {
+            Positions = Array.AsReadOnly(record.Predictions.Positions.ToArray()),
+            Candidates = Array.AsReadOnly(record.Predictions.Candidates.ToArray())
+        },
+        Plan = record.Plan with { Steps = Array.AsReadOnly(record.Plan.Steps.ToArray()) },
+        Measurements = Array.AsReadOnly(record.Measurements.ToArray())
+    };
+
     private IReadOnlyList<DspExportRecord> ReplaceExport(int index, DspExportRecord record)
     {
         DspExportRecord[] copy = dspExports.ToArray();
@@ -1458,6 +1640,8 @@ public sealed class WizardSessionState
         IReadOnlyList<PerceptualSessionDocument> restoredSessions = Array.AsReadOnly(document.Sessions.ToArray());
         IReadOnlyList<RefinementSessionDocument> restoredRefinements = Array.AsReadOnly(document.Refinements.ToArray());
         IReadOnlyList<DspExportRecord> restoredExports = Array.AsReadOnly(document.Exports.ToArray());
+        IReadOnlyList<GuidedDecisionRecord> restoredDecisions =
+            Array.AsReadOnly(document.GuidedDecisionRecords.ToArray());
 
         captureSession.ReplaceAll(restoredCaptures);
 
@@ -1481,6 +1665,7 @@ public sealed class WizardSessionState
         refinementSessions = restoredRefinements;
         copilot = document.CopilotState;
         dspExports = restoredExports;
+        guidedDecisions = restoredDecisions;
 
         return new ProjectLoadResult(ProjectLoadStatus.Loaded, document);
     }
@@ -1510,7 +1695,8 @@ public sealed class WizardSessionState
             PerceptualSessions: perceptualSessions,
             RefinementSessions: refinementSessions,
             Copilot: copilot,
-            DspExports: dspExports);
+            DspExports: dspExports,
+            GuidedDecisions: guidedDecisions);
 
     private string ResolveProjectName(string? requestedName, string fallbackProjectId) =>
         !string.IsNullOrWhiteSpace(requestedName) ? requestedName.Trim()
@@ -1539,5 +1725,6 @@ public sealed class WizardSessionState
             PerceptualSessions: perceptualSessions,
             RefinementSessions: refinementSessions,
             Copilot: copilot,
-            DspExports: dspExports);
+            DspExports: dspExports,
+            GuidedDecisions: guidedDecisions);
 }
