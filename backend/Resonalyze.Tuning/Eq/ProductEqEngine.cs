@@ -44,6 +44,7 @@ public static class ProductEqEngine
     /// tolerance, so a bank that never lifts is not refused for rounding noise.
     /// </summary>
     private const double SkirtToleranceDb = 0.05;
+    private const double NumericalCeilingToleranceDb = 1e-6;
 
     /// <summary>The widest deviation a band may leave at its own centre, in dB, for the slot to be worth keeping.</summary>
     private const double KeepImprovementDb = 0.1;
@@ -196,7 +197,8 @@ public static class ProductEqEngine
         }
 
         // ---- Quantization: the numbers the device dials, and the cascade re-read from them ----
-        List<DeclaredPeqSlot> proposedSlots = Quantize(placed, lockedSlots, capabilities, grid, warnings);
+        double quantizedCeiling = capabilities.QuantizedBoostCeilingDb(ceiling);
+        List<DeclaredPeqSlot> proposedSlots = Quantize(placed, lockedSlots, capabilities, quantizedCeiling, grid, warnings);
         var proposedBank = proposedSlots.Count == 0
             ? DeclaredPeqBank.ConfirmedEmpty
             : DeclaredPeqBank.Known(proposedSlots);
@@ -204,7 +206,7 @@ public static class ProductEqEngine
         // The skirt check ran on the FITTED bands; quantization then rounds each gain to the device's step, and a step
         // rounded up can push the cascade past the mask it just satisfied. The check is therefore run AGAIN on the cascade
         // the device will actually play, and any band still over is reduced or dropped until the sum holds.
-        int quantizedRepairs = EnforceMaskOnBank(proposedSlots, lockedSlots, grid, boostAllowed, ceiling, capabilities);
+        int quantizedRepairs = EnforceMaskOnBank(proposedSlots, lockedSlots, grid, boostAllowed, quantizedCeiling, capabilities);
         if (quantizedRepairs > 0)
         {
             proposedBank = proposedSlots.Count == 0
@@ -658,9 +660,11 @@ public static class ProductEqEngine
 
                 // Where the mask forbids a boost the limit is zero; where it allows one it is the ceiling. The locked
                 // slots' own contribution is part of the sum, so a proposal is judged on the bank as a whole.
+                // On the quantized bank, numerical tolerance (not the acoustic skirt tolerance) guards the protection
+                // ceiling so a step rounded up by 0.04 dB never slips past the envelope.
                 double limit = boostAllowed[i] ? ceiling : 0.0;
                 double over = cascade[i] - limit;
-                if (over > excess + SkirtToleranceDb)
+                if (over > NumericalCeilingToleranceDb && over > excess + NumericalCeilingToleranceDb)
                 {
                     excess = over;
                     worstBin = i;
@@ -701,10 +705,14 @@ public static class ProductEqEngine
 
             // Rounded DOWN to the device's step, never to nearest: the band is being shrunk to get under the ceiling, and
             // a step rounded back up would leave the very breach this pass exists to remove.
-            double wanted = slot.GainDb - excess - SkirtToleranceDb;
+            double wanted = slot.GainDb - excess;
             double reduced = capabilities.BandGainStepDb > 0.0
-                ? Math.Floor(wanted / capabilities.BandGainStepDb) * capabilities.BandGainStepDb
+                ? Math.Floor((wanted / capabilities.BandGainStepDb) + 1e-9) * capabilities.BandGainStepDb
                 : wanted;
+            if (capabilities.BandGainStepDb > 0.0 && reduced >= slot.GainDb - 1e-9)
+            {
+                reduced = slot.GainDb - capabilities.BandGainStepDb;
+            }
 
             if (reduced <= 0.0)
             {
@@ -778,6 +786,7 @@ public static class ProductEqEngine
         List<PlacedBand> placed,
         IReadOnlyList<DeclaredPeqSlot> lockedSlots,
         ProductEqCapabilities capabilities,
+        double quantizedCeiling,
         IReadOnlyList<double> grid,
         List<string> warnings)
     {
@@ -809,7 +818,8 @@ public static class ProductEqEngine
             }
 
             double gain = QuantizeStep(band.Band.GainDb, capabilities.BandGainStepDb);
-            gain = Math.Clamp(gain, capabilities.BandGainMinDb, capabilities.BandGainMaxDb);
+            double maxPositiveGain = Math.Min(capabilities.BandGainMaxDb, Math.Max(0.0, quantizedCeiling));
+            gain = Math.Clamp(gain, capabilities.BandGainMinDb, maxPositiveGain);
             double frequency = capabilities.FrequencyStepHz > 0.0
                 ? QuantizeStep(band.Band.FrequencyHz, capabilities.FrequencyStepHz)
                 : band.Band.FrequencyHz;

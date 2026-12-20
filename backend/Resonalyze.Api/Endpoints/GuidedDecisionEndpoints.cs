@@ -472,22 +472,31 @@ public static class GuidedDecisionEndpoints
             }
 
             // The levels come from the T18 leveler, never from the request: the listening is only evidence when it was
-            // heard at equal loudness, and the residual is exactly what the profile's gain step left.
+            // heard at equal loudness, and the residual is exactly what the profile's gain step left. Both the current
+            // and discriminating candidates must be among the variants the leveler actually levelled.
+            var requiredAb = new List<string>(2);
+            if (!string.IsNullOrWhiteSpace(existing.CandidateKey))
+            {
+                requiredAb.Add(existing.CandidateKey);
+            }
+
+            if (!string.IsNullOrWhiteSpace(existing.Plan.DiscriminatingCandidateKey) &&
+                !requiredAb.Contains(existing.Plan.DiscriminatingCandidateKey, StringComparer.Ordinal))
+            {
+                requiredAb.Add(existing.Plan.DiscriminatingCandidateKey);
+            }
+
             ab = GuidedAbResult.FromLeveled(
                 LeveledVariants(state.GetSnapshot(), existing),
                 requestedAb.PreferredCandidateKey,
                 comparisons,
-                existing.Plan.CandidateKeys);
+                existing.Plan.CandidateKeys,
+                requiredAb);
         }
 
         try
         {
-            foreach (GuidedMeasurement measurement in measurements)
-            {
-                state.RecordGuidedMeasurement(existing.Id, measurement);
-            }
-
-            GuidedDecisionRecord finalized = state.FinalizeGuidedDecision(existing.Id, ab);
+            GuidedDecisionRecord finalized = state.DecideGuidedDecision(existing.Id, measurements, ab);
             return TypedResults.Json(ToDto(finalized), JsonOptions, statusCode: StatusCodes.Status200OK);
         }
         catch (GuidedDecisionRefusal refusal)

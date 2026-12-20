@@ -307,6 +307,48 @@ public static class DspRoundTripVerifier
                 "manual da folha, e o arquivo sozinho não comprova que ela foi aplicada."));
         }
 
+        // 2c. Active channel-level controls (delay, polarity, crossovers, phase rotation) do not travel in PEQ files:
+        //     the file alone cannot attest full channel equivalence while protection or polarity settings are absent.
+        if (Math.Abs(row.DelayMs) > 1e-4)
+        {
+            divergences.Add(new DspRoundTripDivergence(
+                DspDivergenceCodes.ChannelControlOmitted,
+                $"O delay de {PtBr.Number(row.DelayMs, 2)} ms do canal '{row.ChannelId}' não viaja no arquivo de EQ: " +
+                "é um campo manual da folha, e o arquivo sozinho não comprova que ele foi aplicado."));
+        }
+
+        if (row.Invert)
+        {
+            divergences.Add(new DspRoundTripDivergence(
+                DspDivergenceCodes.ChannelControlOmitted,
+                $"A inversão de polaridade (180°) do canal '{row.ChannelId}' não viaja no arquivo de EQ: é um campo " +
+                "manual da folha, e o arquivo sozinho não comprova que ela foi aplicada."));
+        }
+
+        if (row.HighPass is not null)
+        {
+            divergences.Add(new DspRoundTripDivergence(
+                DspDivergenceCodes.ChannelControlOmitted,
+                $"O high-pass de proteção do canal '{row.ChannelId}' não viaja no arquivo de EQ: é um campo manual " +
+                "da folha, e o arquivo sozinho não comprova que ele foi aplicado."));
+        }
+
+        if (row.LowPass is not null)
+        {
+            divergences.Add(new DspRoundTripDivergence(
+                DspDivergenceCodes.ChannelControlOmitted,
+                $"O low-pass do canal '{row.ChannelId}' não viaja no arquivo de EQ: é um campo manual da folha, e o " +
+                "arquivo sozinho não comprova que ele foi aplicado."));
+        }
+
+        if (row.RotationDegrees is { } rotation && Math.Abs(rotation) > 1e-4)
+        {
+            divergences.Add(new DspRoundTripDivergence(
+                DspDivergenceCodes.ChannelControlOmitted,
+                $"A rotação de fase de {PtBr.Number(rotation, 0)}° do canal '{row.ChannelId}' não viaja no arquivo " +
+                "de EQ: é um campo manual da folha, e o arquivo sozinho não comprova que ela foi aplicada."));
+        }
+
         // 3. The bank, band by band, inside the device's resolution.
         CompareBands(row, read, divergences);
 

@@ -163,4 +163,76 @@ public sealed record ProductEqCapabilities(
     /// <param name="channelId">The channel whose ceiling is read.</param>
     public double BoostCeilingDb(OperationalEnvelope? envelope, string channelId) =>
         BoostCeilingDb(envelope?.Channel(channelId));
+
+    /// <summary>
+    /// The boost ceiling quantized DOWN onto the device's gain step, so a positive ceiling such as +1.96 dB on a 0.1 dB
+    /// grid never rounds UP past protection (+2.0 dB).
+    /// </summary>
+    public double QuantizedBoostCeilingDb(double ceilingDb)
+    {
+        if (!double.IsFinite(ceilingDb))
+        {
+            return 0.0;
+        }
+
+        double clamped = Math.Min(ceilingDb, BandGainMaxDb);
+        if (clamped <= 0.0)
+        {
+            return 0.0;
+        }
+
+        if (BandGainStepDb > 0.0)
+        {
+            // Small epsilon guards exact multiples like 2.0 / 0.1 = 19.999999999999996 from flooring to 1.9.
+            return Math.Floor((clamped / BandGainStepDb) + 1e-9) * BandGainStepDb;
+        }
+
+        return clamped;
+    }
+
+    /// <summary>
+    /// Shared parameter validator for PEQ slots across manual editing (T22) and DSP export (T25): enforces the declared
+    /// frequency window [MinFrequencyHz, min(MaxFrequencyHz, NyquistHz)), the band gain range AND alignment to
+    /// <see cref="BandGainStepDb"/>, and a positive finite Q. Returns null when valid, or the refusal message in pt-BR.
+    /// </summary>
+    public string? FindSlotParameterProblem(
+        int slotNumber, double frequencyHz, double gainDb, double q, string channelId)
+    {
+        double maxAllowedHz = Math.Min(MaxFrequencyHz, NyquistHz);
+        if (!double.IsFinite(frequencyHz) ||
+            frequencyHz < MinFrequencyHz - 1e-9 ||
+            frequencyHz > maxAllowedHz + 1e-9 ||
+            frequencyHz >= NyquistHz)
+        {
+            return $"A frequência de {PtBr.Number(frequencyHz, 1)} Hz do slot {slotNumber} do canal '{channelId}' " +
+                   $"precisa ficar entre {PtBr.Number(MinFrequencyHz, 0)} Hz e {PtBr.Number(maxAllowedHz, 0)} Hz " +
+                   $"(abaixo de Nyquist em {PtBr.Number(NyquistHz, 0)} Hz).";
+        }
+
+        if (!double.IsFinite(gainDb) ||
+            gainDb < BandGainMinDb - 1e-9 ||
+            gainDb > BandGainMaxDb + 1e-9)
+        {
+            return $"O ganho de {PtBr.Number(gainDb, 2)} dB do slot {slotNumber} do canal '{channelId}' precisa " +
+                   $"ficar entre {PtBr.Number(BandGainMinDb, 1)} dB e {PtBr.Number(BandGainMaxDb, 1)} dB.";
+        }
+
+        if (BandGainStepDb > 0.0)
+        {
+            double nearest = Math.Round(gainDb / BandGainStepDb, MidpointRounding.AwayFromZero) * BandGainStepDb;
+            if (Math.Abs(gainDb - nearest) > 1e-4)
+            {
+                return $"O ganho de {PtBr.Number(gainDb, 2)} dB do slot {slotNumber} do canal '{channelId}' está fora " +
+                       $"do passo de {PtBr.Number(BandGainStepDb, 2)} dB do perfil.";
+            }
+        }
+
+        if (!double.IsFinite(q) || !(q > 0.0))
+        {
+            return $"O Q de {PtBr.Number(q, 3)} do slot {slotNumber} do canal '{channelId}' precisa ser um número " +
+                   "finito maior que zero.";
+        }
+
+        return null;
+    }
 }

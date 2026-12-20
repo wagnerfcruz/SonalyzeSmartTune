@@ -1,0 +1,334 @@
+using Microsoft.AspNetCore.Http.HttpResults;
+using Resonalyze.Api.Endpoints;
+using Resonalyze.Api.Services;
+using Resonalyze.Dsp;
+using Resonalyze.Tuning.Envelope;
+using Resonalyze.Tuning.Eq;
+using Resonalyze.Tuning.Export;
+using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Review;
+using Resonalyze.Tuning.Verification;
+using Xunit;
+
+namespace Resonalyze.Tests.Tuning;
+
+/// <summary>
+/// Regression tests for the 8 audit findings across T22, T25 and T30 (branch fix/phase2-3-hardening).
+/// </summary>
+public sealed class Phase23HardeningTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+    private static readonly DeviceProfile Steg = DeviceProfile.FromPreset("steg-ss-dsp12");
+
+    private static CarSetup SingleMidbassCar() => new(
+        ListeningPosition.Driver,
+        SteeringSide.Lhd,
+        Array.AsReadOnly(new[]
+        {
+            new ChannelSetup("mb-left", "Midbass L", 1, ChannelRole.Midbass, ChannelSide.Left, 70.0)
+        }));
+
+    private static ProjectDocument BaseProject(ChannelConfig channel) => new(
+        FormatVersion: ProjectDocument.CurrentFormatVersion,
+        ProjectId: "hardening-proj",
+        Name: "Hardening",
+        CreatedUtc: Now,
+        UpdatedUtc: Now,
+        Car: SingleMidbassCar(),
+        Profile: new ProfileState("steg-ss-dsp12", new Dictionary<string, FactState>(), null),
+        Target: null,
+        ConfigVersions: Array.AsReadOnly(new[]
+        {
+            new ConfigVersion("v0", 0, ConfigKind.Raw, Now, "Base", null, Array.AsReadOnly(new[] { channel }))
+        }),
+        Rounds: Array.AsReadOnly(new[]
+        {
+            new RoundDocument("r1", "v0", 48_000, CaptureSource.Native, Now)
+        }),
+        Captures: Array.Empty<CaptureDocument>(),
+        Variants: Array.Empty<VariantDocument>());
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // T22 — Finding #1: Boost ceiling quantized DOWN onto the device gain step
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void T22_QuantizedBoostCeilingFloorsOntoGainStep()
+    {
+        var capabilities = new ProductEqCapabilities(
+            SlotCount: 10,
+            AllowedTypes: new[] { PeqBandType.Peaking },
+            QConvention: PeqQConvention.Rbj,
+            BandGainStepDb: 0.1,
+            BandGainMinDb: -12.0,
+            BandGainMaxDb: 12.0,
+            FrequencyStepHz: 1.0,
+            ProcessorSampleRateHz: 48_000);
+
+        Assert.Equal(1.9, capabilities.QuantizedBoostCeilingDb(1.96), 9);
+        Assert.Equal(2.0, capabilities.QuantizedBoostCeilingDb(2.0), 9);
+        Assert.Equal(0.0, capabilities.QuantizedBoostCeilingDb(-1.0), 9);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // T22 — Finding #2 & #3: Manual EditBank enforces operational envelope + frequency range + gain step
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void T22_ManualEditBankRefusesBoostAboveEnvelopeAndOffGridSlot()
+    {
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        var channel = new ChannelConfig(
+            "mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+            PeqBank: DeclaredPeqBank.ConfirmedEmpty);
+        state.LoadDocument(BaseProject(channel));
+
+        // Declare an operational envelope with a +2.0 dB nominal ceiling on mb-left.
+        var map = new GainStageMap(
+            new SourceStage("HU"),
+            Array.Empty<DspInputStage>(),
+            Array.Empty<DspOutputStage>(),
+            new[] { new AmplifierStage("amp-1", "Amp Front", "mb-left", MaxGainDb: 2.0) },
+            new[] { new DriverStage("mb-left", "Midbass L") },
+            Array.Empty<GainControl>());
+        state.SetEnvelopeMap(map);
+
+        // 1) +8 dB violates the +2 dB envelope even though the profile allows +12 dB.
+        var overEnvelope = ProductEqEndpoints.EditBank(
+            "mb-left",
+            new ProductEqEditRequest(new[] { new ProductEqSlotEdit(1, "Peaking", 100.0, 8.0, 1.0) }),
+            state);
+        Assert.IsType<ProblemHttpResult>(overEnvelope.Result);
+        Assert.Empty(state.GetSnapshot().CurrentConfigVersion!.Channels[0].PeqBank.Slots);
+
+        // 2) 22000 Hz (> 20000 Hz MaxFrequencyHz) and -2.04 dB (off 0.1 dB step) are both refused.
+        var overFreq = ProductEqEndpoints.EditBank(
+            "mb-left",
+            new ProductEqEditRequest(new[] { new ProductEqSlotEdit(1, "Peaking", 22_000.0, -2.0, 1.0) }),
+            state);
+        Assert.IsType<ProblemHttpResult>(overFreq.Result);
+
+        var offStep = ProductEqEndpoints.EditBank(
+            "mb-left",
+            new ProductEqEditRequest(new[] { new ProductEqSlotEdit(1, "Peaking", 100.0, -2.04, 1.0) }),
+            state);
+        Assert.IsType<ProblemHttpResult>(offStep.Result);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // T25 — Finding #4 & #5: Off-grid delay refusal + round-trip never Equivalent with omitted polarity/HPF
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void T25_ExporterRefusesOffGridDelayAndOffGridPeqSlot()
+    {
+        CarSetup car = SingleMidbassCar();
+        IEqProfileFormat format = DspExporter.Format("equalizer-apo");
+
+        // Delay 0.149 ms on a 0.01 ms grid is off-grid and must be refused instead of silently truncated.
+        var offDelayVersion = new ConfigVersion(
+            "v1", 1, ConfigKind.Manual, Now, "OffDelay", null,
+            Array.AsReadOnly(new[]
+            {
+                new ChannelConfig("mb-left", 0.149, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                    PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+            }));
+
+        DspExportRefusal delayEx = Assert.Throws<DspExportRefusal>(() =>
+            DspExporter.Export(offDelayVersion, Steg, car, format));
+        Assert.Equal(DspExportCodes.OffGridCode, delayEx.Code);
+
+        // Off-step PEQ gain (-2.04 dB) must also be refused by the shared validator.
+        var offPeqVersion = new ConfigVersion(
+            "v2", 2, ConfigKind.Manual, Now, "OffPeq", null,
+            Array.AsReadOnly(new[]
+            {
+                new ChannelConfig("mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                    PeqBank: DeclaredPeqBank.Known(new[]
+                    {
+                        new DeclaredPeqSlot(1, PeqBandType.Peaking, 100.0, -2.04, 1.0, Steg.QConvention, false, "manual")
+                    }))
+            }));
+
+        DspExportRefusal peqEx = Assert.Throws<DspExportRefusal>(() =>
+            DspExporter.Export(offPeqVersion, Steg, car, format));
+        Assert.Equal(DspExportCodes.OffGridCode, peqEx.Code);
+    }
+
+    [Fact]
+    public void T25_RoundTripIsNeverEquivalentWhenPolarityOrHighPassIsOmitted()
+    {
+        CarSetup car = SingleMidbassCar();
+        IEqProfileFormat format = DspExporter.Format("equalizer-apo");
+        ProductEqCapabilities capabilities = ProductEqCapabilities.FromProfile(Steg);
+
+        var version = new ConfigVersion(
+            "v1", 1, ConfigKind.Manual, Now, "Protected", null,
+            Array.AsReadOnly(new[]
+            {
+                new ChannelConfig(
+                    "mb-left",
+                    0.0,
+                    Invert: true,
+                    0.0,
+                    HighPass: new FilterSetting(FilterFamily.LinkwitzRiley, 24.0, 80.0),
+                    LowPass: null,
+                    RotationDegrees: null,
+                    AllPass: null,
+                    FiltersDeclared: true,
+                    PeqBank: DeclaredPeqBank.Known(new[]
+                    {
+                        new DeclaredPeqSlot(1, PeqBandType.Peaking, 100.0, -3.0, 1.0, Steg.QConvention, false, "manual")
+                    }))
+            }));
+
+        DspExportPackage package = DspExporter.Export(version, Steg, car, format);
+        string content = package.Files.Single(file => file.ChannelId == "mb-left").Content;
+
+        DspRoundTripResult result = DspRoundTripVerifier.Verify(
+            package, format, content, "mb-left", Steg, capabilities);
+
+        Assert.Equal(DspRoundTripVerdict.Divergent, result.Verdict);
+        Assert.Contains(result.Divergences, d => d.Code == DspDivergenceCodes.ChannelControlOmitted);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // T30 — Finding #6: Unlevelled preferred candidate cannot be conclusive
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void T30_AbPreferenceForCandidateNotLevelledByT18IsNotConclusive()
+    {
+        AbVariant[] levelledOnlyAAndB =
+        {
+            new("a", "Candidato A", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("b", "Candidato B", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelledOnlyAAndB,
+            preferredCandidateKey: "c",
+            comparisons: 3,
+            candidateKeys: new[] { "a", "b", "c" },
+            requiredCandidateKeys: new[] { "a", "c" });
+
+        Assert.False(ab.PairLevelled);
+        Assert.False(ab.IsConclusive);
+        Assert.Contains("efetivamente niveladas", ab.InconclusiveReason!, StringComparison.Ordinal);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // T30 — Finding #7: Planner selects the point where the engines actually diverge (p1, not p5)
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void T30_PlannerSelectsDiscriminatingPointWhenP5HasZeroDivergence()
+    {
+        var candA = new PythonReviewCandidateComparison(
+            "a",
+            Array.Empty<PythonReviewMetricComparison>(),
+            new[]
+            {
+                new PythonReviewPointComparison("central", "p1", "left", new[]
+                {
+                    new PythonReviewMetricComparison("widthOct", 0.5, 0.5, 0.0, 0.05, true)
+                }),
+                new PythonReviewPointComparison("central", "p5", "left", new[]
+                {
+                    new PythonReviewMetricComparison("widthOct", 0.5, 0.5, 0.0, 0.05, true)
+                })
+            });
+
+        var candB = new PythonReviewCandidateComparison(
+            "b",
+            Array.Empty<PythonReviewMetricComparison>(),
+            new[]
+            {
+                new PythonReviewPointComparison("central", "p1", "left", new[]
+                {
+                    new PythonReviewMetricComparison("widthOct", 0.2, 0.8, 0.6, 0.05, false)
+                }),
+                new PythonReviewPointComparison("central", "p5", "left", new[]
+                {
+                    new PythonReviewMetricComparison("widthOct", 0.9, 0.9, 0.0, 0.05, true)
+                })
+            });
+
+        var report = new PythonReviewReport(
+            PythonReviewStatus.Ok,
+            "1.0",
+            "grave",
+            Message: null,
+            PythonReviewDivergenceKind.Calculation,
+            new[] { candA, candB },
+            new PythonReviewCriterionComparison("a", "b", Agrees: false, Reason: "Diverge"),
+            new[] { new PythonReviewPositionResult("central", "a", "b", Agrees: false) });
+
+        GuidedMeasurementPlan plan = GuidedMeasurementPlanner.Plan(
+            report, repeatabilityDb: 0.5, repeatabilityWidthOct: 0.1, currentCandidateKey: "a");
+
+        Assert.True(plan.TrialNeeded);
+        Assert.Contains(plan.Steps, step =>
+            step.Kind == GuidedTrialKind.Sum &&
+            step.Position == "central" &&
+            step.PointId == "p1");
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // T30 — Finding #8: Atomic DecideGuidedDecision prevents concurrent measurement interleaving
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task T30_ConcurrentDecideCallsNeverInterleaveMeasurements()
+    {
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        var channel = new ChannelConfig(
+            "mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+            PeqBank: DeclaredPeqBank.ConfirmedEmpty);
+        state.LoadDocument(BaseProject(channel));
+
+        var predictions = new GuidedPredictionSnapshot(
+            Now, "1.0", "outro", "Ok", null, "Calculation", "a", "b", "a",
+            new[] { new GuidedPositionChoice("central", "a", "b", false) },
+            new[]
+            {
+                new GuidedCandidatePrediction("b", null, null, new[]
+                {
+                    new GuidedPointPrediction("central", "p1", "left", null, null, 2.0, 5.0, null, null)
+                })
+            });
+        var step = new GuidedMeasurementStep(
+            "soma-central", GuidedTrialKind.Sum, GuidedWay.Sum, "central", "p1", "b", "Medir soma", Required: true);
+        var plan = new GuidedMeasurementPlan(
+            true, "Diverge", new[] { "central" }, new[] { "a", "b" }, new[] { step }, "b", false);
+        var record = new GuidedDecisionRecord(
+            "d1", "r1", "v0", "a", Now, null, 0.1, 0.1,
+            predictions, plan, Array.Empty<GuidedMeasurement>(), null, null);
+        state.AddGuidedDecision(record);
+
+        var m1 = new GuidedMeasurement("soma-central", GuidedTrialKind.Sum, GuidedWay.Sum, "central", "b", 80.0, LossDb: 2.0);
+        var m2 = new GuidedMeasurement("soma-central", GuidedTrialKind.Sum, GuidedWay.Sum, "central", "b", 80.0, LossDb: 5.0);
+
+        Task<(GuidedDecisionRecord? Record, string? Error)> t1 = Task.Run(() =>
+        {
+            try { return (state.DecideGuidedDecision("d1", new[] { m1 }), (string?)null); }
+            catch (GuidedDecisionRefusal ex) { return ((GuidedDecisionRecord?)null, ex.Code); }
+        });
+        Task<(GuidedDecisionRecord? Record, string? Error)> t2 = Task.Run(() =>
+        {
+            try { return (state.DecideGuidedDecision("d1", new[] { m2 }), (string?)null); }
+            catch (GuidedDecisionRefusal ex) { return ((GuidedDecisionRecord?)null, ex.Code); }
+        });
+
+        var results = await Task.WhenAll(t1, t2);
+        var winner = Assert.Single(results, r => r.Record is not null).Record!;
+        var loser = Assert.Single(results, r => r.Error is not null);
+
+        Assert.Equal(GuidedDecisionCodes.AlreadyFinalizedCode, loser.Error);
+        Assert.Single(winner.Measurements);
+        double measuredLoss = winner.Measurements[0].LossDb!.Value;
+        GuidedEngine expectedCorrect = Math.Abs(measuredLoss - 2.0) < 1e-6 ? GuidedEngine.CSharp : GuidedEngine.Python;
+        Assert.Equal(expectedCorrect, winner.Outcome!.CorrectEngine);
+    }
+}

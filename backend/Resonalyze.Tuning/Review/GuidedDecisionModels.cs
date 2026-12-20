@@ -396,7 +396,8 @@ public sealed record GuidedAbResult(
     double ResidualDb,
     int Comparisons,
     int LevelledVariants = 0,
-    bool Clamped = false)
+    bool Clamped = false,
+    bool PairLevelled = true)
 {
     /// <summary>The fewest switches an A/B needs before it is read at all (T30).</summary>
     public const int MinimumComparisons = 3;
@@ -409,13 +410,15 @@ public sealed record GuidedAbResult(
 
     /// <summary>
     /// True when the listening can decide: a preference was heard, enough switches were heard, at least two variants were
-    /// levelled without the cut being clamped, and both the levelled level difference and the residual the trim left stay
-    /// inside <see cref="LoudnessToleranceDb"/>. A preference heard over an unequal level is not evidence.
+    /// levelled including the compared pair without the cut being clamped, and both the levelled level difference and the
+    /// residual the trim left stay inside <see cref="LoudnessToleranceDb"/>. A preference heard over an unequal level is
+    /// not evidence.
     /// </summary>
     public bool IsConclusive =>
         PreferredCandidateKey is not null &&
         Comparisons >= MinimumComparisons &&
         LevelledVariants >= 2 &&
+        PairLevelled &&
         !Clamped &&
         double.IsFinite(LevelDifferenceDb) &&
         double.IsFinite(ResidualDb) &&
@@ -444,6 +447,11 @@ public sealed record GuidedAbResult(
             if (LevelledVariants < 2)
             {
                 return "não houve nivelamento válido: são precisas ao menos duas variantes niveladas";
+            }
+
+            if (!PairLevelled)
+            {
+                return "os candidatos comparados na escuta não estavam entre as variantes efetivamente niveladas";
             }
 
             if (Clamped)
@@ -489,7 +497,8 @@ public sealed record GuidedAbResult(
         IReadOnlyList<AbVariant> variants,
         string? preferredCandidateKey,
         int comparisons,
-        IReadOnlyList<string> candidateKeys)
+        IReadOnlyList<string> candidateKeys,
+        IReadOnlyList<string>? requiredCandidateKeys = null)
     {
         ArgumentNullException.ThrowIfNull(variants);
         ArgumentNullException.ThrowIfNull(candidateKeys);
@@ -502,11 +511,16 @@ public sealed record GuidedAbResult(
         double reference = variants.Count > 0
             ? variants.Min(variant => variant.LevelledLevelDb)
             : 0.0;
+        var levelledIds = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < variants.Count; i++)
         {
             difference = Math.Max(difference, Math.Abs(variants[i].LevelledLevelDb - reference));
             residual = Math.Max(residual, Math.Abs(variants[i].ResidualDb));
             clamped |= variants[i].Clamped;
+            if (!string.IsNullOrWhiteSpace(variants[i].VariantId))
+            {
+                levelledIds.Add(variants[i].VariantId);
+            }
         }
 
         string? preferred = string.IsNullOrWhiteSpace(preferredCandidateKey)
@@ -514,7 +528,13 @@ public sealed record GuidedAbResult(
             : candidateKeys.FirstOrDefault(key =>
                 string.Equals(key, preferredCandidateKey, StringComparison.Ordinal));
 
-        return new GuidedAbResult(preferred, difference, residual, comparisons, variants.Count, clamped);
+        bool preferredLevelled = preferred is not null && levelledIds.Contains(preferred);
+        bool requiredLevelled = requiredCandidateKeys is null || requiredCandidateKeys.Count == 0
+            ? preferredLevelled
+            : requiredCandidateKeys.All(key => levelledIds.Contains(key));
+        bool pairLevelled = variants.Count >= 2 && preferredLevelled && requiredLevelled;
+
+        return new GuidedAbResult(preferred, difference, residual, comparisons, variants.Count, clamped, pairLevelled);
     }
 }
 

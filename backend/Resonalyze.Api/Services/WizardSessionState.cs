@@ -1439,6 +1439,48 @@ public sealed class WizardSessionState
         }
     }
 
+    /// <summary>
+    /// Atomically attaches all control measurements and finalizes an open guided decision (T30) under a single gate
+    /// acquisition, so concurrent decide requests never interleave measurements before writing the verdict.
+    /// </summary>
+    public GuidedDecisionRecord DecideGuidedDecision(
+        string? decisionId,
+        IReadOnlyList<GuidedMeasurement> measurements,
+        GuidedAbResult? ab = null,
+        DateTimeOffset? nowUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(measurements);
+
+        gate.Wait();
+        try
+        {
+            int index = IndexOfGuidedDecision(decisionId);
+            GuidedDecisionRecord record = guidedDecisions[index];
+            if (record.IsFinalized)
+            {
+                throw new GuidedDecisionRefusal(
+                    GuidedDecisionCodes.AlreadyFinalizedCode,
+                    $"A decisão guiada '{record.Id}' já foi finalizada com o veredito {record.Verdict}.");
+            }
+
+            GuidedDecisionRecord current = record;
+            foreach (GuidedMeasurement measurement in measurements)
+            {
+                current = current.WithMeasurement(measurement);
+            }
+
+            GuidedDecisionRecord withAb = ab is null ? current : current with { Ab = ab };
+            GuidedDecisionOutcome outcome = GuidedDecisionEvaluator.Evaluate(withAb);
+            GuidedDecisionRecord updated = withAb.WithOutcome(outcome, nowUtc);
+            guidedDecisions = ReplaceGuidedDecision(index, updated);
+            return guidedDecisions[index];
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>The guided decision named <paramref name="decisionId"/>; null when the project has none.</summary>
     /// <param name="decisionId">The decision's id.</param>
     public GuidedDecisionRecord? GuidedDecisionOf(string? decisionId)

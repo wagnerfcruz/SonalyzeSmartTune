@@ -242,6 +242,59 @@ public static class GuidedMeasurementPlanner
         return first;
     }
 
+    /// <summary>
+    /// The point in <paramref name="position"/> where the two engines diverge the most for
+    /// <paramref name="discriminating"/> (falling back to all candidates in that position, then
+    /// <see cref="BenchPointOf"/>).
+    /// </summary>
+    public static string? DiscriminatingPointOf(
+        PythonReviewReport report, string position, string? discriminating)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+
+        string? bestPoint = null;
+        double bestScore = 0.0;
+
+        void ScanCandidate(PythonReviewCandidateComparison candidate)
+        {
+            foreach (PythonReviewPointComparison point in candidate.Points)
+            {
+                if (!string.Equals(point.Position, position, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                double score = Math.Max(DifferenceOf(point, "widthOct"), DifferenceOf(point, "lossDb"));
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestPoint = point.PointId;
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(discriminating))
+        {
+            foreach (PythonReviewCandidateComparison candidate in report.Calculation)
+            {
+                if (string.Equals(candidate.Key, discriminating, StringComparison.Ordinal))
+                {
+                    ScanCandidate(candidate);
+                }
+            }
+        }
+
+        if (bestPoint is null)
+        {
+            foreach (PythonReviewCandidateComparison candidate in report.Calculation)
+            {
+                ScanCandidate(candidate);
+            }
+        }
+
+        return bestPoint ?? BenchPointOf(report, position);
+    }
+
     private static GuidedMeasurementPlan NoTrial(string reason, List<string> keys, string? current) =>
         new(
             TrialNeeded: false,
@@ -331,17 +384,21 @@ public static class GuidedMeasurementPlanner
             }
         }
 
-        // One sum per divergent position: the point where the engines predict different results is exactly the point
-        // that decides between them.
+        // One sum per divergent position: select the point where the engines actually diverge for the discriminating
+        // candidate. If the bass first trial already measured that exact point at the bench, do not duplicate it; if
+        // the divergence lives at another point (e.g. p1 while bench is p5), keep both so the trial separates them.
         foreach (string position in divergent)
         {
-            if (string.Equals(position, "central", StringComparison.Ordinal) && bass && bench is not null)
+            string? point = criterion
+                ? BenchPointOf(report, position)
+                : DiscriminatingPointOf(report, position, discriminating);
+            if (point is null)
             {
                 continue;
             }
 
-            string? point = BenchPointOf(report, position);
-            if (point is null)
+            if (string.Equals(position, "central", StringComparison.Ordinal) && bass && bench is not null &&
+                string.Equals(point, bench, StringComparison.Ordinal))
             {
                 continue;
             }

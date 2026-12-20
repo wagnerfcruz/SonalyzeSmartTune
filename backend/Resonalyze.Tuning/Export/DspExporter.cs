@@ -125,6 +125,10 @@ public static class DspDivergenceCodes
     /// travel in the file: it is a manual field of the sheet.</summary>
     public const string FilterOmitted = "FILTER_OMITTED";
 
+    /// <summary>An active channel-level control (polarity, high-pass, low-pass, delay or phase rotation) does not
+    /// travel in the PEQ file: the file alone cannot attest full channel equivalence.</summary>
+    public const string ChannelControlOmitted = "CHANNEL_CONTROL_OMITTED";
+
     /// <summary>The cascade's magnitude moved past the tolerance the device's resolution allows.</summary>
     public const string ResponseDivergent = "RESPONSE_DIVERGENT";
 }
@@ -714,10 +718,28 @@ public static class DspExporter
     private static void ValidateChannel(ChannelConfig channel, DeviceProfile profile, string channelId)
     {
         DeviceGrid grid = profile.Grid;
-        GridResult<int> delay = grid.CheckDelayTicks(grid.ToDelayTicks(channel.DelayMs), channelId);
+        if (!double.IsFinite(channel.DelayMs) || channel.DelayMs < -1e-9)
+        {
+            throw new DspExportRefusal(
+                DspExportCodes.OffGridCode,
+                $"O delay de {PtBr.Number(channel.DelayMs, 3)} ms do canal '{channelId}' precisa ser finito e não negativo.");
+        }
+
+        int delayTicks = grid.ToDelayTicks(channel.DelayMs);
+        GridResult<int> delay = grid.CheckDelayTicks(delayTicks, channelId);
         if (!delay.IsAccepted)
         {
             throw new DspExportRefusal(DspExportCodes.OffGridCode, delay.Message!);
+        }
+
+        double quantizedDelayMs = grid.DelayMs(delayTicks);
+        if (Math.Abs(channel.DelayMs - quantizedDelayMs) > 1e-4)
+        {
+            throw new DspExportRefusal(
+                DspExportCodes.OffGridCode,
+                $"O delay de {PtBr.Number(channel.DelayMs, 3)} ms do canal '{channelId}' está fora da grade de " +
+                $"{PtBr.Number(grid.DelayStepMs, 3)} ms do perfil (o passo mais próximo seria " +
+                $"{PtBr.Number(quantizedDelayMs, 3)} ms).");
         }
 
         GridResult<double> gain = grid.CheckGainDb(channel.GainDb, channelId);
@@ -764,32 +786,10 @@ public static class DspExporter
                     $"O perfil deste processador não realiza bandas do tipo {slot.Type} no canal '{channelId}'.");
             }
 
-            if (!double.IsFinite(slot.FrequencyHz) || !(slot.FrequencyHz > 0.0) ||
-                slot.FrequencyHz >= capabilities.NyquistHz)
+            if (capabilities.FindSlotParameterProblem(
+                    slot.Slot, slot.FrequencyHz, slot.GainDb, slot.Q, channelId) is { } slotProblem)
             {
-                throw new DspExportRefusal(
-                    DspExportCodes.OffGridCode,
-                    $"A frequência de {PtBr.Number(slot.FrequencyHz, 1)} Hz do slot {slot.Slot} do canal '{channelId}' " +
-                    $"precisa ficar acima de 0 Hz e abaixo de {PtBr.Number(capabilities.NyquistHz, 0)} Hz.");
-            }
-
-            if (!double.IsFinite(slot.GainDb) ||
-                slot.GainDb < capabilities.BandGainMinDb - 1e-9 ||
-                slot.GainDb > capabilities.BandGainMaxDb + 1e-9)
-            {
-                throw new DspExportRefusal(
-                    DspExportCodes.OffGridCode,
-                    $"O ganho de {PtBr.Number(slot.GainDb, 2)} dB do slot {slot.Slot} do canal '{channelId}' precisa " +
-                    $"ficar entre {PtBr.Number(capabilities.BandGainMinDb, 1)} dB e " +
-                    $"{PtBr.Number(capabilities.BandGainMaxDb, 1)} dB.");
-            }
-
-            if (!double.IsFinite(slot.Q) || !(slot.Q > 0.0))
-            {
-                throw new DspExportRefusal(
-                    DspExportCodes.OffGridCode,
-                    $"O Q de {PtBr.Number(slot.Q, 3)} do slot {slot.Slot} do canal '{channelId}' precisa ser um número " +
-                    "finito maior que zero.");
+                throw new DspExportRefusal(DspExportCodes.OffGridCode, slotProblem);
             }
         }
     }

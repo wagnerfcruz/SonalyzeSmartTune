@@ -333,30 +333,11 @@ public static class ProductEqEndpoints
                     $"O slot {edit.Slot} do canal '{channelId}' está fora dos {capabilities.SlotCount} slots do perfil.");
             }
 
-            if (!double.IsFinite(edit.FrequencyHz) || !(edit.FrequencyHz > 0.0) ||
-                edit.FrequencyHz >= capabilities.NyquistHz)
+            if (capabilities.FindSlotParameterProblem(
+                    edit.Slot, edit.FrequencyHz, edit.GainDb, edit.Q, channelId) is { } paramProblem)
             {
                 return ApiProblems.Create(
-                    StatusCodes.Status400BadRequest, "Frequência fora da grade", InvalidBankCode,
-                    $"A frequência de {PtBr.Number(edit.FrequencyHz, 1)} Hz do slot {edit.Slot} precisa ficar acima de " +
-                    $"0 Hz e abaixo de {PtBr.Number(capabilities.NyquistHz, 0)} Hz.");
-            }
-
-            if (!double.IsFinite(edit.GainDb) ||
-                edit.GainDb < capabilities.BandGainMinDb - 1e-9 ||
-                edit.GainDb > capabilities.BandGainMaxDb + 1e-9)
-            {
-                return ApiProblems.Create(
-                    StatusCodes.Status400BadRequest, "Ganho fora da grade", InvalidBankCode,
-                    $"O ganho de {PtBr.Number(edit.GainDb, 2)} dB do slot {edit.Slot} precisa ficar entre " +
-                    $"{PtBr.Number(capabilities.BandGainMinDb, 1)} dB e {PtBr.Number(capabilities.BandGainMaxDb, 1)} dB.");
-            }
-
-            if (!double.IsFinite(edit.Q) || !(edit.Q > 0.0))
-            {
-                return ApiProblems.Create(
-                    StatusCodes.Status400BadRequest, "Q inválido", InvalidBankCode,
-                    $"O Q de {PtBr.Number(edit.Q, 3)} do slot {edit.Slot} precisa ser um número finito maior que zero.");
+                    StatusCodes.Status400BadRequest, "Parâmetro fora da grade", InvalidBankCode, paramProblem);
             }
 
             if (!capabilities.Accepts(type))
@@ -386,6 +367,36 @@ public static class ProductEqEndpoints
                 StatusCodes.Status400BadRequest, "Banco inválido", InvalidBankCode, bankProblem);
         }
 
+        // Enforce the channel's operational envelope (T20/T22) before persisting any manual edit: a manual boost
+        // above BoostCeilingDb or a bank cascade exceeding the ceiling must never bypass driver protection.
+        IReadOnlyList<double> grid = DisplayGrid(capabilities);
+        OperationalEnvelope? envelope = EnvelopeOf(snapshot);
+        if (envelope?.Channel(channelId) is { MaxGainCeilingDb: { IsKnown: true, Value: { } statedCeiling } } &&
+            double.IsFinite(statedCeiling))
+        {
+            double ceiling = capabilities.QuantizedBoostCeilingDb(capabilities.BoostCeilingDb(envelope, channelId));
+            foreach (DeclaredPeqSlot slot in bank.Slots)
+            {
+                if (!slot.Bypassed && slot.GainDb > ceiling + 1e-6)
+                {
+                    return ApiProblems.Create(
+                        StatusCodes.Status400BadRequest, "Ganho acima do envelope", InvalidBankCode,
+                        $"O ganho de {PtBr.Number(slot.GainDb, 2)} dB do slot {slot.Slot} no canal '{channelId}' " +
+                        $"ultrapassa o teto de proteção de {PtBr.Number(ceiling, 2)} dB do envelope operacional.");
+                }
+            }
+
+            double[] previewCascade = CascadeDb(bank, grid, capabilities.ProcessorSampleRateHz);
+            double peakCascade = previewCascade.Where(double.IsFinite).DefaultIfEmpty(0.0).Max();
+            if (peakCascade > ceiling + 1e-6)
+            {
+                return ApiProblems.Create(
+                    StatusCodes.Status400BadRequest, "Cascata acima do envelope", InvalidBankCode,
+                    $"A cascata do banco no canal '{channelId}' atinge {PtBr.Number(peakCascade, 2)} dB e " +
+                    $"ultrapassa o teto de proteção de {PtBr.Number(ceiling, 2)} dB do envelope operacional.");
+            }
+        }
+
         // The bank is RECORDED on the project's current version: a route that only answered 200 would discard the edit
         // the user just made, and the next read would show the old bank again.
         ConfigVersion? recorded = state.SetChannelPeqBank(channelId, bank);
@@ -398,7 +409,6 @@ public static class ProductEqEndpoints
                     : $"A versão atual do projeto não tem o canal '{channelId}'.");
         }
 
-        IReadOnlyList<double> grid = DisplayGrid(capabilities);
         return TypedResults.Json(
             new ProductEqBankDto(
                 channelId,
