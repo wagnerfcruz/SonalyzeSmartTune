@@ -322,18 +322,17 @@ public static class CopilotSecretStores
             return null;
         }
 
-        string? effective = CopilotEndpointPolicy.ResolveEffectiveEndpoint(normalizedProvider, endpoint);
-        if (effective is null)
-        {
-            return store.Read(normalizedProvider);
-        }
-
-        if (!CopilotEndpointPolicy.TryNormalizeEndpoint(effective, out Uri? uri, out _) || uri is null)
+        if (!CopilotEndpointPolicy.TryResolveEffectiveEndpoint(normalizedProvider, endpoint, out Uri? uri, out _))
         {
             return null;
         }
 
-        string? scopeKey = CopilotEndpointPolicy.CredentialScopeKey(normalizedProvider, effective);
+        if (uri is null)
+        {
+            return store.Read(normalizedProvider);
+        }
+
+        string? scopeKey = CopilotEndpointPolicy.CredentialScopeKey(normalizedProvider, uri);
         if (scopeKey is not null)
         {
             string? scoped = store.Read(scopeKey);

@@ -244,14 +244,14 @@ public sealed class HttpCopilotProvider : ICopilotProvider
         CopilotSeat seat, string? credential, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(seat);
-        string? effectiveEndpoint = CopilotEndpointPolicy.ResolveEffectiveEndpoint(seat.ProviderId, seat.Endpoint);
-        if (!CopilotEndpointPolicy.TryNormalizeEndpoint(effectiveEndpoint, out Uri? targetUri, out string? endpointError) ||
+        if (!CopilotEndpointPolicy.TryResolveEffectiveEndpoint(
+                seat.ProviderId, seat.Endpoint, out Uri? targetUri, out string? endpointError) ||
             targetUri is null)
         {
             return new CopilotTestResult(
                 seat.Role, seat.ProviderId, seat.Model, CopilotTestStatus.Failed,
                 HasCredential: false, LatencyMs: null,
-                $"Endereço do provedor recusado: {endpointError}.");
+                $"Endereço do provedor recusado: {endpointError ?? "endereço inválido"}.");
         }
 
         bool isLocal = CopilotEndpointPolicy.IsLoopbackHost(targetUri);
@@ -308,13 +308,13 @@ public sealed class HttpCopilotProvider : ICopilotProvider
         ArgumentNullException.ThrowIfNull(seat);
         ArgumentNullException.ThrowIfNull(prompt);
 
-        string? effectiveEndpoint = CopilotEndpointPolicy.ResolveEffectiveEndpoint(seat.ProviderId, seat.Endpoint);
-        if (!CopilotEndpointPolicy.TryNormalizeEndpoint(effectiveEndpoint, out Uri? targetUri, out string? endpointError) ||
+        if (!CopilotEndpointPolicy.TryResolveEffectiveEndpoint(
+                seat.ProviderId, seat.Endpoint, out Uri? targetUri, out string? endpointError) ||
             targetUri is null)
         {
             throw new CopilotRefusal(
                 CopilotRefusal.InvalidCode,
-                $"Endereço do provedor recusado: {endpointError}.");
+                $"Endereço do provedor recusado: {endpointError ?? "endereço inválido"}.");
         }
 
         string expectedOrigin = CopilotEndpointPolicy.NormalizedOrigin(targetUri);

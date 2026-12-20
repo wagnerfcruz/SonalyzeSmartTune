@@ -271,11 +271,11 @@ public static class CopilotEndpoints
     }
 
     /// <summary><c>GET /api/copilot/config</c>: the mode and the seats, with only the credential's existence.</summary>
-    public static JsonHttpResult<CopilotConfigDto> GetConfig(WizardSessionState state)
+    public static JsonHttpResult<CopilotConfigDto> GetConfig(WizardSessionState state, ICopilotSecretStore? secrets = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         WizardSessionSnapshot snapshot = state.GetSnapshot();
-        return TypedResults.Json(ToConfigDto(snapshot.CopilotState, snapshot.CopilotState.Configuration), JsonOptions);
+        return TypedResults.Json(ToConfigDto(snapshot.CopilotState, snapshot.CopilotState.Configuration, secrets), JsonOptions);
     }
 
     /// <summary><c>PUT /api/copilot/config</c>: replaces the mode and the seats.</summary>
@@ -357,8 +357,7 @@ public static class CopilotEndpoints
                 : "Informe o provedor e o modelo a testar.");
         }
 
-        if (seat.Endpoint is { Length: > 0 } && !CopilotProviders.IsOffline(seat.ProviderId) &&
-            !CopilotEndpointPolicy.TryNormalizeEndpoint(seat.Endpoint, out _, out string? endpointProblem))
+        if (!CopilotEndpointPolicy.TryResolveEffectiveEndpoint(seat.ProviderId, seat.Endpoint, out _, out string? endpointProblem))
         {
             return Invalid($"Endereço do provedor recusado: {endpointProblem}.");
         }
@@ -728,9 +727,12 @@ public static class CopilotEndpoints
                 request.CreatedUtc ?? DateTimeOffset.UtcNow));
     }
 
-    private static CopilotConfigDto ToConfigDto(CopilotProjectState copilot, CopilotConfiguration configuration)
+    private static CopilotConfigDto ToConfigDto(
+        CopilotProjectState copilot,
+        CopilotConfiguration configuration,
+        ICopilotSecretStore? secrets = null)
     {
-        ICopilotSecretStore store = CopilotSecretStores.ForThisPlatform();
+        ICopilotSecretStore store = secrets ?? CopilotSecretStores.ForThisPlatform();
         return new CopilotConfigDto(
             configuration.Mode,
             CopilotLabels.Mode(configuration.Mode),
@@ -740,22 +742,28 @@ public static class CopilotEndpoints
     }
 
     // An unregistered provider is reported as needing a credential: the conservative answer keeps a client from treating a
-    // typo as a ready seat. The offline engine needs none, and an unknown id never reads a stored secret.
-    private static CopilotSeatDto ToSeatDto(CopilotSeat seat, ICopilotSecretStore store)
+    // typo as a ready seat. The offline engine needs none, an unknown id never reads a stored secret, and an invalid
+    // endpoint is never substituted with the default endpoint or allowed to read the default origin's credential.
+    /// <summary>Builds the public seat DTO without ever exposing credentials or invalid endpoints.</summary>
+    public static CopilotSeatDto ToSeatDto(CopilotSeat seat, ICopilotSecretStore store)
     {
         bool known = CopilotProviderRegistry.Default.TryResolve(seat.ProviderId, out ICopilotProvider? provider);
         bool offline = CopilotProviders.IsOffline(seat.ProviderId);
-        string? safeEndpoint = seat.Endpoint is { Length: > 0 } ep &&
-            CopilotEndpointPolicy.TryNormalizeEndpoint(ep, out _, out _)
-            ? ep
+        bool hasExplicitEndpoint = !string.IsNullOrWhiteSpace(seat.Endpoint);
+        bool endpointValid = CopilotEndpointPolicy.TryResolveEffectiveEndpoint(
+            seat.ProviderId, seat.Endpoint, out Uri? effectiveUri, out _);
+        string? safeEndpoint = hasExplicitEndpoint && endpointValid && effectiveUri is not null
+            ? effectiveUri.AbsoluteUri
             : null;
+        bool hasCredential = known && !offline && endpointValid &&
+            CopilotSecretStores.HasCredentialForSeat(store, seat.ProviderId, hasExplicitEndpoint ? safeEndpoint : null);
         return new CopilotSeatDto(
             seat.Role,
             seat.ProviderId,
             seat.Model,
             safeEndpoint,
             RequiresCredential: known ? provider!.RequiresCredential : true,
-            HasCredential: known && !offline && CopilotSecretStores.HasCredentialForSeat(store, seat.ProviderId, safeEndpoint));
+            HasCredential: hasCredential);
     }
 
     private static CopilotContextDto ToContextDto(CopilotContext context, CopilotProjectState copilot)

@@ -144,8 +144,8 @@ public sealed record CopilotConfiguration(
             return $"o valor de {path}.role não é válido";
         }
 
-        if (seat.Endpoint is { Length: > 0 } endpoint &&
-            !CopilotEndpointPolicy.TryNormalizeEndpoint(endpoint, out _, out string? endpointProblem))
+        if (seat.Endpoint is { Length: > 0 } &&
+            !CopilotEndpointPolicy.TryResolveEffectiveEndpoint(seat.ProviderId, seat.Endpoint, out _, out string? endpointProblem))
         {
             return $"{path}.endpoint: {endpointProblem}";
         }
@@ -179,28 +179,73 @@ public static class CopilotProviders
 }
 
 /// <summary>
-/// Endpoint and origin security policy for copilot providers (T27): applies a positive URL policy that rejects userinfo,
-/// any query or fragment, unauthorized path segments/characters, and non-loopback HTTP; derives canonical
-/// <c>provider@scheme://host:port</c> credential scope keys and deterministic non-sensitive configuration identity.
+/// Endpoint and origin security policy for copilot providers (T27): applies a strict positive route policy over the
+/// paths actually supported by the registered HTTP adapter (<c>/v1/chat/completions</c> and <c>/chat/completions</c>),
+/// rejects userinfo, queries, fragments, ambiguous path components and non-loopback HTTP, canonicalizes the effective
+/// request URI (including stripping a single optional trailing slash so revision identity and HTTP request target always
+/// coincide), and derives canonical <c>provider@scheme://host:port</c> credential scope keys.
 /// </summary>
 public static class CopilotEndpointPolicy
 {
     /// <summary>Canonical default endpoint of the <c>openai-compatible</c> provider.</summary>
     public const string DefaultOpenAiEndpoint = "https://api.openai.com/v1/chat/completions";
 
-    private static readonly string CanonicalDefaultOpenAiOrigin = NormalizedOrigin(new Uri(DefaultOpenAiEndpoint));
+    private static readonly Uri CanonicalDefaultOpenAiUri = new(DefaultOpenAiEndpoint, UriKind.Absolute);
 
-    private static readonly HashSet<string> DisallowedPathSegments = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly string CanonicalDefaultOpenAiOrigin = NormalizedOrigin(CanonicalDefaultOpenAiUri);
+
+    /// <summary>
+    /// Positive allowlist of canonical REST paths supported by the registered HTTP adapter (<see cref="HttpCopilotProvider"/>).
+    /// No arbitrary path prefixes or segments are permitted, preventing embedded credentials or identifiers in URLs.
+    /// </summary>
+    public static IReadOnlySet<string> AllowedOpenAiCompatiblePaths { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
-        "api_key", "apikey", "api-key", "x-api-key",
-        "token", "access_token", "access-token", "id_token", "refresh_token",
-        "auth", "authorization", "bearer",
-        "secret", "client_secret", "client-secret",
-        "password", "passwd", "pwd", "pass",
-        "credential", "credentials"
+        "/v1/chat/completions",
+        "/chat/completions"
     };
 
-    /// <summary>Resolves the effective endpoint for <paramref name="providerId"/>, applying the canonical default when omitted.</summary>
+    /// <summary>
+    /// Resolves, validates and canonicalizes the effective HTTP endpoint for <paramref name="providerId"/> and
+    /// <paramref name="configuredEndpoint"/>. The returned <paramref name="effectiveUri"/> is canonical (lowercase scheme
+    /// and IDN host, default port elided, single optional trailing slash removed) and MUST be used identically for
+    /// revision identity, origin checks, credential scoping and outgoing HTTP request targets.
+    /// Error messages never echo the raw URL, userinfo, query, fragment, path or secret.
+    /// </summary>
+    public static bool TryResolveEffectiveEndpoint(
+        string? providerId,
+        string? configuredEndpoint,
+        out Uri? effectiveUri,
+        out string? error)
+    {
+        effectiveUri = null;
+        error = null;
+
+        bool hasExplicit = !string.IsNullOrWhiteSpace(configuredEndpoint);
+        if (CopilotProviders.IsOffline(providerId))
+        {
+            if (hasExplicit)
+            {
+                error = "o provedor desligado não aceita endereço HTTP";
+                return false;
+            }
+
+            return true;
+        }
+
+        if (!hasExplicit)
+        {
+            if (CopilotProviders.SameIdentity(providerId, CopilotProviders.OpenAiCompatibleId))
+            {
+                effectiveUri = CanonicalDefaultOpenAiUri;
+            }
+
+            return true;
+        }
+
+        return TryNormalizeEndpoint(configuredEndpoint, out effectiveUri, out error);
+    }
+
+    /// <summary>Resolves the effective endpoint string for <paramref name="providerId"/>, applying the canonical default when omitted.</summary>
     public static string? ResolveEffectiveEndpoint(string? providerId, string? endpoint)
     {
         if (CopilotProviders.IsOffline(providerId))
@@ -219,8 +264,8 @@ public static class CopilotEndpointPolicy
     }
 
     /// <summary>
-    /// Validates and normalizes <paramref name="endpoint"/> under a positive policy. Error messages never echo the raw URL,
-    /// userinfo, query, fragment, path or secret.
+    /// Validates and canonicalizes <paramref name="endpoint"/> under the strict positive URL and route policy.
+    /// Error messages never echo the raw URL, userinfo, query, fragment, path or secret.
     /// </summary>
     public static bool TryNormalizeEndpoint(string? endpoint, out Uri? uri, out string? error)
     {
@@ -233,6 +278,12 @@ public static class CopilotEndpointPolicy
         }
 
         string trimmed = endpoint.Trim();
+        if (HasControlWhitespaceOrBackslash(trimmed))
+        {
+            error = "o endereço do provedor contém caracteres inválidos ou ambíguos";
+            return false;
+        }
+
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? parsed) || parsed is null)
         {
             error = "o endereço do provedor precisa ser uma URL absoluta válida";
@@ -247,27 +298,31 @@ public static class CopilotEndpointPolicy
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(parsed.Host))
+        if (string.IsNullOrWhiteSpace(parsed.Host) ||
+            parsed.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
         {
             error = "o endereço do provedor precisa informar um host válido";
             return false;
         }
 
-        if (!string.IsNullOrEmpty(parsed.UserInfo))
+        if (!string.IsNullOrEmpty(parsed.UserInfo) || trimmed.Contains('@', StringComparison.Ordinal))
         {
             error = "o endereço do provedor não pode conter credenciais na URL (userinfo); guarde a chave exclusivamente no cofre do sistema";
             return false;
         }
 
-        if (!string.IsNullOrEmpty(parsed.Query) || !string.IsNullOrEmpty(parsed.Fragment))
+        if (!string.IsNullOrEmpty(parsed.Query) ||
+            !string.IsNullOrEmpty(parsed.Fragment) ||
+            trimmed.Contains('?', StringComparison.Ordinal) ||
+            trimmed.Contains('#', StringComparison.Ordinal))
         {
             error = "O endereço do provedor não pode conter parâmetros de consulta ou fragmentos. Guarde credenciais exclusivamente no cofre.";
             return false;
         }
 
-        if (HasDisallowedPath(parsed))
+        if (!TryCanonicalizeAuthorizedPath(trimmed, parsed, out string? canonicalPath) || canonicalPath is null)
         {
-            error = "o endereço do provedor contém um caminho não autorizado ou possível credencial embutida; guarde a chave exclusivamente no cofre do sistema";
+            error = "o endereço do provedor usa uma rota não suportada pelo adaptador; informe apenas o caminho público suportado sem credenciais na URL";
             return false;
         }
 
@@ -277,7 +332,16 @@ public static class CopilotEndpointPolicy
             return false;
         }
 
-        uri = parsed;
+        string normalizedScheme = parsed.Scheme.ToLowerInvariant();
+        string idnHost = parsed.IdnHost.Trim('[', ']').ToLowerInvariant();
+        string formattedHost = parsed.HostNameType == UriHostNameType.IPv6 ? $"[{idnHost}]" : idnHost;
+        bool isDefaultPort = (normalizedScheme == Uri.UriSchemeHttps && parsed.Port == 443) ||
+                             (normalizedScheme == Uri.UriSchemeHttp && parsed.Port == 80);
+        string portSuffix = isDefaultPort
+            ? string.Empty
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture, $":{parsed.Port}");
+
+        uri = new Uri($"{normalizedScheme}://{formattedHost}{portSuffix}{canonicalPath}", UriKind.Absolute);
         return true;
     }
 
@@ -302,7 +366,7 @@ public static class CopilotEndpointPolicy
         ArgumentNullException.ThrowIfNull(uri);
         return string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
-            $"{uri.Scheme.ToLowerInvariant()}://{uri.IdnHost.ToLowerInvariant()}:{uri.Port}");
+            $"{uri.Scheme.ToLowerInvariant()}://{uri.IdnHost.Trim('[', ']').ToLowerInvariant()}:{uri.Port}");
     }
 
     /// <summary>Canonical normalized endpoint path without trailing slash (or <c>/</c> for root).</summary>
@@ -315,7 +379,7 @@ public static class CopilotEndpointPolicy
 
     /// <summary>
     /// Appends the deterministic non-sensitive identity of <paramref name="configuration"/> (mode, seats, normalized
-    /// provider/model, and normalized effective origin and path) to <paramref name="text"/>. Never includes credentials.
+    /// provider/model, and canonical effective origin and path) to <paramref name="text"/>. Never includes credentials.
     /// </summary>
     public static void AppendConfigurationIdentity(System.Text.StringBuilder text, CopilotConfiguration configuration)
     {
@@ -345,20 +409,27 @@ public static class CopilotEndpointPolicy
             return null;
         }
 
-        string? effective = ResolveEffectiveEndpoint(normalizedProvider, endpoint);
-        if (effective is null)
+        if (!TryResolveEffectiveEndpoint(normalizedProvider, endpoint, out Uri? uri, out _))
         {
-            return normalizedProvider;
+            return null;
         }
 
-        if (!TryNormalizeEndpoint(effective, out Uri? uri, out _) || uri is null)
+        return uri is null ? normalizedProvider : CredentialScopeKey(normalizedProvider, uri);
+    }
+
+    /// <summary>Builds the origin-bound credential scope key <c>provider@scheme://host:port</c> for an already-resolved URI.</summary>
+    public static string? CredentialScopeKey(string providerId, Uri effectiveUri)
+    {
+        ArgumentNullException.ThrowIfNull(effectiveUri);
+        string normalizedProvider = CopilotProviders.NormalizeId(providerId).ToLowerInvariant();
+        if (normalizedProvider.Length == 0 || CopilotProviders.IsOffline(normalizedProvider))
         {
             return null;
         }
 
         return string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
-            $"{normalizedProvider}@{NormalizedOrigin(uri)}");
+            $"{normalizedProvider}@{NormalizedOrigin(effectiveUri)}");
     }
 
     /// <summary>True when <paramref name="uri"/> is the canonical default origin for <paramref name="providerId"/>.</summary>
@@ -379,13 +450,13 @@ public static class CopilotEndpointPolicy
 
         string normalizedProvider = CopilotProviders.NormalizeId(seat.ProviderId).ToLowerInvariant();
         string normalizedModel = CopilotProviders.NormalizeId(seat.Model).ToLowerInvariant();
-        string? effective = ResolveEffectiveEndpoint(normalizedProvider, seat.Endpoint);
         string? origin = null;
         string? path = null;
-        if (effective is not null && TryNormalizeEndpoint(effective, out Uri? uri, out _) && uri is not null)
+        if (TryResolveEffectiveEndpoint(normalizedProvider, seat.Endpoint, out Uri? effectiveUri, out _) &&
+            effectiveUri is not null)
         {
-            origin = NormalizedOrigin(uri);
-            path = NormalizedPath(uri);
+            origin = NormalizedOrigin(effectiveUri);
+            path = NormalizedPath(effectiveUri);
         }
 
         AppendField(text, $"{prefix}.role", seat.Role.ToString());
@@ -400,61 +471,64 @@ public static class CopilotEndpointPolicy
         text.Append(field).Append('=').Append(value ?? "-").Append('\u001f');
     }
 
-    private static bool HasDisallowedPath(Uri parsed)
+    private static bool HasControlWhitespaceOrBackslash(string value)
     {
-        string rawPath = parsed.AbsolutePath;
-        if (string.IsNullOrEmpty(rawPath) || rawPath == "/")
+        foreach (char c in value)
         {
-            return false;
-        }
-
-        string decoded;
-        try
-        {
-            decoded = Uri.UnescapeDataString(rawPath);
-        }
-        catch (UriFormatException)
-        {
-            return true;
-        }
-
-        // Positive character allowlist for REST API paths: no '=', '@', ':', whitespace or control characters.
-        foreach (char c in decoded)
-        {
-            bool allowed = (c >= 'a' && c <= 'z') ||
-                           (c >= 'A' && c <= 'Z') ||
-                           (c >= '0' && c <= '9') ||
-                           c is '/' or '-' or '_' or '.' or '~';
-            if (!allowed)
-            {
-                return true;
-            }
-        }
-
-        string[] segments = decoded.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        foreach (string segment in segments)
-        {
-            if (segment is "." or ".." || segment.Contains("..", StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            if (DisallowedPathSegments.Contains(segment))
-            {
-                return true;
-            }
-
-            if (segment.StartsWith("sk-", StringComparison.OrdinalIgnoreCase) ||
-                segment.StartsWith("pk-", StringComparison.OrdinalIgnoreCase) ||
-                segment.StartsWith("ghp_", StringComparison.OrdinalIgnoreCase) ||
-                segment.StartsWith("xoxb-", StringComparison.OrdinalIgnoreCase) ||
-                segment.StartsWith("aiza", StringComparison.OrdinalIgnoreCase) ||
-                segment.StartsWith("bearer", StringComparison.OrdinalIgnoreCase))
+            if (char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\')
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    // Validates the raw path BEFORE Uri normalization so percent-encoding, dot-segments, duplicate slashes or other
+    // ambiguous constructs cannot smuggle unauthorized segments past normalization, then enforces the positive route allowlist.
+    private static bool TryCanonicalizeAuthorizedPath(string trimmedUrl, Uri parsed, out string? canonicalPath)
+    {
+        canonicalPath = null;
+        int schemeSeparator = trimmedUrl.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSeparator < 0)
+        {
+            return false;
+        }
+
+        int pathStart = trimmedUrl.IndexOf('/', schemeSeparator + 3);
+        if (pathStart < 0)
+        {
+            return false;
+        }
+
+        string rawPath = trimmedUrl[pathStart..];
+        if (rawPath.Length <= 1 ||
+            rawPath.Contains('%', StringComparison.Ordinal) ||
+            rawPath.Contains("//", StringComparison.Ordinal) ||
+            rawPath.Contains("..", StringComparison.Ordinal) ||
+            rawPath.Contains("/./", StringComparison.Ordinal) ||
+            rawPath.EndsWith("/.", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // Single optional trailing slash is canonicalized away; duplicate trailing slashes were already rejected above.
+        string candidate = rawPath.EndsWith('/') ? rawPath[..^1] : rawPath;
+        if (!AllowedOpenAiCompatiblePaths.Contains(candidate))
+        {
+            return false;
+        }
+
+        // Confirm Uri's own parsed AbsolutePath agrees identically with the raw canonical path.
+        string parsedCanonical = parsed.AbsolutePath.EndsWith('/')
+            ? parsed.AbsolutePath[..^1]
+            : parsed.AbsolutePath;
+        if (!string.Equals(parsedCanonical, candidate, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        canonicalPath = candidate;
+        return true;
     }
 }
