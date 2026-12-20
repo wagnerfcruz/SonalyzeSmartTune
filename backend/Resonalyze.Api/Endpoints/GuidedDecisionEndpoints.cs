@@ -667,13 +667,19 @@ public static class GuidedDecisionEndpoints
         ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
         ChannelSetup? sub = WizardEndpoints.ResolveChannel(project, null, ChannelRole.Subwoofer, ChannelSide.Mono);
         ChannelSetup? left = WizardEndpoints.ResolveChannel(project, null, ChannelRole.Midbass, ChannelSide.Left);
+        ChannelSetup? right = WizardEndpoints.ResolveChannel(project, null, ChannelRole.Midbass, ChannelSide.Right);
         double delayStepMs = snapshot.Profile.Grid.DelayStepMs;
 
         if (sub is not null && left is not null && delayStepMs > 0.0 && double.IsFinite(delayStepMs))
         {
             ChannelConfig? baseLeft = project.ChannelConfigFor(record.ConfigVersionId, left.ChannelId);
-            double baseFrontDelayMs = baseLeft?.DelayMs ?? 0.0;
-            double baseFrontGainDb = baseLeft?.GainDb ?? 0.0;
+            ChannelConfig? baseRight = right is null
+                ? null
+                : project.ChannelConfigFor(record.ConfigVersionId, right.ChannelId);
+            double baseLeftDelayMs = baseLeft?.DelayMs ?? 0.0;
+            double baseLeftGainDb = baseLeft?.GainDb ?? 0.0;
+            double baseRightDelayMs = baseRight?.DelayMs ?? 0.0;
+            double baseRightGainDb = baseRight?.GainDb ?? 0.0;
 
             foreach (VariantDocument variant in snapshot.Variants)
             {
@@ -687,13 +693,31 @@ public static class GuidedDecisionEndpoints
                 }
 
                 int frontShiftTicks = (int)Math.Round(
-                    ((variantLeft?.DelayMs ?? baseFrontDelayMs) - baseFrontDelayMs) / delayStepMs,
+                    ((variantLeft?.DelayMs ?? baseLeftDelayMs) - baseLeftDelayMs) / delayStepMs,
                     MidpointRounding.AwayFromZero);
 
                 // Reconstruct the solver's relative sub level (see SubIntegrationSolver.RealizableGains): on a cut-only
                 // DSP (gain ceiling 0 dB), a positive relative sub level (e.g. +4 dB) is realized with sub=0 dB and
-                // front attenuated by −4 dB relative to the base configuration.
-                double frontGainDeltaDb = (variantLeft?.GainDb ?? baseFrontGainDb) - baseFrontGainDb;
+                // BOTH front midbasses attenuated by −4 dB relative to the base configuration.
+                double frontGainDeltaDb = (variantLeft?.GainDb ?? baseLeftGainDb) - baseLeftGainDb;
+
+                if (right is not null)
+                {
+                    ChannelConfig? variantRight = variant.Channels.FirstOrDefault(channel =>
+                        string.Equals(channel.ChannelId, right.ChannelId, StringComparison.Ordinal));
+                    int rightShiftTicks = (int)Math.Round(
+                        ((variantRight?.DelayMs ?? baseRightDelayMs) - baseRightDelayMs) / delayStepMs,
+                        MidpointRounding.AwayFromZero);
+                    double rightGainDeltaDb = (variantRight?.GainDb ?? baseRightGainDb) - baseRightGainDb;
+
+                    // Reject asymmetric variants where left and right midbass did not receive the same front-block
+                    // delay shift and gain delta relative to the base configuration.
+                    if (rightShiftTicks != frontShiftTicks || Math.Abs(rightGainDeltaDb - frontGainDeltaDb) > 1e-6)
+                    {
+                        continue;
+                    }
+                }
+
                 double relativeSubLevelDb = variantSub.GainDb - frontGainDeltaDb;
                 if (Math.Abs(relativeSubLevelDb) < 1e-9)
                 {

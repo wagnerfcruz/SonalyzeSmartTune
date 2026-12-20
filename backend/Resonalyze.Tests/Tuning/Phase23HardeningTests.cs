@@ -380,7 +380,7 @@ public sealed class Phase23HardeningTests
     }
 
     [Fact]
-    public void T30_ResolveCandidateVariantIdsReconstructsRelativeSubLevelOnCutOnlyDsp()
+    public void T30_ResolveCandidateVariantIdsReconstructsRelativeSubLevelAndRejectsAsymmetricFront()
     {
         var car = new CarSetup(
             ListeningPosition.Driver,
@@ -388,21 +388,46 @@ public sealed class Phase23HardeningTests
             Array.AsReadOnly(new[]
             {
                 new ChannelSetup("sub", "Sub", 1, ChannelRole.Subwoofer, ChannelSide.Mono, 80.0),
-                new ChannelSetup("mb-left", "Midbass L", 2, ChannelRole.Midbass, ChannelSide.Left, 80.0)
+                new ChannelSetup("mb-left", "Midbass L", 2, ChannelRole.Midbass, ChannelSide.Left, 80.0),
+                new ChannelSetup("mb-right", "Midbass R", 3, ChannelRole.Midbass, ChannelSide.Right, 80.0)
             }));
         var baseChannels = Array.AsReadOnly(new[]
         {
             new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
                 PeqBank: DeclaredPeqBank.ConfirmedEmpty),
             new ChannelConfig("mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-right", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
                 PeqBank: DeclaredPeqBank.ConfirmedEmpty)
         });
-        // Cut-only DSP (max gain 0 dB): +4 dB relative sub level is realized as sub=0 dB, front=-4 dB.
-        var variantPlus4Channels = Array.AsReadOnly(new[]
+        // Asymmetric gain (L=-4 dB, R=0 dB): must NOT match the +4 dB candidate!
+        var asymmetricGainChannels = Array.AsReadOnly(new[]
         {
             new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
                 PeqBank: DeclaredPeqBank.ConfirmedEmpty),
             new ChannelConfig("mb-left", 0.0, false, -4.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-right", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        // Asymmetric delay (L=+1 ms, R=0 ms): must NOT match any front-block shift candidate!
+        var asymmetricDelayChannels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 1.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-right", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        // Valid cut-only DSP +4 dB candidate: sub=0 dB, BOTH L=-4 dB and R=-4 dB.
+        var symmetricPlus4Channels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, -4.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-right", 0.0, false, -4.0, null, null, null, null, FiltersDeclared: true,
                 PeqBank: DeclaredPeqBank.ConfirmedEmpty)
         });
         var doc = new ProjectDocument(
@@ -415,7 +440,9 @@ public sealed class Phase23HardeningTests
             Array.AsReadOnly(new[]
             {
                 new VariantDocument("variant-0db", "0 dB", "v0", baseChannels, "manual"),
-                new VariantDocument("variant-plus4db", "+4 dB", "v0", variantPlus4Channels, "manual")
+                new VariantDocument("variant-asym-gain", "Asym Gain", "v0", asymmetricGainChannels, "manual"),
+                new VariantDocument("variant-asym-delay", "Asym Delay", "v0", asymmetricDelayChannels, "manual"),
+                new VariantDocument("variant-plus4db", "+4 dB", "v0", symmetricPlus4Channels, "manual")
             }));
         var state = new WizardSessionState(new InMemoryCaptureSession());
         state.LoadDocument(doc);
@@ -435,6 +462,8 @@ public sealed class Phase23HardeningTests
 
         Assert.Equal("variant-0db", resolved[key0]);
         Assert.Equal("variant-plus4db", resolved[keyPlus4]);
+        Assert.DoesNotContain("variant-asym-gain", resolved.Values);
+        Assert.DoesNotContain("variant-asym-delay", resolved.Values);
 
         AbVariant[] levelled =
         {
