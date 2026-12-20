@@ -673,6 +673,7 @@ public static class GuidedDecisionEndpoints
         {
             ChannelConfig? baseLeft = project.ChannelConfigFor(record.ConfigVersionId, left.ChannelId);
             double baseFrontDelayMs = baseLeft?.DelayMs ?? 0.0;
+            double baseFrontGainDb = baseLeft?.GainDb ?? 0.0;
 
             foreach (VariantDocument variant in snapshot.Variants)
             {
@@ -688,6 +689,17 @@ public static class GuidedDecisionEndpoints
                 int frontShiftTicks = (int)Math.Round(
                     ((variantLeft?.DelayMs ?? baseFrontDelayMs) - baseFrontDelayMs) / delayStepMs,
                     MidpointRounding.AwayFromZero);
+
+                // Reconstruct the solver's relative sub level (see SubIntegrationSolver.RealizableGains): on a cut-only
+                // DSP (gain ceiling 0 dB), a positive relative sub level (e.g. +4 dB) is realized with sub=0 dB and
+                // front attenuated by −4 dB relative to the base configuration.
+                double frontGainDeltaDb = (variantLeft?.GainDb ?? baseFrontGainDb) - baseFrontGainDb;
+                double relativeSubLevelDb = variantSub.GainDb - frontGainDeltaDb;
+                if (Math.Abs(relativeSubLevelDb) < 1e-9)
+                {
+                    relativeSubLevelDb = 0.0;
+                }
+
                 string rotation = (variantSub.RotationDegrees ?? 0.0).ToString("F3", CultureInfo.InvariantCulture);
                 string allPass = variantSub.AllPass is { } setting
                     ? string.Create(
@@ -698,7 +710,7 @@ public static class GuidedDecisionEndpoints
                 string acousticKey = string.Create(
                     CultureInfo.InvariantCulture,
                     $"{frontShiftTicks}|{(variantSub.Invert ? 1 : 0)}|" +
-                    $"{variantSub.GainDb.ToString("F3", CultureInfo.InvariantCulture)}|{rotation}|{allPass}");
+                    $"{relativeSubLevelDb.ToString("F3", CultureInfo.InvariantCulture)}|{rotation}|{allPass}");
                 derivedByVariantId[variant.Id] = acousticKey;
 
                 if (!map.ContainsKey(acousticKey) && assignedVariantIds.Add(variant.Id))

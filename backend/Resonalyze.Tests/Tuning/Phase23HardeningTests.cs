@@ -379,6 +379,80 @@ public sealed class Phase23HardeningTests
         Assert.Equal("variant-a", forgedMismatch[keyA]);
     }
 
+    [Fact]
+    public void T30_ResolveCandidateVariantIdsReconstructsRelativeSubLevelOnCutOnlyDsp()
+    {
+        var car = new CarSetup(
+            ListeningPosition.Driver,
+            SteeringSide.Lhd,
+            Array.AsReadOnly(new[]
+            {
+                new ChannelSetup("sub", "Sub", 1, ChannelRole.Subwoofer, ChannelSide.Mono, 80.0),
+                new ChannelSetup("mb-left", "Midbass L", 2, ChannelRole.Midbass, ChannelSide.Left, 80.0)
+            }));
+        var baseChannels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        // Cut-only DSP (max gain 0 dB): +4 dB relative sub level is realized as sub=0 dB, front=-4 dB.
+        var variantPlus4Channels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, -4.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        var doc = new ProjectDocument(
+            ProjectDocument.CurrentFormatVersion, "p-cut", "P", Now, Now, car,
+            new ProfileState("steg-ss-dsp12", new Dictionary<string, FactState>(), null),
+            null,
+            Array.AsReadOnly(new[] { new ConfigVersion("v0", 0, ConfigKind.Raw, Now, "Base", null, baseChannels) }),
+            Array.AsReadOnly(new[] { new RoundDocument("r1", "v0", 48_000, CaptureSource.Native, Now) }),
+            Array.Empty<CaptureDocument>(),
+            Array.AsReadOnly(new[]
+            {
+                new VariantDocument("variant-0db", "0 dB", "v0", baseChannels, "manual"),
+                new VariantDocument("variant-plus4db", "+4 dB", "v0", variantPlus4Channels, "manual")
+            }));
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        state.LoadDocument(doc);
+
+        const string key0 = "0|0|0.000|0.000|0:0.000:0.000";
+        const string keyPlus4 = "0|0|4.000|0.000|0:0.000:0.000";
+        var record = new GuidedDecisionRecord(
+            "d1", "r1", "v0", key0, Now, null, 0.1, 0.1,
+            new GuidedPredictionSnapshot(Now, "1.0", "grave", "Ok", null, "Criterion", key0, keyPlus4, key0,
+                Array.Empty<GuidedPositionChoice>(), Array.Empty<GuidedCandidatePrediction>()),
+            new GuidedMeasurementPlan(true, "Diverge", new[] { "central" }, new[] { key0, keyPlus4 },
+                Array.Empty<GuidedMeasurementStep>(), keyPlus4, true),
+            Array.Empty<GuidedMeasurement>(), null, null);
+
+        IReadOnlyDictionary<string, string> resolved =
+            GuidedDecisionEndpoints.ResolveCandidateVariantIds(state.GetSnapshot(), record, explicitMap: null);
+
+        Assert.Equal("variant-0db", resolved[key0]);
+        Assert.Equal("variant-plus4db", resolved[keyPlus4]);
+
+        AbVariant[] levelled =
+        {
+            new("variant-0db", "0 dB", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("variant-plus4db", "+4 dB", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: keyPlus4,
+            comparisons: 3,
+            candidateKeys: new[] { key0, keyPlus4 },
+            requiredCandidateKeys: new[] { key0, keyPlus4 },
+            candidateVariantIds: resolved);
+
+        Assert.True(ab.PairLevelled);
+        Assert.True(ab.IsConclusive);
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // T30 — Finding #7: Planner selects the point where the engines actually diverge (normalized by repeatability)
     // ---------------------------------------------------------------------------------------------------------------
