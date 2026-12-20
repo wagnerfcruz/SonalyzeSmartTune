@@ -29,7 +29,11 @@ public sealed class CopilotProviderRegistry : ICopilotProviderRegistry
     public CopilotProviderRegistry(HttpClient? http = null)
     {
         var offline = new OfflineCopilotProvider();
-        var httpProvider = new HttpCopilotProvider(http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) });
+        HttpClient client = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(60)
+        };
+        var httpProvider = new HttpCopilotProvider(client);
         providers = new Dictionary<string, ICopilotProvider>(StringComparer.OrdinalIgnoreCase)
         {
             [CopilotProviders.OfflineId] = offline,

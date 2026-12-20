@@ -334,16 +334,17 @@ public static class CopilotEndpoints
         CopilotConfiguration configuration = state.GetSnapshot().CopilotState.Configuration;
         CopilotRole role = request?.Role ?? CopilotRole.Primary;
 
-        string? requestedProvider = request?.ProviderId;
-        string? requestedModel = request?.Model;
+        string? requestedProvider = string.IsNullOrWhiteSpace(request?.ProviderId) ? null : request.ProviderId.Trim();
+        string? requestedModel = string.IsNullOrWhiteSpace(request?.Model) ? null : request.Model.Trim();
+        string? requestedEndpoint = string.IsNullOrWhiteSpace(request?.Endpoint) ? null : request.Endpoint.Trim();
         CopilotSeat seat;
-        if (requestedProvider is { Length: > 0 } || requestedModel is { Length: > 0 })
+        if (requestedProvider is not null || requestedModel is not null || requestedEndpoint is not null)
         {
             seat = new CopilotSeat(
                 role,
                 requestedProvider ?? configuration.SeatOf(role)?.ProviderId ?? CopilotProviders.OfflineId,
                 requestedModel ?? configuration.SeatOf(role)?.Model ?? CopilotProviders.OfflineModel,
-                request?.Endpoint ?? configuration.SeatOf(role)?.Endpoint);
+                requestedEndpoint ?? configuration.SeatOf(role)?.Endpoint);
         }
         else if (configuration.SeatOf(role) is { } configured)
         {
@@ -354,6 +355,12 @@ public static class CopilotEndpoints
             return Invalid(role == CopilotRole.Reviewer
                 ? "O modo atual não tem revisor: configure o modo com revisor antes de testar o segundo modelo."
                 : "Informe o provedor e o modelo a testar.");
+        }
+
+        if (seat.Endpoint is { Length: > 0 } && !CopilotProviders.IsOffline(seat.ProviderId) &&
+            !CopilotEndpointPolicy.TryNormalizeEndpoint(seat.Endpoint, out _, out string? endpointProblem))
+        {
+            return Invalid($"Endereço do provedor recusado: {endpointProblem}.");
         }
 
         ICopilotProviderRegistry registry = providers ?? CopilotProviderRegistry.Default;
@@ -376,7 +383,9 @@ public static class CopilotEndpoints
         }
 
         ICopilotSecretStore store = secrets ?? CopilotSecretStores.ForThisPlatform();
-        string? credential = provider.RequiresCredential ? store.Read(seat.ProviderId) : null;
+        string? credential = provider.RequiresCredential
+            ? CopilotSecretStores.ReadForSeat(store, seat.ProviderId, seat.Endpoint)
+            : null;
 
         CopilotTestResult result = await provider.TestAsync(seat, credential, cancellationToken);
         return TypedResults.Json(
@@ -611,7 +620,8 @@ public static class CopilotEndpoints
             throw new ArgumentException("Informe o modelo do assento.");
         }
 
-        return new CopilotSeat(role, request.ProviderId.Trim(), request.Model.Trim(), request.Endpoint);
+        string? endpoint = string.IsNullOrWhiteSpace(request.Endpoint) ? null : request.Endpoint.Trim();
+        return new CopilotSeat(role, request.ProviderId.Trim(), request.Model.Trim(), endpoint);
     }
 
     private static CopilotOpinion ToOpinion(CopilotOpinionRequest request)
@@ -686,8 +696,8 @@ public static class CopilotEndpoints
             request.Hypothesis ?? string.Empty,
             request.DiscriminatingTest ?? string.Empty,
             new CopilotProvenance(
-                request.Provider,
-                request.Model,
+                request.Provider.Trim(),
+                request.Model.Trim(),
                 request.Role ?? CopilotRole.Primary,
                 request.SessionRevisionId,
                 request.CreatedUtc ?? DateTimeOffset.UtcNow));
@@ -711,8 +721,8 @@ public static class CopilotEndpoints
             request.Reasoning ?? string.Empty,
             request.DiscriminatingTest,
             new CopilotProvenance(
-                request.Provider,
-                request.Model,
+                request.Provider.Trim(),
+                request.Model.Trim(),
                 CopilotRole.Reviewer,
                 opinion.SessionRevisionId,
                 request.CreatedUtc ?? DateTimeOffset.UtcNow));
@@ -741,7 +751,7 @@ public static class CopilotEndpoints
             seat.Model,
             seat.Endpoint,
             RequiresCredential: known ? provider!.RequiresCredential : true,
-            HasCredential: known && !offline && store.HasCredential(seat.ProviderId));
+            HasCredential: known && !offline && CopilotSecretStores.HasCredentialForSeat(store, seat.ProviderId, seat.Endpoint));
     }
 
     private static CopilotContextDto ToContextDto(CopilotContext context, CopilotProjectState copilot)

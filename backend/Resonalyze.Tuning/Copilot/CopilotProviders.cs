@@ -244,27 +244,49 @@ public sealed class HttpCopilotProvider : ICopilotProvider
         CopilotSeat seat, string? credential, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(seat);
-        if (string.IsNullOrWhiteSpace(credential))
+        string? effectiveEndpoint = CopilotEndpointPolicy.ResolveEffectiveEndpoint(seat.ProviderId, seat.Endpoint);
+        if (!CopilotEndpointPolicy.TryNormalizeEndpoint(effectiveEndpoint, out Uri? targetUri, out string? endpointError) ||
+            targetUri is null)
+        {
+            return new CopilotTestResult(
+                seat.Role, seat.ProviderId, seat.Model, CopilotTestStatus.Failed,
+                HasCredential: false, LatencyMs: null,
+                $"Endereço do provedor recusado: {endpointError}.");
+        }
+
+        bool isLocal = CopilotEndpointPolicy.IsLoopbackHost(targetUri);
+        if (string.IsNullOrWhiteSpace(credential) && !isLocal)
         {
             return new CopilotTestResult(
                 seat.Role, seat.ProviderId, seat.Model, CopilotTestStatus.MissingCredential,
                 HasCredential: false, LatencyMs: null,
-                "Não há credencial guardada para este provedor. Guarde a chave no cofre do sistema antes de testar.");
+                "Não há credencial guardada para esta origem do provedor. Guarde a chave no cofre do sistema antes de testar.");
         }
+
+        bool hasCredential = !string.IsNullOrWhiteSpace(credential);
+        string expectedOrigin = CopilotEndpointPolicy.NormalizedOrigin(targetUri);
 
         long started = Environment.TickCount64;
         try
         {
             using HttpResponseMessage response = await http.SendAsync(
-                Request(seat, "Responda apenas com a palavra ok.", credential), cancellationToken);
+                Request(seat, targetUri, "Responda apenas com a palavra ok.", credential), cancellationToken);
             double latency = Environment.TickCount64 - started;
+
+            if (IsRedirect(response) || HasOriginChanged(response, expectedOrigin))
+            {
+                return new CopilotTestResult(
+                    seat.Role, seat.ProviderId, seat.Model, CopilotTestStatus.Failed,
+                    HasCredential: hasCredential, latency,
+                    "O provedor respondeu com redirecionamento HTTP, que é bloqueado para impedir vazamento de credenciais.");
+            }
 
             return new CopilotTestResult(
                 seat.Role,
                 seat.ProviderId,
                 seat.Model,
                 response.IsSuccessStatusCode ? CopilotTestStatus.Ok : CopilotTestStatus.Failed,
-                HasCredential: true,
+                HasCredential: hasCredential,
                 latency,
                 response.IsSuccessStatusCode
                     ? "O provedor respondeu ao teste de conexão."
@@ -274,8 +296,8 @@ public sealed class HttpCopilotProvider : ICopilotProvider
         {
             return new CopilotTestResult(
                 seat.Role, seat.ProviderId, seat.Model, CopilotTestStatus.Failed,
-                HasCredential: true, LatencyMs: null,
-                $"Não foi possível falar com o provedor: {exception.Message}");
+                HasCredential: hasCredential, LatencyMs: null,
+                "Não foi possível falar com o provedor: falha de conexão ou tempo esgotado.");
         }
     }
 
@@ -286,11 +308,29 @@ public sealed class HttpCopilotProvider : ICopilotProvider
         ArgumentNullException.ThrowIfNull(seat);
         ArgumentNullException.ThrowIfNull(prompt);
 
+        string? effectiveEndpoint = CopilotEndpointPolicy.ResolveEffectiveEndpoint(seat.ProviderId, seat.Endpoint);
+        if (!CopilotEndpointPolicy.TryNormalizeEndpoint(effectiveEndpoint, out Uri? targetUri, out string? endpointError) ||
+            targetUri is null)
+        {
+            throw new CopilotRefusal(
+                CopilotRefusal.InvalidCode,
+                $"Endereço do provedor recusado: {endpointError}.");
+        }
+
+        string expectedOrigin = CopilotEndpointPolicy.NormalizedOrigin(targetUri);
         long started = Environment.TickCount64;
         using HttpResponseMessage response = await http.SendAsync(
-            Request(seat, prompt, credential), cancellationToken);
-        string body = await response.Content.ReadAsStringAsync(cancellationToken);
+            Request(seat, targetUri, prompt, credential), cancellationToken);
         double latency = Environment.TickCount64 - started;
+
+        if (IsRedirect(response) || HasOriginChanged(response, expectedOrigin))
+        {
+            throw new CopilotRefusal(
+                CopilotRefusal.InvalidCode,
+                "O provedor respondeu com redirecionamento HTTP, que é bloqueado para impedir vazamento de credenciais.");
+        }
+
+        string body = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -307,11 +347,15 @@ public sealed class HttpCopilotProvider : ICopilotProvider
             latency);
     }
 
-    private static HttpRequestMessage Request(CopilotSeat seat, string prompt, string? credential)
+    private static bool IsRedirect(HttpResponseMessage response) =>
+        (int)response.StatusCode is >= 300 and < 400;
+
+    private static bool HasOriginChanged(HttpResponseMessage response, string expectedOrigin) =>
+        response.RequestMessage?.RequestUri is { } finalUri &&
+        !string.Equals(CopilotEndpointPolicy.NormalizedOrigin(finalUri), expectedOrigin, StringComparison.Ordinal);
+
+    private static HttpRequestMessage Request(CopilotSeat seat, Uri endpoint, string prompt, string? credential)
     {
-        string endpoint = string.IsNullOrWhiteSpace(seat.Endpoint)
-            ? "https://api.openai.com/v1/chat/completions"
-            : seat.Endpoint;
         var payload = new ChatRequest(
             seat.Model,
             new[] { new ChatMessage("user", prompt) },

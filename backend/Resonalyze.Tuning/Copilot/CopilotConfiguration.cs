@@ -118,8 +118,8 @@ public sealed record CopilotConfiguration(
         // A second opinion from the same model is not a review: the two seats must differ in provider or in model, and the
         // roadmap allows even different vendors.
         if (Mode == CopilotMode.CopilotWithReviewer && Reviewer is not null &&
-            string.Equals(Primary.ProviderId, Reviewer.ProviderId, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(Primary.Model, Reviewer.Model, StringComparison.OrdinalIgnoreCase))
+            CopilotProviders.SameIdentity(Primary.ProviderId, Reviewer.ProviderId) &&
+            CopilotProviders.SameIdentity(Primary.Model, Reviewer.Model))
         {
             return "o revisor precisa usar um provedor ou modelo diferente do principal";
         }
@@ -144,9 +144,10 @@ public sealed record CopilotConfiguration(
             return $"o valor de {path}.role não é válido";
         }
 
-        if (seat.Endpoint is { Length: > 0 } endpoint && !Uri.TryCreate(endpoint, UriKind.Absolute, out _))
+        if (seat.Endpoint is { Length: > 0 } endpoint &&
+            !CopilotEndpointPolicy.TryNormalizeEndpoint(endpoint, out _, out string? endpointProblem))
         {
-            return $"o valor de {path}.endpoint precisa ser um endereço absoluto";
+            return $"{path}.endpoint: {endpointProblem}";
         }
 
         return null;
@@ -165,7 +166,219 @@ public static class CopilotProviders
     /// <summary>An OpenAI-compatible chat endpoint, configured by URL and model.</summary>
     public const string OpenAiCompatibleId = "openai-compatible";
 
+    /// <summary>Normalizes a provider or model identifier by trimming surrounding whitespace.</summary>
+    public static string NormalizeId(string? value) => value?.Trim() ?? string.Empty;
+
+    /// <summary>Culture-invariant ordinal comparison of trimmed provider or model identifiers.</summary>
+    public static bool SameIdentity(string? left, string? right) =>
+        string.Equals(NormalizeId(left), NormalizeId(right), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>True when <paramref name="providerId"/> is the offline engine.</summary>
     public static bool IsOffline(string? providerId) =>
-        string.Equals(providerId, OfflineId, StringComparison.OrdinalIgnoreCase);
+        SameIdentity(providerId, OfflineId);
+}
+
+/// <summary>
+/// Endpoint and origin security policy for copilot providers (T27): rejects embedded credentials in URLs (userinfo or
+/// sensitive query/fragment parameters), requires HTTPS for remote endpoints (allowing HTTP only on loopback), and
+/// derives canonical <c>provider@scheme://host:port</c> credential scope keys.
+/// </summary>
+public static class CopilotEndpointPolicy
+{
+    /// <summary>Canonical default endpoint of the <c>openai-compatible</c> provider.</summary>
+    public const string DefaultOpenAiEndpoint = "https://api.openai.com/v1/chat/completions";
+
+    private static readonly string CanonicalDefaultOpenAiOrigin = NormalizedOrigin(new Uri(DefaultOpenAiEndpoint));
+
+    private static readonly HashSet<string> SensitiveQueryKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "api_key", "apikey", "api-key", "x-api-key",
+        "key", "token", "access_token", "access-token", "id_token", "refresh_token",
+        "auth", "authorization", "bearer",
+        "secret", "client_secret", "client-secret",
+        "password", "passwd", "pwd", "pass",
+        "credential", "credentials", "sig", "signature"
+    };
+
+    /// <summary>Resolves the effective endpoint for <paramref name="providerId"/>, applying the canonical default when omitted.</summary>
+    public static string? ResolveEffectiveEndpoint(string? providerId, string? endpoint)
+    {
+        if (CopilotProviders.IsOffline(providerId))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(endpoint))
+        {
+            return endpoint.Trim();
+        }
+
+        return CopilotProviders.SameIdentity(providerId, CopilotProviders.OpenAiCompatibleId)
+            ? DefaultOpenAiEndpoint
+            : null;
+    }
+
+    /// <summary>
+    /// Validates and normalizes <paramref name="endpoint"/>. Error messages never echo the raw URL, userinfo, query or secret.
+    /// </summary>
+    public static bool TryNormalizeEndpoint(string? endpoint, out Uri? uri, out string? error)
+    {
+        uri = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(endpoint))
+        {
+            error = "o endereço do provedor precisa ser informado";
+            return false;
+        }
+
+        string trimmed = endpoint.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? parsed) || parsed is null)
+        {
+            error = "o endereço do provedor precisa ser uma URL absoluta válida";
+            return false;
+        }
+
+        bool isHttp = string.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+        bool isHttps = string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        if (!isHttp && !isHttps)
+        {
+            error = "o endereço do provedor precisa usar o esquema HTTPS (ou HTTP apenas em loopback local)";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(parsed.Host))
+        {
+            error = "o endereço do provedor precisa informar um host válido";
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(parsed.UserInfo))
+        {
+            error = "o endereço do provedor não pode conter credenciais na URL (userinfo); guarde a chave exclusivamente no cofre do sistema";
+            return false;
+        }
+
+        if (HasSensitiveQueryOrFragment(parsed.Query) || HasSensitiveQueryOrFragment(parsed.Fragment))
+        {
+            error = "o endereço do provedor não pode conter credenciais ou tokens na URL; guarde a chave exclusivamente no cofre do sistema";
+            return false;
+        }
+
+        if (isHttp && !IsLoopbackHost(parsed))
+        {
+            error = "provedores remotos exigem HTTPS; HTTP simples é permitido apenas em endereços locais (loopback)";
+            return false;
+        }
+
+        uri = parsed;
+        return true;
+    }
+
+    /// <summary>True when <paramref name="uri"/> targets the local loopback interface only.</summary>
+    public static bool IsLoopbackHost(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        string host = uri.Host;
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string unbracketed = host.Trim('[', ']');
+        return System.Net.IPAddress.TryParse(unbracketed, out System.Net.IPAddress? ip) &&
+               System.Net.IPAddress.IsLoopback(ip);
+    }
+
+    /// <summary>Canonical normalized origin <c>scheme://host:port</c> (culture-invariant).</summary>
+    public static string NormalizedOrigin(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        return string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{uri.Scheme.ToLowerInvariant()}://{uri.IdnHost.ToLowerInvariant()}:{uri.Port}");
+    }
+
+    /// <summary>
+    /// Builds the origin-bound credential scope key <c>provider@scheme://host:port</c>, or null when an explicit endpoint is invalid.
+    /// </summary>
+    public static string? CredentialScopeKey(string providerId, string? endpoint)
+    {
+        string normalizedProvider = CopilotProviders.NormalizeId(providerId).ToLowerInvariant();
+        if (normalizedProvider.Length == 0 || CopilotProviders.IsOffline(normalizedProvider))
+        {
+            return null;
+        }
+
+        string? effective = ResolveEffectiveEndpoint(normalizedProvider, endpoint);
+        if (effective is null)
+        {
+            return normalizedProvider;
+        }
+
+        if (!TryNormalizeEndpoint(effective, out Uri? uri, out _) || uri is null)
+        {
+            return null;
+        }
+
+        return string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{normalizedProvider}@{NormalizedOrigin(uri)}");
+    }
+
+    /// <summary>True when <paramref name="uri"/> is the canonical default origin for <paramref name="providerId"/>.</summary>
+    public static bool IsCanonicalDefaultOrigin(string providerId, Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        return CopilotProviders.SameIdentity(providerId, CopilotProviders.OpenAiCompatibleId) &&
+               string.Equals(NormalizedOrigin(uri), CanonicalDefaultOpenAiOrigin, StringComparison.Ordinal);
+    }
+
+    private static bool HasSensitiveQueryOrFragment(string? part)
+    {
+        if (string.IsNullOrEmpty(part))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> trimmed = part.AsSpan().TrimStart('?', '#');
+        if (trimmed.IsEmpty)
+        {
+            return false;
+        }
+
+        string[] pairs = trimmed.ToString().Split('&', StringSplitOptions.RemoveEmptyEntries);
+        foreach (string pair in pairs)
+        {
+            int eq = pair.IndexOf('=');
+            string rawKey = eq >= 0 ? pair[..eq] : pair;
+            string rawValue = eq >= 0 ? pair[(eq + 1)..] : string.Empty;
+            string key = DecodeComponent(rawKey).Trim();
+            string value = DecodeComponent(rawValue).Trim();
+
+            if (SensitiveQueryKeys.Contains(key))
+            {
+                return true;
+            }
+
+            if (value.StartsWith("sk-", StringComparison.OrdinalIgnoreCase) ||
+                value.StartsWith("bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string DecodeComponent(string value)
+    {
+        try
+        {
+            return Uri.UnescapeDataString(value.Replace('+', ' '));
+        }
+        catch (UriFormatException)
+        {
+            return value;
+        }
+    }
 }

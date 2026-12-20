@@ -22,7 +22,8 @@ public static class CopilotOpinionValidator
     /// <param name="opinion">The opinion to check.</param>
     /// <param name="context">The deterministic context it was answered from.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    public static CopilotRefusal? FindProblem(CopilotOpinion? opinion, CopilotContext context)
+    public static CopilotRefusal? FindProblem(
+        CopilotOpinion? opinion, CopilotContext context, CopilotConfiguration? configuration = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (opinion is null)
@@ -47,11 +48,29 @@ public static class CopilotOpinionValidator
                 "O parecer precisa dizer o provedor e o modelo que o produziram.");
         }
 
+        if (opinion.Provenance.Role != CopilotRole.Primary)
+        {
+            return new CopilotRefusal(
+                CopilotRefusal.InvalidCode,
+                "O parecer principal precisa vir do papel Primary.");
+        }
+
         if (!string.Equals(opinion.Provenance.SessionRevisionId, context.SessionRevisionId, StringComparison.Ordinal))
         {
             return new CopilotRefusal(
                 CopilotRefusal.StaleRevisionCode,
                 "A proveniência do parecer aponta para outra revisão da sessão que o parecer em si.");
+        }
+
+        if (configuration is not null && configuration.UsesProvider)
+        {
+            if (!CopilotProviders.SameIdentity(opinion.Provenance.Provider, configuration.Primary.ProviderId) ||
+                !CopilotProviders.SameIdentity(opinion.Provenance.Model, configuration.Primary.Model))
+            {
+                return new CopilotRefusal(
+                    CopilotRefusal.InvalidCode,
+                    "A proveniência do parecer principal não corresponde ao provedor e modelo configurados no assento Primary.");
+            }
         }
 
         if (string.IsNullOrWhiteSpace(opinion.BaseId))
@@ -138,7 +157,8 @@ public static class CopilotOpinionValidator
     /// <param name="opinion">The primary opinion it reviews.</param>
     /// <param name="context">The deterministic context both were answered from.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    public static CopilotRefusal? FindProblem(CopilotReview? review, CopilotOpinion opinion, CopilotContext context)
+    public static CopilotRefusal? FindProblem(
+        CopilotReview? review, CopilotOpinion opinion, CopilotContext context, CopilotConfiguration? configuration = null)
     {
         ArgumentNullException.ThrowIfNull(opinion);
         ArgumentNullException.ThrowIfNull(context);
@@ -169,13 +189,39 @@ public static class CopilotOpinionValidator
                 "A revisão precisa vir do papel de revisor.");
         }
 
+        if (!string.Equals(review.Provenance.SessionRevisionId, context.SessionRevisionId, StringComparison.Ordinal))
+        {
+            return new CopilotRefusal(
+                CopilotRefusal.StaleRevisionCode,
+                "A proveniência da revisão aponta para outra revisão da sessão.");
+        }
+
+        if (!CopilotProviders.SameIdentity(review.PrimaryProvider, opinion.Provenance?.Provider) ||
+            !CopilotProviders.SameIdentity(review.PrimaryModel, opinion.Provenance?.Model))
+        {
+            return new CopilotRefusal(
+                CopilotRefusal.InvalidCode,
+                "A revisão referencia um provedor ou modelo principal diferente do parecer revisado.");
+        }
+
         // The reviewer must be a different seat from the primary: a second opinion from the same model is not a review.
-        if (string.Equals(review.Provenance.Provider, opinion.Provenance?.Provider, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(review.Provenance.Model, opinion.Provenance?.Model, StringComparison.OrdinalIgnoreCase))
+        if (CopilotProviders.SameIdentity(review.Provenance.Provider, opinion.Provenance?.Provider) &&
+            CopilotProviders.SameIdentity(review.Provenance.Model, opinion.Provenance?.Model))
         {
             return new CopilotRefusal(
                 CopilotRefusal.InvalidCode,
                 "A revisão precisa vir de um provedor ou modelo diferente do principal para ser uma segunda opinião.");
+        }
+
+        if (configuration is not null && configuration.UsesReviewer && configuration.Reviewer is { } reviewerSeat)
+        {
+            if (!CopilotProviders.SameIdentity(review.Provenance.Provider, reviewerSeat.ProviderId) ||
+                !CopilotProviders.SameIdentity(review.Provenance.Model, reviewerSeat.Model))
+            {
+                return new CopilotRefusal(
+                    CopilotRefusal.InvalidCode,
+                    "A proveniência da revisão não corresponde ao provedor e modelo configurados no assento Reviewer.");
+            }
         }
 
         if (!Enum.IsDefined(review.Verdict))
@@ -233,9 +279,10 @@ public static class CopilotOpinionValidator
     /// Runs <see cref="FindProblem(CopilotOpinion?, CopilotContext)"/> and throws when the opinion is refused.
     /// </summary>
     /// <exception cref="CopilotRefusal">The opinion is refused; the message is in Portuguese.</exception>
-    public static CopilotOpinion Accept(CopilotOpinion? opinion, CopilotContext context)
+    public static CopilotOpinion Accept(
+        CopilotOpinion? opinion, CopilotContext context, CopilotConfiguration? configuration = null)
     {
-        if (FindProblem(opinion, context) is { } refusal)
+        if (FindProblem(opinion, context, configuration) is { } refusal)
         {
             throw refusal;
         }
@@ -244,12 +291,13 @@ public static class CopilotOpinionValidator
     }
 
     /// <summary>
-    /// Runs <see cref="FindProblem(CopilotReview?, CopilotOpinion, CopilotContext)"/> and throws when the review is refused.
+    /// Runs <see cref="FindProblem(CopilotReview?, CopilotOpinion, CopilotContext, CopilotConfiguration?)"/> and throws when the review is refused.
     /// </summary>
     /// <exception cref="CopilotRefusal">The review is refused; the message is in Portuguese.</exception>
-    public static CopilotReview Accept(CopilotReview? review, CopilotOpinion opinion, CopilotContext context)
+    public static CopilotReview Accept(
+        CopilotReview? review, CopilotOpinion opinion, CopilotContext context, CopilotConfiguration? configuration = null)
     {
-        if (FindProblem(review, opinion, context) is { } refusal)
+        if (FindProblem(review, opinion, context, configuration) is { } refusal)
         {
             throw refusal;
         }

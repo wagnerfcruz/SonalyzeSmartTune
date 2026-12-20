@@ -1200,7 +1200,31 @@ public sealed class WizardSessionState
             throw new CopilotRefusal(CopilotRefusal.InvalidCode, "Informe a configuração do copiloto.");
         }
 
-        if (configuration.FindProblem() is { } problem)
+        CopilotConfiguration normalized = configuration with
+        {
+            Primary = configuration.Primary is null
+                ? null!
+                : configuration.Primary with
+                {
+                    ProviderId = CopilotProviders.NormalizeId(configuration.Primary.ProviderId),
+                    Model = CopilotProviders.NormalizeId(configuration.Primary.Model),
+                    Endpoint = string.IsNullOrWhiteSpace(configuration.Primary.Endpoint)
+                        ? null
+                        : configuration.Primary.Endpoint.Trim()
+                },
+            Reviewer = configuration.Reviewer is null
+                ? null
+                : configuration.Reviewer with
+                {
+                    ProviderId = CopilotProviders.NormalizeId(configuration.Reviewer.ProviderId),
+                    Model = CopilotProviders.NormalizeId(configuration.Reviewer.Model),
+                    Endpoint = string.IsNullOrWhiteSpace(configuration.Reviewer.Endpoint)
+                        ? null
+                        : configuration.Reviewer.Endpoint.Trim()
+                }
+        };
+
+        if (normalized.FindProblem() is { } problem)
         {
             throw new CopilotRefusal(CopilotRefusal.InvalidCode, $"A configuração do copiloto é inválida: {problem}.");
         }
@@ -1208,7 +1232,7 @@ public sealed class WizardSessionState
         gate.Wait();
         try
         {
-            copilot = copilot with { Configuration = configuration };
+            copilot = copilot with { Configuration = normalized };
             return copilot.Configuration;
         }
         finally
@@ -1218,9 +1242,9 @@ public sealed class WizardSessionState
     }
 
     /// <summary>
-    /// Records an accepted opinion and, when the mode has a reviewer, its review (T27). The opinion is validated against
-    /// <paramref name="context"/> first — the same validator the HTTP route runs — so a stale or unsupported opinion never
-    /// reaches the session. Accepting an opinion of a revision replaces the earlier one of that same revision.
+    /// Records an accepted opinion and, when the mode has a reviewer, its review (T27). Mode, live session revision,
+    /// configured seat provenance and review rules are validated atomically under the session gate so concurrent
+    /// configuration changes or project switches never commit a stale or mismatched opinion.
     /// </summary>
     /// <param name="opinion">The opinion to record.</param>
     /// <param name="review">The reviewer's answer; null when the mode has none.</param>
@@ -1235,27 +1259,44 @@ public sealed class WizardSessionState
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        CopilotOpinion accepted = CopilotOpinionValidator.Accept(opinion, context);
-        CopilotReview? acceptedReview = review is null
-            ? null
-            : CopilotOpinionValidator.Accept(review, accepted, context);
-
         gate.Wait();
         try
         {
-            if (!copilot.Configuration.UsesReviewer && acceptedReview is not null)
+            CopilotConfiguration activeConfig = copilot.Configuration;
+            if (!activeConfig.UsesProvider)
+            {
+                throw new CopilotRefusal(
+                    CopilotRefusal.OfflineModeCode,
+                    "O copiloto está desligado: o motor determinístico calcula todos os valores e nenhum parecer é registrado.");
+            }
+
+            if (!activeConfig.UsesReviewer && review is not null)
             {
                 throw new CopilotRefusal(
                     CopilotRefusal.NoReviewerCode,
                     "O modo atual não tem revisor: configure o modo com revisor antes de registrar uma revisão.");
             }
 
-            if (copilot.Configuration.UsesReviewer && acceptedReview is null)
+            if (activeConfig.UsesReviewer && review is null)
             {
                 throw new CopilotRefusal(
                     CopilotRefusal.NoReviewerCode,
                     "O modo com revisor exige a revisão do segundo modelo antes de registrar o parecer.");
             }
+
+            // Re-verify the live session revision under the gate so concurrent edits or project switches fail cleanly.
+            string liveRevision = CurrentCopilotSessionRevisionCore();
+            if (!string.Equals(liveRevision, context.SessionRevisionId, StringComparison.Ordinal))
+            {
+                throw new CopilotRefusal(
+                    CopilotRefusal.StaleRevisionCode,
+                    "A sessão ou o projeto mudou desde a geração do contexto. Peça um novo parecer sobre o contexto atual.");
+            }
+
+            CopilotOpinion accepted = CopilotOpinionValidator.Accept(opinion, context, activeConfig);
+            CopilotReview? acceptedReview = review is null
+                ? null
+                : CopilotOpinionValidator.Accept(review, accepted, context, activeConfig);
 
             var evidenceIds = new List<string>(context.Evidence.Count);
             foreach (CopilotEvidence evidence in context.Evidence)
@@ -1270,7 +1311,7 @@ public sealed class WizardSessionState
                 Array.AsReadOnly(evidenceIds.ToArray()));
 
             // The opinions of one revision are a single answer: a second opinion of the same revision replaces the first, so
-            // the list never holds two contradictory answers to the same question.
+            // the list never holds two contradictory answers to the same question, while earlier revisions remain as history.
             var kept = new List<CopilotAcceptedOpinion>(copilot.Accepted.Count + 1);
             foreach (CopilotAcceptedOpinion existing in copilot.Accepted)
             {
@@ -1289,6 +1330,28 @@ public sealed class WizardSessionState
         {
             gate.Release();
         }
+    }
+
+    private string CurrentCopilotSessionRevisionCore()
+    {
+        IReadOnlyList<CaptureDocument> liveCaptures;
+        try
+        {
+            liveCaptures = ProjectMapper.ToCaptureDocuments(captureSession.GetAll());
+        }
+        catch (ArgumentException)
+        {
+            liveCaptures = Array.Empty<CaptureDocument>();
+        }
+
+        DateTimeOffset stamp = DateTimeOffset.UtcNow;
+        ProjectDocument liveProject = BuildDocumentCore(
+            id: projectId ?? string.Empty,
+            name: projectName,
+            created: createdUtc ?? stamp,
+            updated: updatedUtc ?? stamp,
+            captures: liveCaptures);
+        return CopilotSessionRevision.Of(liveProject);
     }
 
     private int IndexOfSession(string? sessionId)

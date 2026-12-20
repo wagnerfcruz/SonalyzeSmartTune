@@ -285,4 +285,74 @@ public static class CopilotSecretStores
         KeychainCopilotSecretStore.IsSupported
             ? new KeychainCopilotSecretStore()
             : new InMemoryCopilotSecretStore();
+
+    /// <summary>
+    /// Stores <paramref name="secret"/> scoped to <paramref name="providerId"/> and the normalized origin of
+    /// <paramref name="endpoint"/>, so a credential can never be forwarded to a different host, scheme or port.
+    /// </summary>
+    public static bool TryStoreForSeat(
+        ICopilotSecretStore store,
+        string providerId,
+        string? endpoint,
+        string? secret,
+        out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        string? scopeKey = CopilotEndpointPolicy.CredentialScopeKey(providerId, endpoint);
+        if (scopeKey is null)
+        {
+            error = "Não é possível vincular credencial a um provedor desligado ou a um endereço inválido.";
+            return false;
+        }
+
+        return store.TryStore(scopeKey, secret, out error);
+    }
+
+    /// <summary>
+    /// Reads the credential bound to <paramref name="providerId"/> and the normalized origin of
+    /// <paramref name="endpoint"/>. Legacy provider-only credentials are read only when the seat targets the
+    /// provider's canonical default origin (or a non-HTTP custom provider with no endpoint), never for a different origin.
+    /// </summary>
+    public static string? ReadForSeat(ICopilotSecretStore store, string providerId, string? endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        string normalizedProvider = CopilotProviders.NormalizeId(providerId);
+        if (normalizedProvider.Length == 0 || CopilotProviders.IsOffline(normalizedProvider))
+        {
+            return null;
+        }
+
+        string? effective = CopilotEndpointPolicy.ResolveEffectiveEndpoint(normalizedProvider, endpoint);
+        if (effective is null)
+        {
+            return store.Read(normalizedProvider);
+        }
+
+        if (!CopilotEndpointPolicy.TryNormalizeEndpoint(effective, out Uri? uri, out _) || uri is null)
+        {
+            return null;
+        }
+
+        string? scopeKey = CopilotEndpointPolicy.CredentialScopeKey(normalizedProvider, effective);
+        if (scopeKey is not null)
+        {
+            string? scoped = store.Read(scopeKey);
+            if (!string.IsNullOrEmpty(scoped))
+            {
+                return scoped;
+            }
+        }
+
+        // Legacy compatibility: allow a provider-only key ONLY for the canonical default origin (never cross-origin).
+        if (CopilotEndpointPolicy.IsCanonicalDefaultOrigin(normalizedProvider, uri))
+        {
+            return store.Read(normalizedProvider);
+        }
+
+        return null;
+    }
+
+    /// <summary>True when a valid origin-bound credential exists for the seat.</summary>
+    public static bool HasCredentialForSeat(ICopilotSecretStore store, string providerId, string? endpoint) =>
+        ReadForSeat(store, providerId, endpoint) is { Length: > 0 };
 }
