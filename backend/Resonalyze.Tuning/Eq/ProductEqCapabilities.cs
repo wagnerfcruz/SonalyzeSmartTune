@@ -209,6 +209,16 @@ public sealed record ProductEqCapabilities(
                    $"(abaixo de Nyquist em {PtBr.Number(NyquistHz, 0)} Hz).";
         }
 
+        if (FrequencyStepHz > 0.0)
+        {
+            double nearestHz = Math.Round(frequencyHz / FrequencyStepHz, MidpointRounding.AwayFromZero) * FrequencyStepHz;
+            if (Math.Abs(frequencyHz - nearestHz) > 1e-4)
+            {
+                return $"A frequência de {PtBr.Number(frequencyHz, 1)} Hz do slot {slotNumber} do canal '{channelId}' " +
+                       $"está fora do passo de {PtBr.Number(FrequencyStepHz, 1)} Hz do perfil.";
+            }
+        }
+
         if (!double.IsFinite(gainDb) ||
             gainDb < BandGainMinDb - 1e-9 ||
             gainDb > BandGainMaxDb + 1e-9)

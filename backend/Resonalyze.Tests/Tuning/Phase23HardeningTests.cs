@@ -114,6 +114,35 @@ public sealed class Phase23HardeningTests
             new ProductEqEditRequest(new[] { new ProductEqSlotEdit(1, "Peaking", 100.0, -2.04, 1.0) }),
             state);
         Assert.IsType<ProblemHttpResult>(offStep.Result);
+
+        // 3) Two narrow Q=50 bells at 1000 Hz, +2 dB each peak at +4 dB between 24-pt/oct display bins and must be refused.
+        var narrowCascade = ProductEqEndpoints.EditBank(
+            "mb-left",
+            new ProductEqEditRequest(new[]
+            {
+                new ProductEqSlotEdit(1, "Peaking", 1000.0, 2.0, 50.0),
+                new ProductEqSlotEdit(2, "Peaking", 1000.0, 2.0, 50.0)
+            }),
+            state);
+        Assert.IsType<ProblemHttpResult>(narrowCascade.Result);
+        Assert.Empty(state.GetSnapshot().CurrentConfigVersion!.Channels[0].PeqBank.Slots);
+    }
+
+    [Fact]
+    public void T22_T25_CapabilitiesRefuseFrequencyNotAlignedToFrequencyStepHz()
+    {
+        var capabilities = new ProductEqCapabilities(
+            SlotCount: 10,
+            AllowedTypes: new[] { PeqBandType.Peaking },
+            QConvention: PeqQConvention.Rbj,
+            BandGainStepDb: 0.1,
+            BandGainMinDb: -12.0,
+            BandGainMaxDb: 12.0,
+            FrequencyStepHz: 10.0,
+            ProcessorSampleRateHz: 48_000);
+
+        Assert.NotNull(capabilities.FindSlotParameterProblem(1, 103.0, -2.0, 1.0, "mb-left"));
+        Assert.Null(capabilities.FindSlotParameterProblem(1, 100.0, -2.0, 1.0, "mb-left"));
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -218,55 +247,102 @@ public sealed class Phase23HardeningTests
         Assert.Contains("efetivamente niveladas", ab.InconclusiveReason!, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void T30_AbMapsStructuredAcousticKeyToPersistedVariantId()
+    {
+        const string keyA = "0|0|0.000|0.000|0:0.000:0.000";
+        const string keyB = "1|0|0.000|0.000|0:0.000:0.000";
+        AbVariant[] levelled =
+        {
+            new("variant-a", "Variante A", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("variant-b", "Variante B", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+        var map = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [keyA] = "variant-a",
+            [keyB] = "variant-b"
+        };
+
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: keyB,
+            comparisons: 3,
+            candidateKeys: new[] { keyA, keyB },
+            requiredCandidateKeys: new[] { keyA, keyB },
+            candidateVariantIds: map);
+
+        Assert.True(ab.PairLevelled);
+        Assert.True(ab.IsConclusive);
+        Assert.Equal(keyB, ab.PreferredCandidateKey);
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
-    // T30 — Finding #7: Planner selects the point where the engines actually diverge (p1, not p5)
+    // T30 — Finding #7: Planner selects the point where the engines actually diverge (normalized by repeatability)
     // ---------------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public void T30_PlannerSelectsDiscriminatingPointWhenP5HasZeroDivergence()
+    public void T30_PlannerSelectsDiscriminatingPointNormalizedByRepeatability()
     {
+        var okCurve = new PythonReviewCurveComparison(0.0, 1, 0, 1e-6, WithinTolerance: true);
         var candA = new PythonReviewCandidateComparison(
             "a",
             Array.Empty<PythonReviewMetricComparison>(),
             new[]
             {
-                new PythonReviewPointComparison("central", "p1", "left", new[]
+                new PythonReviewPointComparison("esquerdo", "p1", "central", new[]
                 {
-                    new PythonReviewMetricComparison("widthOct", 0.5, 0.5, 0.0, 0.05, true)
-                }),
-                new PythonReviewPointComparison("central", "p5", "left", new[]
+                    new PythonReviewMetricComparison("widthOct", 0.5, 0.5, 0.0, 0.05, true),
+                    new PythonReviewMetricComparison("lossDb", 1.0, 1.0, 0.0, 0.05, true)
+                }, okCurve, okCurve, WithinTolerance: true),
+                new PythonReviewPointComparison("esquerdo", "p5", "central", new[]
                 {
-                    new PythonReviewMetricComparison("widthOct", 0.5, 0.5, 0.0, 0.05, true)
-                })
-            });
+                    new PythonReviewMetricComparison("widthOct", 0.5, 0.5, 0.0, 0.05, true),
+                    new PythonReviewMetricComparison("lossDb", 1.0, 1.0, 0.0, 0.05, true)
+                }, okCurve, okCurve, WithinTolerance: true)
+            },
+            WithinTolerance: true);
 
+        // Repeatability is 0.1 oct and 1.0 dB: p1 exceeds repeatability (0.3 oct = 3x), while p5 stays within (0.8 dB = 0.8x).
         var candB = new PythonReviewCandidateComparison(
             "b",
             Array.Empty<PythonReviewMetricComparison>(),
             new[]
             {
-                new PythonReviewPointComparison("central", "p1", "left", new[]
+                new PythonReviewPointComparison("esquerdo", "p1", "central", new[]
                 {
-                    new PythonReviewMetricComparison("widthOct", 0.2, 0.8, 0.6, 0.05, false)
-                }),
-                new PythonReviewPointComparison("central", "p5", "left", new[]
+                    new PythonReviewMetricComparison("widthOct", 0.2, 0.5, 0.3, 0.05, false),
+                    new PythonReviewMetricComparison("lossDb", 1.0, 1.0, 0.0, 0.05, true)
+                }, okCurve, okCurve, WithinTolerance: false),
+                new PythonReviewPointComparison("esquerdo", "p5", "central", new[]
                 {
-                    new PythonReviewMetricComparison("widthOct", 0.9, 0.9, 0.0, 0.05, true)
-                })
-            });
+                    new PythonReviewMetricComparison("widthOct", 0.9, 0.9, 0.0, 0.05, true),
+                    new PythonReviewMetricComparison("lossDb", 1.0, 1.8, 0.8, 0.05, false)
+                }, okCurve, okCurve, WithinTolerance: false)
+            },
+            WithinTolerance: false);
 
         var report = new PythonReviewReport(
             PythonReviewStatus.Ok,
-            "1.0",
-            "grave",
             Message: null,
-            PythonReviewDivergenceKind.Calculation,
-            new[] { candA, candB },
-            new PythonReviewCriterionComparison("a", "b", Agrees: false, Reason: "Diverge"),
-            new[] { new PythonReviewPositionResult("central", "a", "b", Agrees: false) });
+            ContractVersion: "1.0",
+            JunctionClassName: "grave",
+            Tolerances: PythonReviewTolerances.Default,
+            Calculation: new[] { candA, candB },
+            Criterion: new PythonReviewCriterionStage(
+                new[] { "a", "b" }, new[] { "b", "a" }, "a", "b", Agrees: false, Compared: false),
+            Positions: new[]
+            {
+                new PythonReviewPositionResult(
+                    "central", new[] { "a", "b" }, new[] { "b", "a" }, "a", "b", Agrees: false, WithinTolerance: false)
+            },
+            Divergence: PythonReviewDivergenceKind.Calculation,
+            CSharpCriteria: "C#",
+            PythonCriteria: "Python",
+            SharedOrigin: "Shared",
+            ElapsedMs: 1.0);
 
         GuidedMeasurementPlan plan = GuidedMeasurementPlanner.Plan(
-            report, repeatabilityDb: 0.5, repeatabilityWidthOct: 0.1, currentCandidateKey: "a");
+            report, repeatabilityDb: 1.0, repeatabilityWidthOct: 0.1, currentCandidateKey: "a");
 
         Assert.True(plan.TrialNeeded);
         Assert.Contains(plan.Steps, step =>

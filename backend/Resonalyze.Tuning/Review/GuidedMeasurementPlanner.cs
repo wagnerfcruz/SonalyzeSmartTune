@@ -129,7 +129,8 @@ public static class GuidedMeasurementPlanner
         }
 
         discriminating ??= CandidateDiffering(PositionOf(report, divergent[0]), current, keys);
-        IReadOnlyList<GuidedMeasurementStep> steps = StepsOf(report, divergent, discriminating, criterion);
+        IReadOnlyList<GuidedMeasurementStep> steps = StepsOf(
+            report, divergent, discriminating, criterion, repeatabilityDb, repeatabilityWidthOct);
 
         return new GuidedMeasurementPlan(
             TrialNeeded: true,
@@ -244,16 +245,33 @@ public static class GuidedMeasurementPlanner
 
     /// <summary>
     /// The point in <paramref name="position"/> where the two engines diverge the most for
-    /// <paramref name="discriminating"/> (falling back to all candidates in that position, then
-    /// <see cref="BenchPointOf"/>).
+    /// <paramref name="discriminating"/> after normalizing each metric by its measured repeatability (preferring
+    /// points that actually exceed repeatability and handling zero tolerance explicitly; falling back to all
+    /// candidates in that position, then <see cref="BenchPointOf"/>).
     /// </summary>
     public static string? DiscriminatingPointOf(
-        PythonReviewReport report, string position, string? discriminating)
+        PythonReviewReport report,
+        string position,
+        string? discriminating,
+        double repeatabilityDb = 0.0,
+        double repeatabilityWidthOct = 0.0)
     {
         ArgumentNullException.ThrowIfNull(report);
 
+        static double Normalized(double diff, double tolerance)
+        {
+            if (!(diff > 0.0))
+            {
+                return 0.0;
+            }
+
+            return tolerance > 0.0 ? diff / tolerance : double.PositiveInfinity;
+        }
+
         string? bestPoint = null;
-        double bestScore = 0.0;
+        bool bestExceeds = false;
+        double bestNormalized = 0.0;
+        double bestRaw = 0.0;
 
         void ScanCandidate(PythonReviewCandidateComparison candidate)
         {
@@ -264,11 +282,30 @@ public static class GuidedMeasurementPlanner
                     continue;
                 }
 
-                double score = Math.Max(DifferenceOf(point, "widthOct"), DifferenceOf(point, "lossDb"));
-                if (score > bestScore)
+                double widthDiff = DifferenceOf(point, "widthOct");
+                double lossDiff = DifferenceOf(point, "lossDb");
+                double raw = Math.Max(widthDiff, lossDiff);
+                if (!(raw > 0.0))
                 {
-                    bestScore = score;
+                    continue;
+                }
+
+                bool exceeds = widthDiff > repeatabilityWidthOct || lossDiff > repeatabilityDb;
+                double normalized = Math.Max(
+                    Normalized(widthDiff, repeatabilityWidthOct),
+                    Normalized(lossDiff, repeatabilityDb));
+
+                bool better = bestPoint is null ||
+                              (exceeds && !bestExceeds) ||
+                              (exceeds == bestExceeds &&
+                               (normalized > bestNormalized ||
+                                (normalized == bestNormalized && raw > bestRaw)));
+                if (better)
+                {
                     bestPoint = point.PointId;
+                    bestExceeds = exceeds;
+                    bestNormalized = normalized;
+                    bestRaw = raw;
                 }
             }
         }
@@ -312,7 +349,9 @@ public static class GuidedMeasurementPlanner
         PythonReviewReport report,
         List<string> divergent,
         string? discriminating,
-        bool criterion)
+        bool criterion,
+        double repeatabilityDb,
+        double repeatabilityWidthOct)
     {
         var steps = new List<GuidedMeasurementStep>();
         bool bass = string.Equals(report.JunctionClassName, BassJunctionName, StringComparison.Ordinal) ||
@@ -391,7 +430,7 @@ public static class GuidedMeasurementPlanner
         {
             string? point = criterion
                 ? BenchPointOf(report, position)
-                : DiscriminatingPointOf(report, position, discriminating);
+                : DiscriminatingPointOf(report, position, discriminating, repeatabilityDb, repeatabilityWidthOct);
             if (point is null)
             {
                 continue;

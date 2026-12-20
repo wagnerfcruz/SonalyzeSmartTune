@@ -55,9 +55,12 @@ public sealed record GuidedMeasurementRequest(
 /// <summary>The levelled A/B as the decide request carries it (T30).</summary>
 /// <param name="PreferredCandidateKey">The candidate the listener preferred; null for no preference.</param>
 /// <param name="Comparisons">How many A/B switches were heard.</param>
+/// <param name="CandidateVariantIds">Optional explicit association from acoustic candidate keys (as emitted by the
+/// T29 reviewer) to persisted project variant IDs levelled by T18.</param>
 public sealed record GuidedAbRequest(
     string? PreferredCandidateKey = null,
-    int? Comparisons = null);
+    int? Comparisons = null,
+    IReadOnlyDictionary<string, string>? CandidateVariantIds = null);
 
 /// <summary>Request body for <c>POST /api/review/guided/{decisionId}/decide</c> (T30).</summary>
 /// <param name="Measurements">The control measurements read after the plan.</param>
@@ -486,12 +489,16 @@ public static class GuidedDecisionEndpoints
                 requiredAb.Add(existing.Plan.DiscriminatingCandidateKey);
             }
 
+            WizardSessionSnapshot snapshot = state.GetSnapshot();
+            IReadOnlyDictionary<string, string> candidateVariantIds =
+                ResolveCandidateVariantIds(snapshot, existing, requestedAb.CandidateVariantIds);
             ab = GuidedAbResult.FromLeveled(
-                LeveledVariants(state.GetSnapshot(), existing),
+                LeveledVariants(snapshot, existing),
                 requestedAb.PreferredCandidateKey,
                 comparisons,
                 existing.Plan.CandidateKeys,
-                requiredAb);
+                requiredAb,
+                candidateVariantIds);
         }
 
         try
@@ -630,6 +637,68 @@ public static class GuidedDecisionEndpoints
             PlantRoundId: VerificationEndpoints.AcquisitionRoundOf(snapshot, record.RoundId));
 
         return VariantLeveler.Level(inputs, SumPredictor.Plants(inputs, refusals: null));
+    }
+
+    // Associates structured acoustic candidate keys (frontShiftTicks|subInvert|subLevelDb|rotation|allPass) with
+    // persisted project VariantDocument IDs so T18 levelled variants match T29/T30 candidate keys automatically, while
+    // honoring any explicit mapping supplied by the caller.
+    private static IReadOnlyDictionary<string, string> ResolveCandidateVariantIds(
+        WizardSessionSnapshot snapshot,
+        GuidedDecisionRecord record,
+        IReadOnlyDictionary<string, string>? explicitMap)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
+        ChannelSetup? sub = WizardEndpoints.ResolveChannel(project, null, ChannelRole.Subwoofer, ChannelSide.Mono);
+        ChannelSetup? left = WizardEndpoints.ResolveChannel(project, null, ChannelRole.Midbass, ChannelSide.Left);
+        double delayStepMs = snapshot.Profile.Grid.DelayStepMs;
+
+        if (sub is not null && left is not null && delayStepMs > 0.0 && double.IsFinite(delayStepMs))
+        {
+            ChannelConfig? baseLeft = project.ChannelConfigFor(record.ConfigVersionId, left.ChannelId);
+            double baseFrontDelayMs = baseLeft?.DelayMs ?? 0.0;
+
+            foreach (VariantDocument variant in snapshot.Variants)
+            {
+                ChannelConfig? variantSub = variant.Channels.FirstOrDefault(channel =>
+                    string.Equals(channel.ChannelId, sub.ChannelId, StringComparison.Ordinal));
+                ChannelConfig? variantLeft = variant.Channels.FirstOrDefault(channel =>
+                    string.Equals(channel.ChannelId, left.ChannelId, StringComparison.Ordinal));
+                if (variantSub is null)
+                {
+                    continue;
+                }
+
+                int frontShiftTicks = (int)Math.Round(
+                    ((variantLeft?.DelayMs ?? baseFrontDelayMs) - baseFrontDelayMs) / delayStepMs,
+                    MidpointRounding.AwayFromZero);
+                string rotation = (variantSub.RotationDegrees ?? 0.0).ToString("F3", CultureInfo.InvariantCulture);
+                string allPass = variantSub.AllPass is { } setting
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{setting.Order}:{setting.FrequencyHz.ToString("F3", CultureInfo.InvariantCulture)}:" +
+                        $"{setting.Q.ToString("F3", CultureInfo.InvariantCulture)}")
+                    : "0:0.000:0.000";
+                string acousticKey = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{frontShiftTicks}|{(variantSub.Invert ? 1 : 0)}|" +
+                    $"{variantSub.GainDb.ToString("F3", CultureInfo.InvariantCulture)}|{rotation}|{allPass}");
+                map.TryAdd(acousticKey, variant.Id);
+            }
+        }
+
+        if (explicitMap is not null)
+        {
+            foreach (KeyValuePair<string, string> entry in explicitMap)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.Key) && !string.IsNullOrWhiteSpace(entry.Value))
+                {
+                    map[entry.Key] = entry.Value;
+                }
+            }
+        }
+
+        return map;
     }
 
     private static GuidedPredictionDto ToPredictionDto(GuidedPredictionSnapshot predictions) => new(

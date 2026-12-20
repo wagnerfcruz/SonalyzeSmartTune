@@ -386,7 +386,8 @@ public static class ProductEqEndpoints
                 }
             }
 
-            double[] previewCascade = CascadeDb(bank, grid, capabilities.ProcessorSampleRateHz);
+            IReadOnlyList<double> checkGrid = EnvelopeCheckGrid(grid, bank, capabilities);
+            double[] previewCascade = CascadeDb(bank, checkGrid, capabilities.ProcessorSampleRateHz);
             double peakCascade = previewCascade.Where(double.IsFinite).DefaultIfEmpty(0.0).Max();
             if (peakCascade > ceiling + 1e-6)
             {
@@ -809,6 +810,66 @@ public static class ProductEqEndpoints
         }
 
         return grid;
+    }
+
+    // Envelope verification grid: includes the display grid plus every active slot's exact center frequency, dense
+    // local samples around each center (including bandwidth-scaled offsets for narrow high-Q bells), and geometric
+    // midpoints between active slots so overlapping narrow peaks can never slip between display grid bins.
+    private static IReadOnlyList<double> EnvelopeCheckGrid(
+        IReadOnlyList<double> displayGrid, DeclaredPeqBank bank, ProductEqCapabilities capabilities)
+    {
+        double nyquist = capabilities.ProcessorSampleRateHz * 0.5;
+        double minHz = Math.Max(1.0, capabilities.MinFrequencyHz);
+        double maxHz = Math.Min(capabilities.MaxFrequencyHz, nyquist * 0.999);
+
+        var points = new List<double>(displayGrid.Count + bank.Slots.Count * 16);
+        points.AddRange(displayGrid);
+
+        var activeCenters = new List<double>(bank.Slots.Count);
+        double[] relativeOffsets = { -0.02, -0.01, -0.005, -0.0025, -0.001, 0.0, 0.001, 0.0025, 0.005, 0.01, 0.02 };
+
+        foreach (DeclaredPeqSlot slot in bank.Slots)
+        {
+            if (slot.Bypassed || !double.IsFinite(slot.FrequencyHz) || slot.FrequencyHz <= 0.0)
+            {
+                continue;
+            }
+
+            double fc = Math.Clamp(slot.FrequencyHz, minHz, maxHz);
+            activeCenters.Add(fc);
+            points.Add(fc);
+
+            double qScale = slot.Q > 1.0 && double.IsFinite(slot.Q) ? 1.0 / slot.Q : 1.0;
+            foreach (double offset in relativeOffsets)
+            {
+                double f1 = fc * (1.0 + offset);
+                if (f1 >= minHz && f1 <= maxHz)
+                {
+                    points.Add(f1);
+                }
+
+                double f2 = fc * (1.0 + offset * qScale);
+                if (f2 >= minHz && f2 <= maxHz)
+                {
+                    points.Add(f2);
+                }
+            }
+        }
+
+        for (int i = 0; i < activeCenters.Count; i++)
+        {
+            for (int j = i + 1; j < activeCenters.Count; j++)
+            {
+                double mid = Math.Sqrt(activeCenters[i] * activeCenters[j]);
+                if (mid >= minHz && mid <= maxHz)
+                {
+                    points.Add(mid);
+                }
+            }
+        }
+
+        points.Sort();
+        return points;
     }
 
     private static List<double?[]> ToPairs(IReadOnlyList<double> grid, double[] values)

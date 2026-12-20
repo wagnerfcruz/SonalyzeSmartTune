@@ -498,7 +498,8 @@ public sealed record GuidedAbResult(
         string? preferredCandidateKey,
         int comparisons,
         IReadOnlyList<string> candidateKeys,
-        IReadOnlyList<string>? requiredCandidateKeys = null)
+        IReadOnlyList<string>? requiredCandidateKeys = null,
+        IReadOnlyDictionary<string, string>? candidateVariantIds = null)
     {
         ArgumentNullException.ThrowIfNull(variants);
         ArgumentNullException.ThrowIfNull(candidateKeys);
@@ -528,10 +529,17 @@ public sealed record GuidedAbResult(
             : candidateKeys.FirstOrDefault(key =>
                 string.Equals(key, preferredCandidateKey, StringComparison.Ordinal));
 
-        bool preferredLevelled = preferred is not null && levelledIds.Contains(preferred);
+        bool IsLevelled(string key) =>
+            levelledIds.Contains(key) ||
+            (candidateVariantIds is not null &&
+             candidateVariantIds.TryGetValue(key, out string? variantId) &&
+             !string.IsNullOrWhiteSpace(variantId) &&
+             levelledIds.Contains(variantId));
+
+        bool preferredLevelled = preferred is not null && IsLevelled(preferred);
         bool requiredLevelled = requiredCandidateKeys is null || requiredCandidateKeys.Count == 0
             ? preferredLevelled
-            : requiredCandidateKeys.All(key => levelledIds.Contains(key));
+            : requiredCandidateKeys.All(IsLevelled);
         bool pairLevelled = variants.Count >= 2 && preferredLevelled && requiredLevelled;
 
         return new GuidedAbResult(preferred, difference, residual, comparisons, variants.Count, clamped, pairLevelled);
