@@ -203,7 +203,7 @@ public sealed class Phase2SecondAuditWave3Tests
             };
             string json = ProjectSerializer.Serialize(doc);
             ProjectLoadResult loaded = ProjectSerializer.Deserialize(json);
-            Assert.Equal(ProjectLoadStatus.Ok, loaded.Status);
+            Assert.Equal(ProjectLoadStatus.Loaded, loaded.Status);
             Assert.NotNull(loaded.Project);
             Assert.Equal(endpoint, loaded.Project!.CopilotState.Configuration.Primary.Endpoint);
         }
