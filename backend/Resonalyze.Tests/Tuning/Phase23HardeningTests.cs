@@ -420,6 +420,16 @@ public sealed class Phase23HardeningTests
             new ChannelConfig("mb-right", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
                 PeqBank: DeclaredPeqBank.ConfirmedEmpty)
         });
+        // Non-zero sub delay (sub=5 ms, L=0 ms, R=0 ms): 180 deg phase error at 100 Hz; must NOT match 0 ms candidate!
+        var delayedSubChannels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 5.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-right", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
         // Valid cut-only DSP +4 dB candidate: sub=0 dB, BOTH L=-4 dB and R=-4 dB.
         var symmetricPlus4Channels = Array.AsReadOnly(new[]
         {
@@ -439,6 +449,7 @@ public sealed class Phase23HardeningTests
             Array.Empty<CaptureDocument>(),
             Array.AsReadOnly(new[]
             {
+                new VariantDocument("variant-delayed-sub", "Sub 5ms", "v0", delayedSubChannels, "manual"),
                 new VariantDocument("variant-0db", "0 dB", "v0", baseChannels, "manual"),
                 new VariantDocument("variant-asym-gain", "Asym Gain", "v0", asymmetricGainChannels, "manual"),
                 new VariantDocument("variant-asym-delay", "Asym Delay", "v0", asymmetricDelayChannels, "manual"),
@@ -462,6 +473,7 @@ public sealed class Phase23HardeningTests
 
         Assert.Equal("variant-0db", resolved[key0]);
         Assert.Equal("variant-plus4db", resolved[keyPlus4]);
+        Assert.DoesNotContain("variant-delayed-sub", resolved.Values);
         Assert.DoesNotContain("variant-asym-gain", resolved.Values);
         Assert.DoesNotContain("variant-asym-delay", resolved.Values);
 

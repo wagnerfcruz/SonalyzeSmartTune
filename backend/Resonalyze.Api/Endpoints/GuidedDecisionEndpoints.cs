@@ -672,6 +672,7 @@ public static class GuidedDecisionEndpoints
 
         if (sub is not null && left is not null && delayStepMs > 0.0 && double.IsFinite(delayStepMs))
         {
+            ChannelConfig? baseSub = project.ChannelConfigFor(record.ConfigVersionId, sub.ChannelId);
             ChannelConfig? baseLeft = project.ChannelConfigFor(record.ConfigVersionId, left.ChannelId);
             ChannelConfig? baseRight = right is null
                 ? null
@@ -680,6 +681,20 @@ public static class GuidedDecisionEndpoints
             double baseLeftGainDb = baseLeft?.GainDb ?? 0.0;
             double baseRightDelayMs = baseRight?.DelayMs ?? 0.0;
             double baseRightGainDb = baseRight?.GainDb ?? 0.0;
+
+            static bool SamePhaseAndFilters(ChannelConfig? variantChannel, ChannelConfig? baseChannel)
+            {
+                if (variantChannel is null)
+                {
+                    return true;
+                }
+
+                return variantChannel.Invert == (baseChannel?.Invert ?? false) &&
+                       Equals(variantChannel.HighPass, baseChannel?.HighPass) &&
+                       Equals(variantChannel.LowPass, baseChannel?.LowPass) &&
+                       Math.Abs((variantChannel.RotationDegrees ?? 0.0) - (baseChannel?.RotationDegrees ?? 0.0)) <= 1e-6 &&
+                       Equals(variantChannel.AllPass, baseChannel?.AllPass);
+            }
 
             foreach (VariantDocument variant in snapshot.Variants)
             {
@@ -692,9 +707,24 @@ public static class GuidedDecisionEndpoints
                     continue;
                 }
 
+                // SubIntegrationSolver.ChainsFor always places the subwoofer at DelayMs = 0 and keeps the base
+                // crossover filters unchanged on all ways. Any variant that shifts the subwoofer's delay, alters a
+                // crossover filter, or changes midbass polarity/phase controls is a different acoustic chain.
+                if (!double.IsFinite(variantSub.DelayMs) || Math.Abs(variantSub.DelayMs) > 1e-6 ||
+                    !Equals(variantSub.HighPass, baseSub?.HighPass) ||
+                    !Equals(variantSub.LowPass, baseSub?.LowPass) ||
+                    !SamePhaseAndFilters(variantLeft, baseLeft))
+                {
+                    continue;
+                }
+
                 int frontShiftTicks = (int)Math.Round(
                     ((variantLeft?.DelayMs ?? baseLeftDelayMs) - baseLeftDelayMs) / delayStepMs,
                     MidpointRounding.AwayFromZero);
+                if (frontShiftTicks < 0)
+                {
+                    continue;
+                }
 
                 // Reconstruct the solver's relative sub level (see SubIntegrationSolver.RealizableGains): on a cut-only
                 // DSP (gain ceiling 0 dB), a positive relative sub level (e.g. +4 dB) is realized with sub=0 dB and
@@ -705,6 +735,11 @@ public static class GuidedDecisionEndpoints
                 {
                     ChannelConfig? variantRight = variant.Channels.FirstOrDefault(channel =>
                         string.Equals(channel.ChannelId, right.ChannelId, StringComparison.Ordinal));
+                    if (!SamePhaseAndFilters(variantRight, baseRight))
+                    {
+                        continue;
+                    }
+
                     int rightShiftTicks = (int)Math.Round(
                         ((variantRight?.DelayMs ?? baseRightDelayMs) - baseRightDelayMs) / delayStepMs,
                         MidpointRounding.AwayFromZero);
