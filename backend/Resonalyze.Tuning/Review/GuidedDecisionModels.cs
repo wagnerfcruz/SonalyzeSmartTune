@@ -529,18 +529,59 @@ public sealed record GuidedAbResult(
             : candidateKeys.FirstOrDefault(key =>
                 string.Equals(key, preferredCandidateKey, StringComparison.Ordinal));
 
-        bool IsLevelled(string key) =>
-            levelledIds.Contains(key) ||
-            (candidateVariantIds is not null &&
-             candidateVariantIds.TryGetValue(key, out string? variantId) &&
-             !string.IsNullOrWhiteSpace(variantId) &&
-             levelledIds.Contains(variantId));
+        string? ResolveLevelledId(string key)
+        {
+            if (levelledIds.Contains(key))
+            {
+                return key;
+            }
 
-        bool preferredLevelled = preferred is not null && IsLevelled(preferred);
-        bool requiredLevelled = requiredCandidateKeys is null || requiredCandidateKeys.Count == 0
-            ? preferredLevelled
-            : requiredCandidateKeys.All(IsLevelled);
-        bool pairLevelled = variants.Count >= 2 && preferredLevelled && requiredLevelled;
+            if (candidateVariantIds is not null &&
+                candidateVariantIds.TryGetValue(key, out string? variantId) &&
+                !string.IsNullOrWhiteSpace(variantId) &&
+                levelledIds.Contains(variantId))
+            {
+                return variantId;
+            }
+
+            return null;
+        }
+
+        // Every compared candidate (preferred plus required pair) must map to a levelled variant AND distinct
+        // candidates must map to DISTINCT levelled variant IDs so two candidates can never alias onto the same variant.
+        var comparedKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (preferred is not null)
+        {
+            comparedKeys.Add(preferred);
+        }
+
+        if (requiredCandidateKeys is not null)
+        {
+            foreach (string requiredKey in requiredCandidateKeys)
+            {
+                if (!string.IsNullOrWhiteSpace(requiredKey))
+                {
+                    comparedKeys.Add(requiredKey);
+                }
+            }
+        }
+
+        bool allDistinctLevelled = preferred is not null && comparedKeys.Count > 0;
+        var usedVariantIds = new HashSet<string>(StringComparer.Ordinal);
+        if (allDistinctLevelled)
+        {
+            foreach (string key in comparedKeys)
+            {
+                string? resolvedId = ResolveLevelledId(key);
+                if (resolvedId is null || !usedVariantIds.Add(resolvedId))
+                {
+                    allDistinctLevelled = false;
+                    break;
+                }
+            }
+        }
+
+        bool pairLevelled = variants.Count >= 2 && allDistinctLevelled;
 
         return new GuidedAbResult(preferred, difference, residual, comparisons, variants.Count, clamped, pairLevelled);
     }

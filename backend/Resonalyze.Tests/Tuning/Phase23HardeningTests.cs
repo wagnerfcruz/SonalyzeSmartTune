@@ -126,6 +126,19 @@ public sealed class Phase23HardeningTests
             state);
         Assert.IsType<ProblemHttpResult>(narrowCascade.Result);
         Assert.Empty(state.GetSnapshot().CurrentConfigVersion!.Channels[0].PeqBank.Slots);
+
+        // 4) Two adjacent ultra-narrow Q=100 bells (1000 Hz +1.3 dB and 1005 Hz +1.2 dB) peak at ~2.001 dB around
+        // 1001.78 Hz; numerical refinement of local maxima must catch and refuse the overshoot.
+        var adjacentNarrowCascade = ProductEqEndpoints.EditBank(
+            "mb-left",
+            new ProductEqEditRequest(new[]
+            {
+                new ProductEqSlotEdit(1, "Peaking", 1000.0, 1.3, 100.0),
+                new ProductEqSlotEdit(2, "Peaking", 1005.0, 1.2, 100.0)
+            }),
+            state);
+        Assert.IsType<ProblemHttpResult>(adjacentNarrowCascade.Result);
+        Assert.Empty(state.GetSnapshot().CurrentConfigVersion!.Channels[0].PeqBank.Slots);
     }
 
     [Fact]
@@ -274,6 +287,96 @@ public sealed class Phase23HardeningTests
         Assert.True(ab.PairLevelled);
         Assert.True(ab.IsConclusive);
         Assert.Equal(keyB, ab.PreferredCandidateKey);
+    }
+
+    [Fact]
+    public void T30_AbRefusesAliasedVariantIdForTwoDistinctCandidates()
+    {
+        AbVariant[] levelled =
+        {
+            new("variant-a", "Variante A", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("variant-b", "Variante B", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+        var aliasedMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["A"] = "variant-a",
+            ["C"] = "variant-a"
+        };
+
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: "C",
+            comparisons: 3,
+            candidateKeys: new[] { "A", "B", "C" },
+            requiredCandidateKeys: new[] { "A", "C" },
+            candidateVariantIds: aliasedMap);
+
+        Assert.False(ab.PairLevelled);
+        Assert.False(ab.IsConclusive);
+    }
+
+    [Fact]
+    public void T30_ResolveCandidateVariantIdsRejectsForgedClientAssociation()
+    {
+        var car = new CarSetup(
+            ListeningPosition.Driver,
+            SteeringSide.Lhd,
+            Array.AsReadOnly(new[]
+            {
+                new ChannelSetup("sub", "Sub", 1, ChannelRole.Subwoofer, ChannelSide.Mono, 80.0),
+                new ChannelSetup("mb-left", "Midbass L", 2, ChannelRole.Midbass, ChannelSide.Left, 80.0)
+            }));
+        var baseChannels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        var variantAChannels = baseChannels;
+        var variantBChannels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, true, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        var doc = new ProjectDocument(
+            ProjectDocument.CurrentFormatVersion, "p", "P", Now, Now, car,
+            new ProfileState("steg-ss-dsp12", new Dictionary<string, FactState>(), null),
+            null,
+            Array.AsReadOnly(new[] { new ConfigVersion("v0", 0, ConfigKind.Raw, Now, "Base", null, baseChannels) }),
+            Array.AsReadOnly(new[] { new RoundDocument("r1", "v0", 48_000, CaptureSource.Native, Now) }),
+            Array.Empty<CaptureDocument>(),
+            Array.AsReadOnly(new[]
+            {
+                new VariantDocument("variant-a", "Var A", "v0", variantAChannels, "manual"),
+                new VariantDocument("variant-b", "Var B", "v0", variantBChannels, "manual")
+            }));
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        state.LoadDocument(doc);
+
+        const string keyA = "0|0|0.000|0.000|0:0.000:0.000";
+        const string keyC = "5|0|0.000|0.000|0:0.000:0.000";
+        var record = new GuidedDecisionRecord(
+            "d1", "r1", "v0", keyA, Now, null, 0.1, 0.1,
+            new GuidedPredictionSnapshot(Now, "1.0", "grave", "Ok", null, "Criterion", keyA, keyC, keyA,
+                Array.Empty<GuidedPositionChoice>(), Array.Empty<GuidedCandidatePrediction>()),
+            new GuidedMeasurementPlan(true, "Diverge", new[] { "central" }, new[] { keyA, keyC },
+                Array.Empty<GuidedMeasurementStep>(), keyC, true),
+            Array.Empty<GuidedMeasurement>(), null, null);
+
+        // Client attempts to forge C -> variant-a (alias) and C -> variant-b (wrong acoustic config).
+        var forgedAlias = GuidedDecisionEndpoints.ResolveCandidateVariantIds(
+            state.GetSnapshot(), record,
+            new Dictionary<string, string>(StringComparer.Ordinal) { [keyA] = "variant-a", [keyC] = "variant-a" });
+        Assert.False(forgedAlias.ContainsKey(keyC));
+
+        var forgedMismatch = GuidedDecisionEndpoints.ResolveCandidateVariantIds(
+            state.GetSnapshot(), record,
+            new Dictionary<string, string>(StringComparer.Ordinal) { [keyA] = "variant-a", [keyC] = "variant-b" });
+        Assert.False(forgedMismatch.ContainsKey(keyC));
+        Assert.Equal("variant-a", forgedMismatch[keyA]);
     }
 
     // ---------------------------------------------------------------------------------------------------------------

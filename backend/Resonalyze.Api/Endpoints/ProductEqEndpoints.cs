@@ -387,8 +387,7 @@ public static class ProductEqEndpoints
             }
 
             IReadOnlyList<double> checkGrid = EnvelopeCheckGrid(grid, bank, capabilities);
-            double[] previewCascade = CascadeDb(bank, checkGrid, capabilities.ProcessorSampleRateHz);
-            double peakCascade = previewCascade.Where(double.IsFinite).DefaultIfEmpty(0.0).Max();
+            double peakCascade = PeakCascadeDb(bank, checkGrid, capabilities);
             if (peakCascade > ceiling + 1e-6)
             {
                 return ApiProblems.Create(
@@ -870,6 +869,139 @@ public static class ProductEqEndpoints
 
         points.Sort();
         return points;
+    }
+
+    // Finds the continuous peak of the bank's cascade by evaluating the dense check grid and numerically refining
+    // every local maximum (as well as the interval between each adjacent pair of active band centers) with
+    // golden-section search so ultra-narrow overlapping bells (e.g. Q=100) cannot exceed the ceiling between bins.
+    private static double PeakCascadeDb(
+        DeclaredPeqBank bank, IReadOnlyList<double> checkGrid, ProductEqCapabilities capabilities)
+    {
+        if (bank.State == PeqDeclarationState.Unknown || checkGrid.Count == 0)
+        {
+            return 0.0;
+        }
+
+        PeqBand[] bands = bank.ActiveBands();
+        if (bands.Length == 0)
+        {
+            return 0.0;
+        }
+
+        int sampleRateHz = capabilities.ProcessorSampleRateHz;
+        double[] values = CascadeDb(bank, checkGrid, sampleRateHz);
+        double peak = 0.0;
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (double.IsFinite(values[i]) && values[i] > peak)
+            {
+                peak = values[i];
+            }
+        }
+
+        // Refine every local maximum on the sorted check grid.
+        for (int i = 0; i < values.Length; i++)
+        {
+            double current = values[i];
+            if (!double.IsFinite(current) || current <= 0.0)
+            {
+                continue;
+            }
+
+            bool isLocalMax =
+                (i == 0 || !double.IsFinite(values[i - 1]) || current >= values[i - 1]) &&
+                (i == values.Length - 1 || !double.IsFinite(values[i + 1]) || current >= values[i + 1]);
+            if (!isLocalMax)
+            {
+                continue;
+            }
+
+            double lo = checkGrid[Math.Max(0, i - 1)];
+            double hi = checkGrid[Math.Min(values.Length - 1, i + 1)];
+            if (hi > lo)
+            {
+                double refined = MaximizeCascadeOnBracket(bands, lo, hi, sampleRateHz);
+                if (double.IsFinite(refined) && refined > peak)
+                {
+                    peak = refined;
+                }
+            }
+        }
+
+        // Also refine directly between each adjacent pair of active slot center frequencies.
+        double nyquist = sampleRateHz * 0.5;
+        double minHz = Math.Max(1.0, capabilities.MinFrequencyHz);
+        double maxHz = Math.Min(capabilities.MaxFrequencyHz, nyquist * 0.999);
+        var centers = new List<double>(bands.Length);
+        foreach (PeqBand band in bands)
+        {
+            if (double.IsFinite(band.FrequencyHz) && band.FrequencyHz > 0.0)
+            {
+                centers.Add(Math.Clamp(band.FrequencyHz, minHz, maxHz));
+            }
+        }
+
+        centers.Sort();
+        for (int i = 0; i + 1 < centers.Count; i++)
+        {
+            if (centers[i + 1] > centers[i])
+            {
+                double refined = MaximizeCascadeOnBracket(bands, centers[i], centers[i + 1], sampleRateHz);
+                if (double.IsFinite(refined) && refined > peak)
+                {
+                    peak = refined;
+                }
+            }
+        }
+
+        return peak;
+    }
+
+    private static double CascadeDbAt(PeqBand[] bands, double frequencyHz, int processorSampleRateHz)
+    {
+        double total = 0.0;
+        for (int b = 0; b < bands.Length; b++)
+        {
+            total += DigitalEqualizationResponse.MagnitudeDbAt(bands[b], frequencyHz, processorSampleRateHz);
+        }
+
+        return total;
+    }
+
+    private static double MaximizeCascadeOnBracket(
+        PeqBand[] bands, double loHz, double hiHz, int processorSampleRateHz)
+    {
+        const double invPhi = 0.6180339887498949; // (sqrt(5) - 1) / 2
+        double a = loHz;
+        double b = hiHz;
+        double c = b - invPhi * (b - a);
+        double d = a + invPhi * (b - a);
+        double fc = CascadeDbAt(bands, c, processorSampleRateHz);
+        double fd = CascadeDbAt(bands, d, processorSampleRateHz);
+
+        for (int iter = 0; iter < 40; iter++)
+        {
+            if (fc < fd)
+            {
+                a = c;
+                c = d;
+                fc = fd;
+                d = a + invPhi * (b - a);
+                fd = CascadeDbAt(bands, d, processorSampleRateHz);
+            }
+            else
+            {
+                b = d;
+                d = c;
+                fd = fc;
+                c = b - invPhi * (b - a);
+                fc = CascadeDbAt(bands, c, processorSampleRateHz);
+            }
+        }
+
+        double mid = 0.5 * (a + b);
+        double fm = CascadeDbAt(bands, mid, processorSampleRateHz);
+        return Math.Max(fm, Math.Max(fc, fd));
     }
 
     private static List<double?[]> ToPairs(IReadOnlyList<double> grid, double[] values)

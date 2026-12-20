@@ -640,14 +640,30 @@ public static class GuidedDecisionEndpoints
     }
 
     // Associates structured acoustic candidate keys (frontShiftTicks|subInvert|subLevelDb|rotation|allPass) with
-    // persisted project VariantDocument IDs so T18 levelled variants match T29/T30 candidate keys automatically, while
-    // honoring any explicit mapping supplied by the caller.
-    private static IReadOnlyDictionary<string, string> ResolveCandidateVariantIds(
+    // persisted project VariantDocument IDs so T18 levelled variants match T29/T30 candidate keys automatically. Any
+    // explicit association supplied by the client is accepted only when it names an existing project variant, matches
+    // that variant's actual acoustic configuration (when derivable), and does not alias two candidates to the same ID.
+    public static IReadOnlyDictionary<string, string> ResolveCandidateVariantIds(
         WizardSessionSnapshot snapshot,
         GuidedDecisionRecord record,
         IReadOnlyDictionary<string, string>? explicitMap)
     {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(record);
+
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        var assignedVariantIds = new HashSet<string>(StringComparer.Ordinal);
+        var existingVariantIds = new HashSet<string>(StringComparer.Ordinal);
+        var derivedByVariantId = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (VariantDocument variant in snapshot.Variants)
+        {
+            if (!string.IsNullOrWhiteSpace(variant.Id))
+            {
+                existingVariantIds.Add(variant.Id);
+            }
+        }
+
         ProjectSnapshot project = QualityEndpoints.ToSnapshot(snapshot);
         ChannelSetup? sub = WizardEndpoints.ResolveChannel(project, null, ChannelRole.Subwoofer, ChannelSide.Mono);
         ChannelSetup? left = WizardEndpoints.ResolveChannel(project, null, ChannelRole.Midbass, ChannelSide.Left);
@@ -683,18 +699,85 @@ public static class GuidedDecisionEndpoints
                     CultureInfo.InvariantCulture,
                     $"{frontShiftTicks}|{(variantSub.Invert ? 1 : 0)}|" +
                     $"{variantSub.GainDb.ToString("F3", CultureInfo.InvariantCulture)}|{rotation}|{allPass}");
-                map.TryAdd(acousticKey, variant.Id);
+                derivedByVariantId[variant.Id] = acousticKey;
+
+                if (!map.ContainsKey(acousticKey) && assignedVariantIds.Add(variant.Id))
+                {
+                    map[acousticKey] = variant.Id;
+                }
             }
         }
 
         if (explicitMap is not null)
         {
+            // Reject any explicit mapping that aliases two distinct candidate keys to the same variantId, or that
+            // contradicts the variant's derived acoustic configuration.
+            var explicitVariantOwners = new Dictionary<string, string>(StringComparer.Ordinal);
+            var conflictedVariantIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (KeyValuePair<string, string> entry in explicitMap)
             {
-                if (!string.IsNullOrWhiteSpace(entry.Key) && !string.IsNullOrWhiteSpace(entry.Value))
+                if (string.IsNullOrWhiteSpace(entry.Key) || string.IsNullOrWhiteSpace(entry.Value))
                 {
-                    map[entry.Key] = entry.Value;
+                    continue;
                 }
+
+                if (explicitVariantOwners.TryGetValue(entry.Value, out string? owner) &&
+                    !string.Equals(owner, entry.Key, StringComparison.Ordinal))
+                {
+                    conflictedVariantIds.Add(entry.Value);
+                }
+                else
+                {
+                    explicitVariantOwners[entry.Value] = entry.Key;
+                }
+            }
+
+            foreach (KeyValuePair<string, string> entry in explicitMap)
+            {
+                string key = entry.Key;
+                string variantId = entry.Value;
+                if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(variantId))
+                {
+                    continue;
+                }
+
+                if (conflictedVariantIds.Contains(variantId) || !existingVariantIds.Contains(variantId))
+                {
+                    continue;
+                }
+
+                if (derivedByVariantId.TryGetValue(variantId, out string? actualAcousticKey))
+                {
+                    if (!string.Equals(actualAcousticKey, key, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                }
+                else if (sub is not null && left is not null)
+                {
+                    // Project has bass topology, so a variant without derivable acoustic correspondence cannot be
+                    // trusted as an arbitrary alias for a candidate key.
+                    continue;
+                }
+
+                if (map.TryGetValue(key, out string? previousId) &&
+                    string.Equals(previousId, variantId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (assignedVariantIds.Contains(variantId))
+                {
+                    continue;
+                }
+
+                if (previousId is not null)
+                {
+                    assignedVariantIds.Remove(previousId);
+                }
+
+                map[key] = variantId;
+                assignedVariantIds.Add(variantId);
             }
         }
 
