@@ -531,20 +531,16 @@ public sealed record GuidedAbResult(
 
         string? ResolveLevelledId(string key)
         {
-            if (levelledIds.Contains(key))
+            if (candidateVariantIds is not null)
             {
-                return key;
+                return candidateVariantIds.TryGetValue(key, out string? variantId)
+                    && !string.IsNullOrWhiteSpace(variantId)
+                    && levelledIds.Contains(variantId)
+                        ? variantId
+                        : null;
             }
 
-            if (candidateVariantIds is not null &&
-                candidateVariantIds.TryGetValue(key, out string? variantId) &&
-                !string.IsNullOrWhiteSpace(variantId) &&
-                levelledIds.Contains(variantId))
-            {
-                return variantId;
-            }
-
-            return null;
+            return levelledIds.Contains(key) ? key : null;
         }
 
         // Every compared candidate (preferred plus required pair) must map to a levelled variant AND distinct

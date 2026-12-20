@@ -625,4 +625,240 @@ public sealed class Phase23HardeningTests
         GuidedEngine expectedCorrect = Math.Abs(measuredLoss - 2.0) < 1e-6 ? GuidedEngine.CSharp : GuidedEngine.Python;
         Assert.Equal(expectedCorrect, winner.Outcome!.CorrectEngine);
     }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // T30 — Contract fix: FromLeveled never bypasses candidateVariantIds when a validated map is supplied
+    // ---------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void T30_FromLeveled_DoesNotBypassRejectedVariantWhoseIdEqualsAcousticKey()
+    {
+        const string key0 = "0|0|0.000|0.000|0:0.000:0.000";
+        const string keyPlus4 = "0|0|4.000|0.000|0:0.000:0.000";
+
+        var car = new CarSetup(
+            ListeningPosition.Driver,
+            SteeringSide.Lhd,
+            Array.AsReadOnly(new[]
+            {
+                new ChannelSetup("sub", "Sub", 1, ChannelRole.Subwoofer, ChannelSide.Mono, 80.0),
+                new ChannelSetup("mb-left", "Midbass L", 2, ChannelRole.Midbass, ChannelSide.Left, 80.0),
+                new ChannelSetup("mb-right", "Midbass R", 3, ChannelRole.Midbass, ChannelSide.Right, 80.0)
+            }));
+        var baseChannels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-right", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        // Variant whose Id coincides with key0, but has 5 ms sub delay and is therefore rejected by the resolver.
+        var rejectedChannels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 5.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-right", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        var validPlus4Channels = Array.AsReadOnly(new[]
+        {
+            new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-left", 0.0, false, -4.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty),
+            new ChannelConfig("mb-right", 0.0, false, -4.0, null, null, null, null, FiltersDeclared: true,
+                PeqBank: DeclaredPeqBank.ConfirmedEmpty)
+        });
+        var doc = new ProjectDocument(
+            ProjectDocument.CurrentFormatVersion, "p-bypass", "P", Now, Now, car,
+            new ProfileState("steg-ss-dsp12", new Dictionary<string, FactState>(), null),
+            null,
+            Array.AsReadOnly(new[] { new ConfigVersion("v0", 0, ConfigKind.Raw, Now, "Base", null, baseChannels) }),
+            Array.AsReadOnly(new[] { new RoundDocument("r1", "v0", 48_000, CaptureSource.Native, Now) }),
+            Array.Empty<CaptureDocument>(),
+            Array.AsReadOnly(new[]
+            {
+                new VariantDocument(key0, "Sub 5ms Coincident ID", "v0", rejectedChannels, "manual"),
+                new VariantDocument("variant-plus4db", "+4 dB", "v0", validPlus4Channels, "manual")
+            }));
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        state.LoadDocument(doc);
+
+        var record = new GuidedDecisionRecord(
+            "d1", "r1", "v0", key0, Now, null, 0.1, 0.1,
+            new GuidedPredictionSnapshot(Now, "1.0", "grave", "Ok", null, "Criterion", key0, keyPlus4, key0,
+                Array.Empty<GuidedPositionChoice>(), Array.Empty<GuidedCandidatePrediction>()),
+            new GuidedMeasurementPlan(true, "Diverge", new[] { "central" }, new[] { key0, keyPlus4 },
+                Array.Empty<GuidedMeasurementStep>(), keyPlus4, true),
+            Array.Empty<GuidedMeasurement>(), null, null);
+
+        IReadOnlyDictionary<string, string> validatedMap =
+            GuidedDecisionEndpoints.ResolveCandidateVariantIds(state.GetSnapshot(), record, explicitMap: null);
+        Assert.False(validatedMap.ContainsKey(key0));
+        Assert.Equal("variant-plus4db", validatedMap[keyPlus4]);
+
+        AbVariant[] levelled =
+        {
+            new(key0, "Sub 5ms Coincident ID", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("variant-plus4db", "+4 dB", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: keyPlus4,
+            comparisons: 3,
+            candidateKeys: new[] { key0, keyPlus4 },
+            requiredCandidateKeys: new[] { key0, keyPlus4 },
+            candidateVariantIds: validatedMap);
+
+        Assert.False(ab.PairLevelled);
+        Assert.False(ab.IsConclusive);
+    }
+
+    [Fact]
+    public void T30_FromLeveled_EmptyValidatedMapDoesNotFallbackToDirectId()
+    {
+        AbVariant[] levelled =
+        {
+            new("a", "Variante A", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("b", "Variante B", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+        var emptyMap = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: "b",
+            comparisons: 3,
+            candidateKeys: new[] { "a", "b" },
+            requiredCandidateKeys: new[] { "a", "b" },
+            candidateVariantIds: emptyMap);
+
+        Assert.False(ab.PairLevelled);
+        Assert.False(ab.IsConclusive);
+    }
+
+    [Fact]
+    public void T30_FromLeveled_ValidMapWithTwoDistinctLevelledVariantsIsConclusive()
+    {
+        const string keyA = "0|0|0.000|0.000|0:0.000:0.000";
+        const string keyB = "0|1|0.000|0.000|0:0.000:0.000";
+        AbVariant[] levelled =
+        {
+            new("var-1", "Var 1", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("var-2", "Var 2", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+        var validMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [keyA] = "var-1",
+            [keyB] = "var-2"
+        };
+
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: keyB,
+            comparisons: 3,
+            candidateKeys: new[] { keyA, keyB },
+            requiredCandidateKeys: new[] { keyA, keyB },
+            candidateVariantIds: validMap);
+
+        Assert.True(ab.PairLevelled);
+        Assert.True(ab.IsConclusive);
+    }
+
+    [Fact]
+    public void T30_FromLeveled_TwoCandidatesMappedToSameVariantIdIsInconclusive()
+    {
+        const string keyA = "0|0|0.000|0.000|0:0.000:0.000";
+        const string keyB = "0|1|0.000|0.000|0:0.000:0.000";
+        AbVariant[] levelled =
+        {
+            new("var-1", "Var 1", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("var-2", "Var 2", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+        var duplicateMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [keyA] = "var-1",
+            [keyB] = "var-1"
+        };
+
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: keyB,
+            comparisons: 3,
+            candidateKeys: new[] { keyA, keyB },
+            requiredCandidateKeys: new[] { keyA, keyB },
+            candidateVariantIds: duplicateMap);
+
+        Assert.False(ab.PairLevelled);
+        Assert.False(ab.IsConclusive);
+    }
+
+    [Fact]
+    public void T30_FromLeveled_NullMapPreservesLegacyDirectIdMatch()
+    {
+        AbVariant[] levelled =
+        {
+            new("a", "Candidato A", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("b", "Candidato B", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+
+        GuidedAbResult ab = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: "b",
+            comparisons: 3,
+            candidateKeys: new[] { "a", "b" },
+            requiredCandidateKeys: new[] { "a", "b" },
+            candidateVariantIds: null);
+
+        Assert.True(ab.PairLevelled);
+        Assert.True(ab.IsConclusive);
+    }
+
+    [Fact]
+    public void T30_FromLeveled_ValidatedMapTakesPrecedenceOverCoincidentVariantId()
+    {
+        const string keyA = "0|0|0.000|0.000|0:0.000:0.000";
+        const string keyB = "0|1|0.000|0.000|0:0.000:0.000";
+        AbVariant[] levelled =
+        {
+            new("variant-a", "Var A", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new("variant-b", "Var B", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false),
+            new(keyB, "Coincident ID", "v0", LevelDb: 80.0, TrimDb: 0.0, ResidualDb: 0.0, Clamped: false)
+        };
+
+        // 1) Validated map points keyB to "variant-b" (levelled) -> accepted via validated map.
+        var explicitValidMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [keyA] = "variant-a",
+            [keyB] = "variant-b"
+        };
+        GuidedAbResult abValid = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: keyB,
+            comparisons: 3,
+            candidateKeys: new[] { keyA, keyB },
+            requiredCandidateKeys: new[] { keyA, keyB },
+            candidateVariantIds: explicitValidMap);
+        Assert.True(abValid.PairLevelled);
+        Assert.True(abValid.IsConclusive);
+
+        // 2) Validated map points keyB to an unlevelled ID: must NOT fall back to the coincident levelled ID keyB.
+        var explicitUnlevelledMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [keyA] = "variant-a",
+            [keyB] = "variant-not-levelled"
+        };
+        GuidedAbResult abRejected = GuidedAbResult.FromLeveled(
+            levelled,
+            preferredCandidateKey: keyB,
+            comparisons: 3,
+            candidateKeys: new[] { keyA, keyB },
+            requiredCandidateKeys: new[] { keyA, keyB },
+            candidateVariantIds: explicitUnlevelledMap);
+        Assert.False(abRejected.PairLevelled);
+        Assert.False(abRejected.IsConclusive);
+    }
 }
