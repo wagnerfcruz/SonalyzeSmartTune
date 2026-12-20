@@ -340,7 +340,7 @@ public static class CopilotEndpointPolicy
             return false;
         }
 
-        ReadOnlySpan<char> trimmed = part.AsSpan().TrimStart('?', '#');
+        ReadOnlySpan<char> trimmed = part.AsSpan().TrimStart("?#".AsSpan());
         if (trimmed.IsEmpty)
         {
             return false;

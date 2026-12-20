@@ -192,7 +192,8 @@ public sealed class Phase2SecondAuditWave1Tests
         var state = new WizardSessionState(new InMemoryCaptureSession());
         var putA = Assert.IsType<JsonHttpResult<GainStageMapDto>>(
             EnvelopeEndpoints.PutMap(MapRequest(mbLeftMaxGainDb: 6.0), state).Result);
-        string revA = Assert.NotNull(putA.Value!.MapRevision);
+        Assert.NotNull(putA.Value!.MapRevision);
+        string revA = putA.Value!.MapRevision!;
 
         // R1 prepares a +6 dB trial against map A.
         StepTestTrialRequest trialR1 = TrialRequest("mb-left", maxGainCeilingDb: 6.0, mapRevision: revA);
@@ -221,7 +222,8 @@ public sealed class Phase2SecondAuditWave1Tests
         var state = new WizardSessionState(new InMemoryCaptureSession());
         var putA = Assert.IsType<JsonHttpResult<GainStageMapDto>>(
             EnvelopeEndpoints.PutMap(MapRequest(mbLeftMaxGainDb: 6.0), state).Result);
-        string revSession1 = Assert.NotNull(putA.Value!.MapRevision);
+        Assert.NotNull(putA.Value!.MapRevision);
+        string revSession1 = putA.Value!.MapRevision!;
 
         // Switch project / reset session and declare an identical map in the new session.
         state.ResetNewProject("Outro Projeto");
@@ -444,7 +446,7 @@ public sealed class Phase2SecondAuditWave1Tests
                 new ConfigVersion("v0", 0, ConfigKind.Raw, Now, null, null,
                     new[] { new ChannelConfig("sub", 0.0, false, 0.0, null, null, null, null, true) })
             },
-            Rounds: new[] { new RoundDocument("r0", "v0", 48_000, CaptureSource.RewApi, Now) },
+            Rounds: new[] { new RoundDocument("r0", "v0", 48_000, CaptureSource.Rew, Now) },
             Captures: Array.Empty<CaptureDocument>(),
             Variants: Array.Empty<VariantDocument>()));
 
