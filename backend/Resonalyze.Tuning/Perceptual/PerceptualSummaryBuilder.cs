@@ -195,7 +195,14 @@ public static class PerceptualSummaryBuilder
         {
             publishedPresets.Add(revealed
                 ? preset
-                : preset with { PresetId = string.Empty, AppliedConfigVersionId = string.Empty });
+                : preset with
+                {
+                    PresetId = string.Empty,
+                    AppliedConfigVersionId = string.Empty,
+                    TrimDb = null,
+                    ResidualDb = null,
+                    TrimClamped = false
+                });
         }
 
         var messages = new List<string>(2);

@@ -102,17 +102,18 @@ public sealed record PerceptualSheetDto(
     DateTimeOffset CreatedUtc);
 
 /// <summary>
-/// One preset of a session as the API writes it (T26). While the session is blind, <see cref="PresetId"/> and
-/// <see cref="AppliedConfigVersionId"/> are null: the client only learns which configuration a token is after the reveal.
+/// One preset of a session as the API writes it (T26). While the session is blind, <see cref="Kind"/>,
+/// <see cref="PresetId"/>, <see cref="AppliedConfigVersionId"/>, <see cref="TrimDb"/>, <see cref="ResidualDb"/> and
+/// <see cref="TrimClamped"/> are null: the client only learns which configuration a token is after the reveal.
 /// </summary>
 public sealed record PerceptualPresetDto(
     string Token,
-    PerceptualPresetKind Kind,
+    PerceptualPresetKind? Kind,
     string? PresetId,
     string? AppliedConfigVersionId,
     double? TrimDb,
     double? ResidualDb,
-    bool TrimClamped,
+    bool? TrimClamped,
     int OrderIndex);
 
 /// <summary>
@@ -422,12 +423,12 @@ public static class PerceptualEndpoints
         {
             presets.Add(new PerceptualPresetDto(
                 preset.Token,
-                preset.Kind,
+                session.IsRevealed ? preset.Kind : null,
                 session.IsRevealed ? preset.PresetId : null,
                 session.IsRevealed ? preset.AppliedConfigVersionId : null,
-                Finite(preset.TrimDb),
-                Finite(preset.ResidualDb),
-                preset.TrimClamped,
+                session.IsRevealed ? Finite(preset.TrimDb) : null,
+                session.IsRevealed ? Finite(preset.ResidualDb) : null,
+                session.IsRevealed ? preset.TrimClamped : null,
                 preset.OrderIndex));
         }
 
@@ -469,7 +470,7 @@ public static class PerceptualEndpoints
             session.Position,
             session.Seat,
             session.Season,
-            session.Seed,
+            session.IsRevealed ? session.Seed : null,
             session.CreatedUtc,
             session.RevealedUtc,
             session.IsRevealed,

@@ -240,6 +240,7 @@ public static class MmmEndpoints
 
         IReadOnlyList<double> frequencies = SpatialAverage.BuildGrid();
         IReadOnlyList<double[]> subAverages = accumulator.SubAveragesDb(framesPerSubAverage);
+        IReadOnlyList<int[]> subAverageBandCounts = accumulator.SubAverageCounts(framesPerSubAverage);
         var subAveragesNullable = new List<IReadOnlyList<double?>>(subAverages.Count);
         foreach (double[] subAverage in subAverages)
         {
@@ -256,7 +257,7 @@ public static class MmmEndpoints
         var levelSeries = new List<MmmLevelSample>(accumulator.FrameLevels.Count);
         foreach (MmmFrameLevel frame in accumulator.FrameLevels)
         {
-            levelSeries.Add(new MmmLevelSample(frame.TimeSeconds, frame.LevelDbfs, frame.Continuous));
+            levelSeries.Add(new MmmLevelSample(frame.TimeSeconds, Finite(frame.LevelDbfs), frame.Continuous));
         }
 
         MmmObservation observation;
@@ -281,7 +282,8 @@ public static class MmmEndpoints
                 request.ControlsAfter,
                 request.AcquisitionCondition,
                 DateTimeOffset.UtcNow,
-                levelSeries);
+                levelSeries,
+                subAverageBandCounts);
         }
         catch (ArgumentException exception)
         {
@@ -392,10 +394,11 @@ public static class MmmEndpoints
         for (int band = 0; band < count; band++)
         {
             double frequency = observation.FrequenciesHz[band];
-            mean.Add([frequency, observation.MeanDb[band]]);
-            spread.Add([frequency, observation.SpreadDb[band]]);
-            uncertainty.Add([frequency, observation.UncertaintyDb[band]]);
-            confidence.Add([frequency, Confidence(observation.SpreadDb[band])]);
+            double? finiteSpread = Finite(observation.SpreadDb[band]);
+            mean.Add([frequency, Finite(observation.MeanDb[band])]);
+            spread.Add([frequency, finiteSpread]);
+            uncertainty.Add([frequency, Finite(observation.UncertaintyDb[band])]);
+            confidence.Add([frequency, Confidence(finiteSpread)]);
         }
 
         var series = new List<MmmLevelSampleDto>(levelSeries?.Count ?? observation.LevelSeries?.Count ?? 0);
@@ -422,7 +425,7 @@ public static class MmmEndpoints
             observation.IsStatisticalMagnitudeOnly,
             MmmObservation.Quantity,
             observation.Unit,
-            observation.BaseSplDb,
+            Finite(observation.BaseSplDb),
             observation.BaseOrigin,
             observation.CalibrationState,
             observation.CalibrationPoints,
@@ -446,11 +449,14 @@ public static class MmmEndpoints
     private static MmmLevelSampleDto ToLevelSample(
         MmmObservation observation, double timeSeconds, double? levelDbfs, bool continuous)
     {
-        double? levelDb = observation.BaseSplDb is { } baseSpl && levelDbfs is { } level && double.IsFinite(level)
-            ? level + baseSpl
+        double? finiteDbfs = Finite(levelDbfs);
+        double? levelDb = observation.BaseSplDb is { } baseSpl && double.IsFinite(baseSpl) && finiteDbfs is { } level
+            ? Finite(level + baseSpl)
             : null;
-        return new MmmLevelSampleDto(timeSeconds, levelDbfs, levelDb, continuous);
+        return new MmmLevelSampleDto(timeSeconds, finiteDbfs, levelDb, continuous);
     }
+
+    private static double? Finite(double? value) => value is { } number && double.IsFinite(number) ? number : null;
 
     /// <summary>The display-only confidence mask of one band: 1 up to <see cref="ConfidenceFullSpreadDb"/>, falling
     /// linearly to 0 at <see cref="ConfidenceZeroSpreadDb"/>; null where the spread is unknown.</summary>

@@ -195,6 +195,9 @@ public static class MmmRoundBuilder
     /// <param name="acquisitionCondition">How the acquisition went; null when not recorded.</param>
     /// <param name="createdUtc">When the observation was taken.</param>
     /// <param name="levelSeries">The level/continuity series of the round; null when not kept.</param>
+    /// <param name="subAverageBandCounts">How many accepted windows contributed to each band of each sub-average; when
+    /// provided, <see cref="MmmObservation.MeanDb"/> is the window-weighted power mean so it does not depend on
+    /// <c>FramesPerSubAverage</c>. Null keeps equal weights for legacy callers.</param>
     /// <exception cref="ArgumentException">The sub-averages are not all on the same grid, or the grid is empty.</exception>
     public static MmmObservation Build(
         string id,
@@ -215,7 +218,8 @@ public static class MmmRoundBuilder
         string? controlsAfter,
         string? acquisitionCondition,
         DateTimeOffset createdUtc,
-        IReadOnlyList<MmmLevelSample>? levelSeries = null)
+        IReadOnlyList<MmmLevelSample>? levelSeries = null,
+        IReadOnlyList<IReadOnlyList<int>>? subAverageBandCounts = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(frequenciesHz);
@@ -262,6 +266,36 @@ public static class MmmRoundBuilder
             }
         }
 
+        if (subAverageBandCounts is not null)
+        {
+            if (subAverageBandCounts.Count != subAveragesDb.Count)
+            {
+                throw new ArgumentException(
+                    "As contagens de janelas por sub-média precisam corresponder às sub-médias informadas.",
+                    nameof(subAverageBandCounts));
+            }
+
+            foreach (IReadOnlyList<int> counts in subAverageBandCounts)
+            {
+                if (counts is null || counts.Count != frequenciesHz.Count)
+                {
+                    throw new ArgumentException(
+                        "Cada vetor de contagens por sub-média precisa estar na mesma grade de frequências.",
+                        nameof(subAverageBandCounts));
+                }
+
+                for (int band = 0; band < counts.Count; band++)
+                {
+                    if (counts[band] < 0)
+                    {
+                        throw new ArgumentException(
+                            "A contagem de janelas por banda não pode ser negativa.",
+                            nameof(subAverageBandCounts));
+                    }
+                }
+            }
+        }
+
         bool calibrated = calibrationPoints is { Count: >= 2 };
         MmmCalibrationState state = calibrated ? MmmCalibrationState.Applied : MmmCalibrationState.None;
 
@@ -277,21 +311,34 @@ public static class MmmRoundBuilder
         {
             double frequency = frequenciesHz[band];
             double correction = calibrated ? CorrectionDb(calibrationPoints!, frequency) : 0.0;
-            double power = 0.0;
+            double weightedPower = 0.0;
+            long totalWeight = 0;
             int measured = 0;
             double lowest = double.PositiveInfinity;
             double highest = double.NegativeInfinity;
             double sum = 0.0;
             double sumOfSquares = 0.0;
-            foreach (IReadOnlyList<double?> subAverage in subAveragesDb)
+            for (int subIndex = 0; subIndex < subAveragesDb.Count; subIndex++)
             {
+                IReadOnlyList<double?> subAverage = subAveragesDb[subIndex];
                 if (subAverage[band] is not { } level || !double.IsFinite(level))
                 {
                     continue;
                 }
 
+                int weight = 1;
+                if (subAverageBandCounts is not null)
+                {
+                    weight = subAverageBandCounts[subIndex][band];
+                    if (weight <= 0)
+                    {
+                        continue;
+                    }
+                }
+
                 double corrected = level + correction + anchorDb;
-                power += Math.Pow(10.0, corrected / 10.0);
+                weightedPower += weight * Math.Pow(10.0, corrected / 10.0);
+                totalWeight += weight;
                 sum += corrected;
                 sumOfSquares += corrected * corrected;
                 lowest = Math.Min(lowest, corrected);
@@ -299,12 +346,15 @@ public static class MmmRoundBuilder
                 measured++;
             }
 
-            if (measured == 0)
+            if (measured == 0 || totalWeight == 0)
             {
                 continue;
             }
 
-            meanDb[band] = 10.0 * Math.Log10(power / measured);
+            double meanPower = weightedPower / totalWeight;
+            meanDb[band] = meanPower > 0.0 && double.IsFinite(meanPower)
+                ? 10.0 * Math.Log10(meanPower)
+                : null;
             if (measured >= 2)
             {
                 spreadDb[band] = highest - lowest;

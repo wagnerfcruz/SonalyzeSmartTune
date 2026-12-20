@@ -269,6 +269,49 @@ public sealed class MmmStreamingAccumulator
         return groups;
     }
 
+    /// <summary>
+    /// How many accepted windows measured each band in each sub-average of <paramref name="framesPerSubAverage"/>
+    /// windows, matching the groups returned by <see cref="SubAveragesDb"/>.
+    /// </summary>
+    /// <param name="framesPerSubAverage">How many windows make one sub-average; at least 1.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="framesPerSubAverage"/> is below 1.</exception>
+    public IReadOnlyList<int[]> SubAverageCounts(int framesPerSubAverage)
+    {
+        if (framesPerSubAverage < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(framesPerSubAverage), framesPerSubAverage, "Cada sub-média precisa de pelo menos uma janela.");
+        }
+
+        var groups = new List<int[]>();
+        var count = new int[grid.Length];
+        int inGroup = 0;
+        foreach (double[] frameBands in acceptedFrameBands)
+        {
+            for (int band = 0; band < grid.Length; band++)
+            {
+                if (double.IsFinite(frameBands[band]))
+                {
+                    count[band]++;
+                }
+            }
+
+            if (++inGroup == framesPerSubAverage)
+            {
+                groups.Add(count);
+                count = new int[grid.Length];
+                inGroup = 0;
+            }
+        }
+
+        if (inGroup > 0)
+        {
+            groups.Add(count);
+        }
+
+        return groups;
+    }
+
     private double[] ToLevels(double[] power, int[] count)
     {
         var levels = new double[grid.Length];
@@ -369,19 +412,35 @@ public sealed class MmmStreamingAccumulator
         Compact();
     }
 
-    // The window's RMS level, in dBFS: 10·log10 of the mean square of its samples; null for digital silence, which has
-    // no finite level (writing −∞ would break JSON serialization).
+    // The window's RMS level, in dBFS: 10·log10 of the mean square of its samples; null for digital silence or any
+    // non-finite sample (writing ±∞ or NaN would break JSON serialization).
     private static double? FrameLevelDbfs(double[] samples, int offset, int length)
     {
         double sum = 0.0;
         for (int i = 0; i < length; i++)
         {
             double sample = samples[offset + i];
+            if (!double.IsFinite(sample))
+            {
+                return null;
+            }
+
             sum += sample * sample;
         }
 
+        if (!double.IsFinite(sum))
+        {
+            return null;
+        }
+
         double meanSquare = sum / length;
-        return meanSquare > 0.0 ? 10.0 * Math.Log10(meanSquare) : null;
+        if (!double.IsFinite(meanSquare) || meanSquare <= 0.0)
+        {
+            return null;
+        }
+
+        double level = 10.0 * Math.Log10(meanSquare);
+        return double.IsFinite(level) ? level : null;
     }
 
     private bool TouchesDropout(long frameStart, long frameEnd)
@@ -465,9 +524,17 @@ public sealed class MmmStreamingAccumulator
         // 1/24-octave band and does not depend on the window length; a band narrower than the bin spacing reads the bin
         // it sits in.
         double binWidth = options.BinWidthHz;
+        double nyquistHz = options.SampleRateHz * 0.5;
         int highestBin = binCount - 1;
         for (int band = 0; band < grid.Length; band++)
         {
+            // Bands at or above Nyquist have no physical spectral content in a stream at SampleRateHz.
+            if (grid[band] >= nyquistHz || gridLow[band] >= nyquistHz)
+            {
+                frameBands[band] = double.NaN;
+                continue;
+            }
+
             int firstBin = (int)Math.Ceiling(gridLow[band] / binWidth);
             int lastBin = (int)Math.Floor(gridHigh[band] / binWidth);
             firstBin = Math.Max(firstBin, 1);
@@ -475,8 +542,14 @@ public sealed class MmmStreamingAccumulator
             if (firstBin > lastBin)
             {
                 int nearest = (int)Math.Round(grid[band] / binWidth);
-                firstBin = Math.Clamp(nearest, 1, highestBin);
-                lastBin = firstBin;
+                if (nearest < 1 || nearest > highestBin)
+                {
+                    frameBands[band] = double.NaN;
+                    continue;
+                }
+
+                firstBin = nearest;
+                lastBin = nearest;
             }
 
             double power = 0.0;

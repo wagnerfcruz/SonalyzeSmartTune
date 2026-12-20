@@ -267,7 +267,11 @@ public sealed class PerceptualPersistenceTests
         Assert.All(dto.Presets, preset => Assert.Null(preset.AppliedConfigVersionId));
         Assert.False(dto.IsOfficialScore);
         Assert.Equal(PerceptualRubrics.NoOfficialScoreStatement, dto.NoOfficialScoreStatement);
-        Assert.NotNull(dto.Seed);
+        Assert.Null(dto.Seed);
+        Assert.All(dto.Presets, preset => Assert.Null(preset.Kind));
+        Assert.All(dto.Presets, preset => Assert.Null(preset.TrimDb));
+        Assert.All(dto.Presets, preset => Assert.Null(preset.ResidualDb));
+        Assert.All(dto.Presets, preset => Assert.Null(preset.TrimClamped));
     }
 
     [Fact]
