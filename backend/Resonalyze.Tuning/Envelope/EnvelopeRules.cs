@@ -147,4 +147,394 @@ public static class EnvelopeRules
             ClippingOnsetDb: StageLimit.Unknown,
             TestedRangeDb: StageLimit.Unknown);
     }
+
+    /// <summary>
+    /// The channels whose supervised trials are invalidated when the gain stage map changes from
+    /// <paramref name="previous"/> to <paramref name="next"/> (T20). Purely cosmetic name edits invalidate nothing;
+    /// physical changes to a stage invalidate the affected channel and propagate to every channel sharing the
+    /// affected physical control or amplifier.
+    /// </summary>
+    public static IReadOnlySet<string> AffectedChannels(GainStageMap previous, GainStageMap next)
+    {
+        ArgumentNullException.ThrowIfNull(previous);
+        ArgumentNullException.ThrowIfNull(next);
+
+        var allChannels = new HashSet<string>(StringComparer.Ordinal);
+        foreach (DriverStage driver in previous.Drivers)
+        {
+            allChannels.Add(driver.ChannelId);
+        }
+
+        foreach (DriverStage driver in next.Drivers)
+        {
+            allChannels.Add(driver.ChannelId);
+        }
+
+        if (!SourcePhysicallyEqual(previous.Source, next.Source) ||
+            !DspInputsPhysicallyEqual(previous.DspInputs, next.DspInputs))
+        {
+            return allChannels;
+        }
+
+        var affected = new HashSet<string>(StringComparer.Ordinal);
+
+        // Controls added, removed, or physically altered invalidate every channel wired to them in either map.
+        var prevControls = previous.Controls.ToDictionary(control => control.ControlId, StringComparer.Ordinal);
+        var nextControls = next.Controls.ToDictionary(control => control.ControlId, StringComparer.Ordinal);
+        var allControlIds = new HashSet<string>(prevControls.Keys, StringComparer.Ordinal);
+        allControlIds.UnionWith(nextControls.Keys);
+
+        foreach (string controlId in allControlIds)
+        {
+            bool hasPrev = prevControls.TryGetValue(controlId, out GainControl? prevControl);
+            bool hasNext = nextControls.TryGetValue(controlId, out GainControl? nextControl);
+            if (!hasPrev || !hasNext || !ControlPhysicallyEqual(prevControl!, nextControl!))
+            {
+                if (prevControl is not null)
+                {
+                    foreach (string ch in prevControl.ChannelIds)
+                    {
+                        affected.Add(ch);
+                    }
+                }
+
+                if (nextControl is not null)
+                {
+                    foreach (string ch in nextControl.ChannelIds)
+                    {
+                        affected.Add(ch);
+                    }
+                }
+            }
+        }
+
+        var prevDrivers = previous.Drivers.ToDictionary(driver => driver.ChannelId, StringComparer.Ordinal);
+        var nextDrivers = next.Drivers.ToDictionary(driver => driver.ChannelId, StringComparer.Ordinal);
+
+        var ampChangedChannels = new HashSet<string>(StringComparer.Ordinal);
+        var dspOutChangedChannels = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (string channelId in allChannels)
+        {
+            bool hasPrevDriver = prevDrivers.TryGetValue(channelId, out DriverStage? prevDriver);
+            bool hasNextDriver = nextDrivers.TryGetValue(channelId, out DriverStage? nextDriver);
+            if (!hasPrevDriver || !hasNextDriver || !DriverPhysicallyEqual(prevDriver!, nextDriver!))
+            {
+                affected.Add(channelId);
+            }
+
+            if (!DspOutputsEqualForChannel(previous.DspOutputs, next.DspOutputs, channelId))
+            {
+                affected.Add(channelId);
+                dspOutChangedChannels.Add(channelId);
+            }
+
+            if (!AmplifiersEqualForChannel(previous.Amplifiers, next.Amplifiers, channelId))
+            {
+                affected.Add(channelId);
+                ampChangedChannels.Add(channelId);
+            }
+        }
+
+        // Propagate amplifier changes across shared amplifier controls and shared AmplifierId stages.
+        if (ampChangedChannels.Count > 0)
+        {
+            var changedAmpIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (AmplifierStage amp in previous.Amplifiers)
+            {
+                if (ampChangedChannels.Contains(amp.ChannelId))
+                {
+                    changedAmpIds.Add(amp.AmplifierId);
+                }
+            }
+
+            foreach (AmplifierStage amp in next.Amplifiers)
+            {
+                if (ampChangedChannels.Contains(amp.ChannelId))
+                {
+                    changedAmpIds.Add(amp.AmplifierId);
+                }
+            }
+
+            foreach (AmplifierStage amp in previous.Amplifiers.Concat(next.Amplifiers))
+            {
+                if (changedAmpIds.Contains(amp.AmplifierId))
+                {
+                    affected.Add(amp.ChannelId);
+                }
+            }
+
+            PropagateThroughControls(previous.Controls, ampChangedChannels, GainControlKind.Amplifier, affected);
+            PropagateThroughControls(next.Controls, ampChangedChannels, GainControlKind.Amplifier, affected);
+        }
+
+        if (dspOutChangedChannels.Count > 0)
+        {
+            PropagateThroughControls(previous.Controls, dspOutChangedChannels, GainControlKind.DspOutput, affected);
+            PropagateThroughControls(next.Controls, dspOutChangedChannels, GainControlKind.DspOutput, affected);
+        }
+
+        return affected;
+    }
+
+    /// <summary>
+    /// Filters <paramref name="trials"/> when the gain stage map changes from <paramref name="previous"/> to
+    /// <paramref name="next"/>, dropping trials for removed or physically affected channels while preserving trials
+    /// for provably unchanged channels.
+    /// </summary>
+    public static IReadOnlyList<StepTestTrial> RetainValidTrials(
+        GainStageMap? previous,
+        GainStageMap? next,
+        IReadOnlyList<StepTestTrial> trials)
+    {
+        ArgumentNullException.ThrowIfNull(trials);
+        if (next is null || trials.Count == 0)
+        {
+            return Array.Empty<StepTestTrial>();
+        }
+
+        var nextChannels = new HashSet<string>(
+            next.Drivers.Select(driver => driver.ChannelId), StringComparer.Ordinal);
+        IReadOnlySet<string> affected = previous is null
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : AffectedChannels(previous, next);
+
+        var kept = new List<StepTestTrial>(trials.Count);
+        foreach (StepTestTrial trial in trials)
+        {
+            if (nextChannels.Contains(trial.ChannelId) && !affected.Contains(trial.ChannelId))
+            {
+                kept.Add(trial);
+            }
+        }
+
+        return Array.AsReadOnly(kept.ToArray());
+    }
+
+    /// <summary>
+    /// Deterministic SHA-256 fingerprint of the physical parameters of <paramref name="map"/> (ignoring cosmetic
+    /// display names and collection order).
+    /// </summary>
+    public static string MapFingerprint(GainStageMap map)
+    {
+        ArgumentNullException.ThrowIfNull(map);
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append("src:");
+        AppendNullableDouble(sb, map.Source.MaxOutputLevelDbu);
+        sb.Append('|').Append(map.Source.VolumeControlId ?? string.Empty).Append('\n');
+
+        foreach (DspInputStage input in map.DspInputs
+                     .OrderBy(item => item.InputNumber)
+                     .ThenBy(item => item.SensitivityDbu ?? double.NegativeInfinity))
+        {
+            sb.Append("in:").Append(input.InputNumber.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                .Append('|');
+            AppendNullableDouble(sb, input.SensitivityDbu);
+            sb.Append('\n');
+        }
+
+        foreach (DspOutputStage output in map.DspOutputs
+                     .OrderBy(item => item.ChannelId, StringComparer.Ordinal)
+                     .ThenBy(item => item.OutputNumber))
+        {
+            sb.Append("out:").Append(output.ChannelId).Append('|')
+                .Append(output.OutputNumber.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                .Append('\n');
+        }
+
+        foreach (AmplifierStage amp in map.Amplifiers
+                     .OrderBy(item => item.ChannelId, StringComparer.Ordinal)
+                     .ThenBy(item => item.AmplifierId, StringComparer.Ordinal)
+                     .ThenBy(item => item.Bridged)
+                     .ThenBy(item => item.NominalPowerW ?? double.NegativeInfinity)
+                     .ThenBy(item => item.NominalLoadOhms ?? double.NegativeInfinity)
+                     .ThenBy(item => item.MinGainDb ?? double.NegativeInfinity)
+                     .ThenBy(item => item.MaxGainDb ?? double.NegativeInfinity))
+        {
+            sb.Append("amp:").Append(amp.ChannelId).Append('|').Append(amp.AmplifierId).Append('|')
+                .Append(amp.Bridged ? '1' : '0').Append('|');
+            AppendNullableDouble(sb, amp.NominalPowerW);
+            sb.Append('|');
+            AppendNullableDouble(sb, amp.NominalLoadOhms);
+            sb.Append('|');
+            AppendNullableDouble(sb, amp.MinGainDb);
+            sb.Append('|');
+            AppendNullableDouble(sb, amp.MaxGainDb);
+            sb.Append('\n');
+        }
+
+        foreach (DriverStage driver in map.Drivers.OrderBy(item => item.ChannelId, StringComparer.Ordinal))
+        {
+            sb.Append("drv:").Append(driver.ChannelId).Append('|');
+            AppendNullableDouble(sb, driver.NominalPowerW);
+            sb.Append('|');
+            AppendNullableDouble(sb, driver.ImpedanceOhms);
+            sb.Append('|');
+            AppendNullableDouble(sb, driver.FsHz);
+            sb.Append('\n');
+        }
+
+        foreach (GainControl control in map.Controls.OrderBy(item => item.ControlId, StringComparer.Ordinal))
+        {
+            sb.Append("ctl:").Append(control.ControlId).Append('|')
+                .Append(((int)control.Kind).ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('|');
+            foreach (string ch in control.ChannelIds.Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal))
+            {
+                sb.Append(ch).Append(',');
+            }
+
+            sb.Append('\n');
+        }
+
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static void PropagateThroughControls(
+        IReadOnlyList<GainControl> controls,
+        IReadOnlySet<string> seedChannels,
+        GainControlKind kind,
+        HashSet<string> affected)
+    {
+        foreach (GainControl control in controls)
+        {
+            if (control.Kind != kind)
+            {
+                continue;
+            }
+
+            if (control.ChannelIds.Any(seedChannels.Contains))
+            {
+                foreach (string ch in control.ChannelIds)
+                {
+                    affected.Add(ch);
+                }
+            }
+        }
+    }
+
+    private static bool SourcePhysicallyEqual(SourceStage a, SourceStage b) =>
+        NullableDoubleEqual(a.MaxOutputLevelDbu, b.MaxOutputLevelDbu) &&
+        string.Equals(a.VolumeControlId, b.VolumeControlId, StringComparison.Ordinal);
+
+    private static bool DspInputsPhysicallyEqual(IReadOnlyList<DspInputStage> a, IReadOnlyList<DspInputStage> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        DspInputStage[] left = a.OrderBy(item => item.InputNumber)
+            .ThenBy(item => item.SensitivityDbu ?? double.NegativeInfinity).ToArray();
+        DspInputStage[] right = b.OrderBy(item => item.InputNumber)
+            .ThenBy(item => item.SensitivityDbu ?? double.NegativeInfinity).ToArray();
+
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (left[i].InputNumber != right[i].InputNumber ||
+                !NullableDoubleEqual(left[i].SensitivityDbu, right[i].SensitivityDbu))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ControlPhysicallyEqual(GainControl a, GainControl b)
+    {
+        if (a.Kind != b.Kind)
+        {
+            return false;
+        }
+
+        var left = new HashSet<string>(a.ChannelIds, StringComparer.Ordinal);
+        var right = new HashSet<string>(b.ChannelIds, StringComparer.Ordinal);
+        return left.SetEquals(right);
+    }
+
+    private static bool DriverPhysicallyEqual(DriverStage a, DriverStage b) =>
+        NullableDoubleEqual(a.NominalPowerW, b.NominalPowerW) &&
+        NullableDoubleEqual(a.ImpedanceOhms, b.ImpedanceOhms) &&
+        NullableDoubleEqual(a.FsHz, b.FsHz);
+
+    private static bool DspOutputsEqualForChannel(
+        IReadOnlyList<DspOutputStage> a, IReadOnlyList<DspOutputStage> b, string channelId)
+    {
+        int[] left = a.Where(item => string.Equals(item.ChannelId, channelId, StringComparison.Ordinal))
+            .Select(item => item.OutputNumber).OrderBy(n => n).ToArray();
+        int[] right = b.Where(item => string.Equals(item.ChannelId, channelId, StringComparison.Ordinal))
+            .Select(item => item.OutputNumber).OrderBy(n => n).ToArray();
+        return left.SequenceEqual(right);
+    }
+
+    private static bool AmplifiersEqualForChannel(
+        IReadOnlyList<AmplifierStage> a, IReadOnlyList<AmplifierStage> b, string channelId)
+    {
+        AmplifierStage[] left = a.Where(item => string.Equals(item.ChannelId, channelId, StringComparison.Ordinal))
+            .OrderBy(item => item.AmplifierId, StringComparer.Ordinal)
+            .ThenBy(item => item.Bridged)
+            .ThenBy(item => item.NominalPowerW ?? double.NegativeInfinity)
+            .ThenBy(item => item.NominalLoadOhms ?? double.NegativeInfinity)
+            .ThenBy(item => item.MinGainDb ?? double.NegativeInfinity)
+            .ThenBy(item => item.MaxGainDb ?? double.NegativeInfinity)
+            .ToArray();
+        AmplifierStage[] right = b.Where(item => string.Equals(item.ChannelId, channelId, StringComparison.Ordinal))
+            .OrderBy(item => item.AmplifierId, StringComparer.Ordinal)
+            .ThenBy(item => item.Bridged)
+            .ThenBy(item => item.NominalPowerW ?? double.NegativeInfinity)
+            .ThenBy(item => item.NominalLoadOhms ?? double.NegativeInfinity)
+            .ThenBy(item => item.MinGainDb ?? double.NegativeInfinity)
+            .ThenBy(item => item.MaxGainDb ?? double.NegativeInfinity)
+            .ToArray();
+
+        if (left.Length != right.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (!string.Equals(left[i].AmplifierId, right[i].AmplifierId, StringComparison.Ordinal) ||
+                left[i].Bridged != right[i].Bridged ||
+                !NullableDoubleEqual(left[i].NominalPowerW, right[i].NominalPowerW) ||
+                !NullableDoubleEqual(left[i].NominalLoadOhms, right[i].NominalLoadOhms) ||
+                !NullableDoubleEqual(left[i].MinGainDb, right[i].MinGainDb) ||
+                !NullableDoubleEqual(left[i].MaxGainDb, right[i].MaxGainDb))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool NullableDoubleEqual(double? a, double? b)
+    {
+        if (a is null && b is null)
+        {
+            return true;
+        }
+
+        if (a is null || b is null || !double.IsFinite(a.Value) || !double.IsFinite(b.Value))
+        {
+            return false;
+        }
+
+        return Math.Abs(a.Value - b.Value) <= 1e-9;
+    }
+
+    private static void AppendNullableDouble(System.Text.StringBuilder sb, double? value)
+    {
+        if (value is { } number && double.IsFinite(number))
+        {
+            double normalized = Math.Abs(number) < 1e-12 ? 0.0 : number;
+            sb.Append(normalized.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        else
+        {
+            sb.Append("null");
+        }
+    }
 }

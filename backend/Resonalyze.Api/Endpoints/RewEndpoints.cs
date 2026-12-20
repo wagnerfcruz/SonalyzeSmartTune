@@ -290,7 +290,7 @@ public static class RewEndpoints
             }
 
             RewImportedCapture capture = outcome.Capture!;
-            StoredMeasurementRecord? stored = Store(state, snapshot, outcome, capture);
+            StoredMeasurementRecord? stored = Store(state, snapshot, outcome, capture, out bool isUpdate);
             if (stored is null)
             {
                 results.Add(new RewImportedItemDto(
@@ -310,7 +310,7 @@ public static class RewEndpoints
                 stored.RoundId,
                 stored.SampleRate,
                 capture.ArrivalSamples,
-                outcome.IsUpdate,
+                isUpdate,
                 FailureCode: null,
                 FailureMessage: null));
         }
@@ -335,8 +335,10 @@ public static class RewEndpoints
         WizardSessionState state,
         WizardSessionSnapshot snapshot,
         RewImportedItem outcome,
-        RewImportedCapture capture)
+        RewImportedCapture capture,
+        out bool isUpdate)
     {
+        isUpdate = false;
         RoundDocument? round = snapshot.Rounds.FirstOrDefault(
             candidate => string.Equals(candidate.Id, outcome.Item.Destination.RoundId, StringComparison.Ordinal));
         ChannelSetup? channel = snapshot.Car.Channels.FirstOrDefault(
@@ -395,7 +397,7 @@ public static class RewEndpoints
             CalibrationApplied: capture.CalibrationApplied,
             Quality: verdict);
 
-        return state.TryAddCapture(record, round, channel) ? record : null;
+        return state.TryAddCapture(record, round, channel, out isUpdate) ? record : null;
     }
 
     /// <summary>

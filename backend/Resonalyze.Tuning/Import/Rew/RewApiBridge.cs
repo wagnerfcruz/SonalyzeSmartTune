@@ -274,14 +274,30 @@ public sealed class RewApiBridge : IDisposable
                 "A resposta ao impulso devolvida pelo REW não tem nenhuma amostra. Confira a medição no REW.");
         }
 
+        double maxMagnitude = 0.0;
+        int computedPeakIndex = 0;
         for (int i = 0; i < samples.Length; i++)
         {
-            if (!double.IsFinite(samples[i]))
+            double sample = samples[i];
+            if (!double.IsFinite(sample))
             {
                 return RewApiResult<RewImpulseResponseData>.Fail(RewApiCodes.BadPayload,
                     string.Create(CultureInfo.InvariantCulture,
                         $"A amostra {i} da resposta ao impulso do REW não é um número finito. Use a importação por arquivo."));
             }
+
+            double magnitude = Math.Abs(sample);
+            if (magnitude > maxMagnitude)
+            {
+                maxMagnitude = magnitude;
+                computedPeakIndex = i;
+            }
+        }
+
+        if (!(maxMagnitude > 0.0))
+        {
+            return RewApiResult<RewImpulseResponseData>.Fail(RewApiCodes.Empty,
+                "A resposta ao impulso devolvida pelo REW tem energia nula (todas as amostras são zero). Confira a medição no REW.");
         }
 
         // The rate: the response states it, and the summary states it too. The response is the carrier of the samples, so
@@ -318,12 +334,16 @@ public sealed class RewApiBridge : IDisposable
                     $"O instante t = 0 do REW cai na amostra {timeZero:0.###} de {samples.Length}, fora do buffer: essas amostras não contêm a chegada da referência."));
         }
 
-        string? timingReference = RewJson.Text(document, "timingReference", "timing", "reference") ??
-                                  summary.TimingReference;
-        bool isLoopbackReferenced = DescribesLoopback(timingReference);
+        string? documentTiming = RewJson.Text(document, "timingReference", "timing", "reference");
+        string? timingReference = documentTiming ?? summary.TimingReference;
+        bool summaryContradictsLoopback = !string.IsNullOrWhiteSpace(summary.TimingReference) &&
+            !DescribesLoopback(summary.TimingReference);
+        bool isLoopbackReferenced = DescribesLoopback(timingReference) && !summaryContradictsLoopback;
         if (!isLoopbackReferenced)
         {
-            return RewApiResult<RewImpulseResponseData>.Fail(RewApiCodes.NoLoopback, NoLoopbackMessage(timingReference));
+            return RewApiResult<RewImpulseResponseData>.Fail(
+                RewApiCodes.NoLoopback,
+                NoLoopbackMessage(summaryContradictsLoopback ? summary.TimingReference : timingReference));
         }
 
         // The window: the bridge asked for the un-windowed data (<c>?windowed=false</c>), so what came back is the response
@@ -346,10 +366,20 @@ public sealed class RewApiBridge : IDisposable
                 "A medição do REW é a versão de fase mínima: o tempo de chegada foi removido. Meça novamente com a resposta ao impulso completa.");
         }
 
-        int peakIndex = RewJson.AsInteger(RewJson.Member(document, "peakIndex", "peak") ?? default) ?? IndexOfPeak(samples);
-        if (peakIndex < 0 || peakIndex >= samples.Length)
+        int peakIndex = computedPeakIndex;
+        if (RewJson.Member(document, "peakIndex", "peak") is { ValueKind: not JsonValueKind.Null } peakMember)
         {
-            peakIndex = IndexOfPeak(samples);
+            int? declaredPeak = RewJson.AsInteger(peakMember);
+            if (declaredPeak is not { } candidatePeak ||
+                candidatePeak < 0 ||
+                candidatePeak >= samples.Length ||
+                Math.Abs(samples[candidatePeak]) < maxMagnitude * (1.0 - 1e-6))
+            {
+                return RewApiResult<RewImpulseResponseData>.Fail(RewApiCodes.BadPayload,
+                    "O índice de pico informado pelo REW é incompatível com as amostras da resposta ao impulso. Use a importação por arquivo.");
+            }
+
+            peakIndex = candidatePeak;
         }
 
         double? lowHz = summary.StartFrequencyHz ?? RewJson.Number(document, "startFrequency", "startFreq");
@@ -377,9 +407,34 @@ public sealed class RewApiBridge : IDisposable
         RewJson.Member(document, "windowed", "windowApplied", "isWindowed") is { } flag &&
         RewJson.AsBoolean(flag) == true;
 
-    private static bool DescribesLoopback(string? timingReference) =>
-        timingReference is { Length: > 0 } text &&
-        text.Contains("loopback", StringComparison.OrdinalIgnoreCase);
+    private static readonly HashSet<string> AffirmativeLoopbackReferences = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "loopback",
+        "loopback reference",
+        "loopback timing",
+        "loopback timing reference",
+        "loopback as timing reference",
+        "loopback as a timing reference",
+        "use loopback as timing reference",
+        "use loopback as a timing reference",
+        "using loopback as timing reference",
+        "using a loopback as a timing reference",
+        "use loopback as ref",
+        "loopback ref",
+        "timing reference: loopback"
+    };
+
+    internal static bool DescribesLoopback(string? timingReference)
+    {
+        if (string.IsNullOrWhiteSpace(timingReference))
+        {
+            return false;
+        }
+
+        string normalized = System.Text.RegularExpressions.Regex.Replace(
+            timingReference.Trim(), @"\s+", " ");
+        return AffirmativeLoopbackReferences.Contains(normalized);
+    }
 
     private static bool IsMinimumPhase(RewMeasurementSummary summary) =>
         (summary.Notes?.Contains("min phase", StringComparison.OrdinalIgnoreCase) ?? false) ||
@@ -388,23 +443,6 @@ public sealed class RewApiBridge : IDisposable
     private static bool IsMinimumPhase(JsonElement document) =>
         RewJson.Member(document, "isMinimumPhase", "minimumPhase") is { } flag &&
         RewJson.AsBoolean(flag) == true;
-
-    private static int IndexOfPeak(double[] samples)
-    {
-        int peak = 0;
-        double max = 0;
-        for (int i = 0; i < samples.Length; i++)
-        {
-            double magnitude = Math.Abs(samples[i]);
-            if (magnitude > max)
-            {
-                max = magnitude;
-                peak = i;
-            }
-        }
-
-        return peak;
-    }
 
     private static string StatisticalMagnitudeMessage(RewMeasurementSummary summary)
     {

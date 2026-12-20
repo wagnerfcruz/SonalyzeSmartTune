@@ -68,7 +68,8 @@ public sealed record GainStageMapDto(
     IReadOnlyList<DspOutputStageDto> DspOutputs,
     IReadOnlyList<AmplifierStageDto> Amplifiers,
     IReadOnlyList<DriverStageDto> Drivers,
-    IReadOnlyList<GainControlDto> Controls);
+    IReadOnlyList<GainControlDto> Controls,
+    string? MapRevision = null);
 
 public sealed record DspInputStageDto(int InputNumber, string Name, double? SensitivityDbu);
 
@@ -99,7 +100,7 @@ public sealed record GainControlDto(
     IReadOnlyList<string>? Channels = null);
 
 /// <summary>The operational envelope of the whole car (T20).</summary>
-public sealed record OperationalEnvelopeDto(IReadOnlyList<ChannelEnvelopeDto> Channels);
+public sealed record OperationalEnvelopeDto(IReadOnlyList<ChannelEnvelopeDto> Channels, string? MapRevision = null);
 
 /// <summary>The safe limits of one junction (T20), for the Paredes Visuais de Crossover Seguro (Inovação #4).</summary>
 /// <param name="Junction">The junction's id, e.g. <c>sub-midbass</c>.</param>
@@ -140,7 +141,8 @@ public sealed record StepTestTrialRequest(
     double? DigitalHeadroomDb,
     double? ElectricalHeadroomDb,
     double? MaxGainCeilingDb,
-    double? TestedRangeDb);
+    double? TestedRangeDb,
+    string? MapRevision = null);
 
 public sealed record StepTestStepDto(
     double OutputLevelDb,
@@ -166,6 +168,9 @@ public static class EnvelopeEndpoints
 
     /// <summary>Problem code of an unknown gain control.</summary>
     public const string UnknownControlCode = "ENVELOPE_CONTROL_UNKNOWN";
+
+    /// <summary>Problem code of a trial submitted against a stale gain stage map revision.</summary>
+    public const string StaleMapCode = "ENVELOPE_MAP_STALE";
 
     private static readonly JsonSerializerOptions JsonOptions = ProjectEndpoints.JsonOptions;
 
@@ -199,7 +204,7 @@ public static class EnvelopeEndpoints
         }
 
         return TypedResults.Json(
-            ToEnvelopeDto(map, snapshot.EnvelopeTrials ?? Array.Empty<StepTestTrial>()),
+            ToEnvelopeDto(map, snapshot.EnvelopeTrials ?? Array.Empty<StepTestTrial>(), snapshot.EnvelopeMapRevision),
             JsonOptions,
             statusCode: StatusCodes.Status200OK);
     }
@@ -209,8 +214,9 @@ public static class EnvelopeEndpoints
     {
         ArgumentNullException.ThrowIfNull(state);
 
-        return state.GetSnapshot().EnvelopeMap is { } map
-            ? TypedResults.Json(ToMapDto(map), JsonOptions, statusCode: StatusCodes.Status200OK)
+        WizardSessionSnapshot snapshot = state.GetSnapshot();
+        return snapshot.EnvelopeMap is { } map
+            ? TypedResults.Json(ToMapDto(map, snapshot.EnvelopeMapRevision), JsonOptions, statusCode: StatusCodes.Status200OK)
             : ApiProblems.Create(
                 StatusCodes.Status404NotFound,
                 "Mapa de ganho não declarado",
@@ -238,8 +244,8 @@ public static class EnvelopeEndpoints
             return Invalid(error.Message);
         }
 
-        state.SetEnvelopeMap(map);
-        return TypedResults.Json(ToMapDto(map), JsonOptions, statusCode: StatusCodes.Status200OK);
+        string? mapRevision = state.SetEnvelopeMap(map);
+        return TypedResults.Json(ToMapDto(map, mapRevision), JsonOptions, statusCode: StatusCodes.Status200OK);
     }
 
     /// <summary><c>POST /api/envelope/trials</c>: records one supervised step test and returns the resulting envelope.
@@ -263,23 +269,27 @@ public static class EnvelopeEndpoints
             return Invalid(error.Message);
         }
 
-        WizardSessionSnapshot before = state.GetSnapshot();
-        if (before.EnvelopeMap is not { } map)
+        EnvelopeTrialCommitResult commit = state.TryAddEnvelopeTrial(trial, request.MapRevision);
+        return commit.Status switch
         {
-            return ApiProblems.Create(
+            EnvelopeTrialCommitStatus.Recorded => TypedResults.Json(
+                ToEnvelopeDto(commit.Map!, commit.Trials, commit.MapRevision),
+                JsonOptions,
+                statusCode: StatusCodes.Status200OK),
+            EnvelopeTrialCommitStatus.MapMissing => ApiProblems.Create(
                 StatusCodes.Status409Conflict,
                 "Mapa de ganho não declarado",
                 "ENVELOPE_MAP_MISSING",
-                "Declare o mapa de estágios de ganho antes de registrar um ensaio.");
-        }
-
-        state.AddEnvelopeTrial(trial);
-
-        var trials = new List<StepTestTrial>(before.EnvelopeTrials ?? Array.Empty<StepTestTrial>()) { trial };
-        return TypedResults.Json(
-            ToEnvelopeDto(map, trials),
-            JsonOptions,
-            statusCode: StatusCodes.Status200OK);
+                commit.Message ?? "Declare o mapa de estágios de ganho antes de registrar um ensaio."),
+            EnvelopeTrialCommitStatus.StaleMap => ApiProblems.Create(
+                StatusCodes.Status409Conflict,
+                "Mapa de ganho obsoleto",
+                StaleMapCode,
+                commit.Message ?? "O mapa de estágios de ganho mudou desde a preparação do ensaio."),
+            EnvelopeTrialCommitStatus.UnknownChannel => Invalid(
+                commit.Message ?? "O canal ensaiado não pertence ao mapa de estágios de ganho atual."),
+            _ => Invalid("Não foi possível registrar o ensaio.")
+        };
     }
 
     /// <summary><c>POST /api/envelope/controls/{controlId}/invalidate</c>: the presets a change of the control
@@ -355,7 +365,8 @@ public static class EnvelopeEndpoints
     }
 
     /// <summary>The envelope of every channel in <paramref name="map"/>, from the trials the project states.</summary>
-    public static OperationalEnvelopeDto ToEnvelopeDto(GainStageMap map, IReadOnlyList<StepTestTrial> trials)
+    public static OperationalEnvelopeDto ToEnvelopeDto(
+        GainStageMap map, IReadOnlyList<StepTestTrial> trials, string? mapRevision = null)
     {
         ArgumentNullException.ThrowIfNull(map);
         ArgumentNullException.ThrowIfNull(trials);
@@ -380,11 +391,11 @@ public static class EnvelopeEndpoints
                 EnvelopeRules.CertifiesThermalLimit(trial)));
         }
 
-        return new OperationalEnvelopeDto(Array.AsReadOnly(channels.ToArray()));
+        return new OperationalEnvelopeDto(Array.AsReadOnly(channels.ToArray()), mapRevision);
     }
 
     /// <summary>The gain stage map as the API shows it.</summary>
-    public static GainStageMapDto ToMapDto(GainStageMap map)
+    public static GainStageMapDto ToMapDto(GainStageMap map, string? mapRevision = null)
     {
         ArgumentNullException.ThrowIfNull(map);
 
@@ -399,7 +410,8 @@ public static class EnvelopeEndpoints
                 driver.ChannelId, driver.Name, driver.NominalPowerW, driver.ImpedanceOhms, driver.FsHz)).ToArray(),
             map.Controls.Select(control => new GainControlDto(
                 control.ControlId, control.DisplayName, control.Kind.ToString(), map.IsShared(control.ControlId),
-                control.ChannelIds)).ToArray());
+                control.ChannelIds)).ToArray(),
+            mapRevision);
     }
 
     /// <summary>The invalidation a change of <paramref name="controlId"/> produces, as the API shows it.</summary>

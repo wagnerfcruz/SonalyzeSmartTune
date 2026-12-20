@@ -102,7 +102,8 @@ public sealed record WizardSessionSnapshot(
     IReadOnlyList<RefinementSessionDocument>? RefinementSessions = null,
     CopilotProjectState? Copilot = null,
     IReadOnlyList<DspExportRecord>? DspExports = null,
-    IReadOnlyList<GuidedDecisionRecord>? GuidedDecisions = null)
+    IReadOnlyList<GuidedDecisionRecord>? GuidedDecisions = null,
+    string? EnvelopeMapRevision = null)
 {
     /// <summary>The MMM observations of the session, never null.</summary>
     public IReadOnlyList<MmmObservation> Observations => MmmObservations ?? Array.Empty<MmmObservation>();
@@ -128,6 +129,23 @@ public sealed record WizardSessionSnapshot(
 
 /// <summary>Outcome of saving the current wizard session through <see cref="ProjectRepository"/>.</summary>
 public sealed record ProjectSaveOutcome(ProjectSaveResult Result, ProjectDocument? Document);
+
+/// <summary>Outcome status of atomically committing a supervised envelope step test (T20).</summary>
+public enum EnvelopeTrialCommitStatus
+{
+    Recorded = 0,
+    MapMissing = 1,
+    StaleMap = 2,
+    UnknownChannel = 3
+}
+
+/// <summary>Atomic commit result for a supervised envelope step test (T20).</summary>
+public sealed record EnvelopeTrialCommitResult(
+    EnvelopeTrialCommitStatus Status,
+    GainStageMap? Map,
+    IReadOnlyList<StepTestTrial> Trials,
+    string? MapRevision,
+    string? Message = null);
 
 /// <summary>
 /// In-memory singleton holding the active wizard project state (profile, car topology, listening position, target curve,
@@ -157,6 +175,8 @@ public sealed class WizardSessionState
     private IReadOnlyList<VariantDocument> variants = Array.Empty<VariantDocument>();
     private GainStageMap? envelopeMap;
     private IReadOnlyList<StepTestTrial> envelopeTrials = Array.Empty<StepTestTrial>();
+    private long envelopeSessionEpoch;
+    private long envelopeMapRevisionCounter;
     private IReadOnlyList<MmmObservation> mmmObservations = Array.Empty<MmmObservation>();
     private IReadOnlyList<PerceptualSessionDocument> perceptualSessions = Array.Empty<PerceptualSessionDocument>();
     private IReadOnlyList<RefinementSessionDocument> refinementSessions = Array.Empty<RefinementSessionDocument>();
@@ -218,6 +238,8 @@ public sealed class WizardSessionState
             variants = Array.Empty<VariantDocument>();
             envelopeMap = null;
             envelopeTrials = Array.Empty<StepTestTrial>();
+            envelopeSessionEpoch++;
+            envelopeMapRevisionCounter++;
             mmmObservations = Array.Empty<MmmObservation>();
             perceptualSessions = Array.Empty<PerceptualSessionDocument>();
             refinementSessions = Array.Empty<RefinementSessionDocument>();
@@ -361,13 +383,26 @@ public sealed class WizardSessionState
         }
     }
 
-    /// <summary>Sets or clears the chain's gain stage map (T20).</summary>
-    public void SetEnvelopeMap(GainStageMap? map)
+    /// <summary>Sets or clears the chain's gain stage map (T20), invalidating trials of physically affected or removed channels.</summary>
+    public string? SetEnvelopeMap(GainStageMap? map)
     {
         gate.Wait();
         try
         {
+            GainStageMap? previous = envelopeMap;
+            bool physicalChange = (previous is null) != (map is null) ||
+                (previous is not null && map is not null &&
+                 (!string.Equals(EnvelopeRules.MapFingerprint(previous), EnvelopeRules.MapFingerprint(map), StringComparison.Ordinal) ||
+                  EnvelopeRules.AffectedChannels(previous, map).Count > 0));
+
+            envelopeTrials = EnvelopeRules.RetainValidTrials(previous, map, envelopeTrials);
             envelopeMap = map;
+            if (physicalChange)
+            {
+                envelopeMapRevisionCounter++;
+            }
+
+            return CurrentEnvelopeMapRevisionCore();
         }
         finally
         {
@@ -451,6 +486,67 @@ public sealed class WizardSessionState
         try
         {
             envelopeTrials = Array.AsReadOnly(envelopeTrials.Concat(new[] { trial }).ToArray());
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Atomically validates the active gain stage map revision and records a supervised step test (T20) under the
+    /// session gate, returning the committed state from which the HTTP response is built.
+    /// </summary>
+    public EnvelopeTrialCommitResult TryAddEnvelopeTrial(StepTestTrial trial, string? expectedMapRevision = null)
+    {
+        ArgumentNullException.ThrowIfNull(trial);
+        if (string.IsNullOrWhiteSpace(trial.ChannelId))
+        {
+            throw new ArgumentException("O ensaio precisa informar o canal ensaiado.", nameof(trial));
+        }
+
+        gate.Wait();
+        try
+        {
+            if (envelopeMap is null)
+            {
+                return new EnvelopeTrialCommitResult(
+                    EnvelopeTrialCommitStatus.MapMissing,
+                    Map: null,
+                    Trials: Array.Empty<StepTestTrial>(),
+                    MapRevision: null,
+                    Message: "Declare o mapa de estágios de ganho antes de registrar um ensaio.");
+            }
+
+            string currentRevision = CurrentEnvelopeMapRevisionCore()!;
+            if (expectedMapRevision is not null &&
+                !string.Equals(expectedMapRevision.Trim(), currentRevision, StringComparison.Ordinal))
+            {
+                return new EnvelopeTrialCommitResult(
+                    EnvelopeTrialCommitStatus.StaleMap,
+                    envelopeMap,
+                    envelopeTrials,
+                    currentRevision,
+                    "O mapa de estágios de ganho ou o projeto mudou desde a preparação deste ensaio. Atualize o mapa e repita o ensaio.");
+            }
+
+            if (!envelopeMap.Drivers.Any(driver =>
+                    string.Equals(driver.ChannelId, trial.ChannelId, StringComparison.Ordinal)))
+            {
+                return new EnvelopeTrialCommitResult(
+                    EnvelopeTrialCommitStatus.UnknownChannel,
+                    envelopeMap,
+                    envelopeTrials,
+                    currentRevision,
+                    $"O canal '{trial.ChannelId}' não está declarado no mapa de estágios de ganho atual.");
+            }
+
+            envelopeTrials = Array.AsReadOnly(envelopeTrials.Concat(new[] { trial }).ToArray());
+            return new EnvelopeTrialCommitResult(
+                EnvelopeTrialCommitStatus.Recorded,
+                envelopeMap,
+                envelopeTrials,
+                currentRevision);
         }
         finally
         {
@@ -560,7 +656,15 @@ public sealed class WizardSessionState
     }
 
     /// <summary>Commits a capture only while its selected round and channel still belong to the active project.</summary>
-    internal bool TryAddCapture(StoredMeasurementRecord capture, RoundDocument round, ChannelSetup channel)
+    internal bool TryAddCapture(StoredMeasurementRecord capture, RoundDocument round, ChannelSetup channel) =>
+        TryAddCapture(capture, round, channel, out _);
+
+    /// <summary>
+    /// Atomically commits a capture while its selected round and channel still belong to the active project, reporting
+    /// whether an existing capture with the same identifier was replaced.
+    /// </summary>
+    internal bool TryAddCapture(
+        StoredMeasurementRecord capture, RoundDocument round, ChannelSetup channel, out bool isUpdate)
     {
         gate.Wait();
         try
@@ -568,9 +672,11 @@ public sealed class WizardSessionState
             if (!rounds.Any(current => ReferenceEquals(current, round)) ||
                 !car.Channels.Any(current => ReferenceEquals(current, channel)))
             {
+                isUpdate = false;
                 return false;
             }
 
+            isUpdate = captureSession.TryGet(capture.Id) is not null;
             captureSession.AddOrUpdate(capture);
             return true;
         }
@@ -897,22 +1003,24 @@ public sealed class WizardSessionState
         {
             int index = IndexOfRefinement(sessionId);
             RefinementSessionDocument session = refinementSessions[index];
+            DateTimeOffset stamp = nowUtc ?? DateTimeOffset.UtcNow;
+            IReadOnlyList<ChannelConfig> currentChannels = CurrentRefinementChannels(session);
 
-            // The version B is recorded under must be a version of B's OWN settings, never A's: a verification of the
-            // accepted revision (T18) reads the version by id and would then check A against B's sums, reporting a
-            // divergence the DSP never made. An explicit id is accepted only when it already dials exactly the delta.
+            // Stage the candidate version without mutating session state until every validation and Accept succeeds.
+            IReadOnlyList<ConfigVersion>? nextConfigVersions = null;
             string versionId;
             if (string.IsNullOrWhiteSpace(configVersionId))
             {
-                ConfigVersion recorded = AppendConfigVersionCore(new ConfigVersion(
+                var draft = new ConfigVersion(
                     Id: ConfigVersion.IdFor(configVersions.Count),
                     Sequence: configVersions.Count,
                     Kind: ConfigKind.Manual,
-                    CreatedUtc: nowUtc ?? DateTimeOffset.UtcNow,
+                    CreatedUtc: stamp,
                     Note: $"Refinamento {session.Id}: {delta.DeltaId}",
                     SourceSolutionId: null,
-                    Channels: delta.Channels));
-                versionId = recorded.Id;
+                    Channels: delta.Channels);
+                nextConfigVersions = StageAppendConfigVersionCore(draft);
+                versionId = nextConfigVersions[^1].Id;
             }
             else
             {
@@ -933,17 +1041,28 @@ public sealed class WizardSessionState
                 versionId = existing.Id;
             }
 
-            IReadOnlyList<ChannelConfig> currentChannels = CurrentRefinementChannels(session);
-
             RefinementSessionDocument updated = RefinementSessionLog.Accept(
                 session,
                 delta,
                 currentChannels,
                 string.IsNullOrWhiteSpace(revisionId) ? $"rev-b{index + 1}" : revisionId.Trim(),
                 versionId,
-                nowUtc ?? DateTimeOffset.UtcNow);
+                stamp);
 
-            refinementSessions = ReplaceRefinement(index, updated);
+            if (RefinementSessionLog.FindProblem(updated) is { } problem)
+            {
+                throw new RefinementRefusal(RefinementSessionLog.InvalidCandidatesCode, problem);
+            }
+
+            IReadOnlyList<RefinementSessionDocument> nextRefinementSessions = ReplaceRefinement(index, updated);
+
+            // Publish both collections atomically only after all validations succeeded.
+            if (nextConfigVersions is not null)
+            {
+                configVersions = nextConfigVersions;
+            }
+
+            refinementSessions = nextRefinementSessions;
             return updated;
         }
         finally
@@ -952,9 +1071,8 @@ public sealed class WizardSessionState
         }
     }
 
-    // Appends a version to the session's own list, with the numbering rule the project file enforces. The caller already
-    // holds the gate, so this never waits on it again.
-    private ConfigVersion AppendConfigVersionCore(ConfigVersion draft)
+    // Computes the next version list without mutating session state. The caller already holds the gate.
+    private IReadOnlyList<ConfigVersion> StageAppendConfigVersionCore(ConfigVersion draft)
     {
         DateTimeOffset stamp = draft.CreatedUtc;
         ProjectDocument container = BuildDocumentCore(
@@ -965,8 +1083,7 @@ public sealed class WizardSessionState
             captures: Array.Empty<CaptureDocument>());
 
         ProjectDocument updated = ConfigVersionLog.Append(container, draft);
-        configVersions = updated.ConfigVersions;
-        return configVersions[^1];
+        return updated.ConfigVersions;
     }
 
     /// <summary>
@@ -1702,6 +1819,8 @@ public sealed class WizardSessionState
         envelopeTrials = document.EnvelopeTrials is { } trials
             ? Array.AsReadOnly(trials.ToArray())
             : Array.Empty<StepTestTrial>();
+        envelopeSessionEpoch++;
+        envelopeMapRevisionCounter++;
         mmmObservations = restoredObservations;
         perceptualSessions = restoredSessions;
         refinementSessions = restoredRefinements;
@@ -1768,5 +1887,13 @@ public sealed class WizardSessionState
             RefinementSessions: refinementSessions,
             Copilot: copilot,
             DspExports: dspExports,
-            GuidedDecisions: guidedDecisions);
+            GuidedDecisions: guidedDecisions,
+            EnvelopeMapRevision: CurrentEnvelopeMapRevisionCore());
+
+    private string? CurrentEnvelopeMapRevisionCore() =>
+        envelopeMap is null
+            ? null
+            : string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"env-{envelopeSessionEpoch}-{envelopeMapRevisionCounter}-{EnvelopeRules.MapFingerprint(envelopeMap)}");
 }
