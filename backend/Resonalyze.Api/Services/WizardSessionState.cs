@@ -175,7 +175,7 @@ public sealed class WizardSessionState
     private IReadOnlyList<VariantDocument> variants = Array.Empty<VariantDocument>();
     private GainStageMap? envelopeMap;
     private IReadOnlyList<StepTestTrial> envelopeTrials = Array.Empty<StepTestTrial>();
-    private long envelopeSessionEpoch;
+    private string envelopeSessionToken = Guid.NewGuid().ToString("N");
     private long envelopeMapRevisionCounter;
     private IReadOnlyList<MmmObservation> mmmObservations = Array.Empty<MmmObservation>();
     private IReadOnlyList<PerceptualSessionDocument> perceptualSessions = Array.Empty<PerceptualSessionDocument>();
@@ -238,7 +238,7 @@ public sealed class WizardSessionState
             variants = Array.Empty<VariantDocument>();
             envelopeMap = null;
             envelopeTrials = Array.Empty<StepTestTrial>();
-            envelopeSessionEpoch++;
+            envelopeSessionToken = Guid.NewGuid().ToString("N");
             envelopeMapRevisionCounter++;
             mmmObservations = Array.Empty<MmmObservation>();
             perceptualSessions = Array.Empty<PerceptualSessionDocument>();
@@ -519,7 +519,7 @@ public sealed class WizardSessionState
             }
 
             string currentRevision = CurrentEnvelopeMapRevisionCore()!;
-            if (expectedMapRevision is not null &&
+            if (string.IsNullOrWhiteSpace(expectedMapRevision) ||
                 !string.Equals(expectedMapRevision.Trim(), currentRevision, StringComparison.Ordinal))
             {
                 return new EnvelopeTrialCommitResult(
@@ -527,7 +527,7 @@ public sealed class WizardSessionState
                     envelopeMap,
                     envelopeTrials,
                     currentRevision,
-                    "O mapa de estágios de ganho ou o projeto mudou desde a preparação deste ensaio. Atualize o mapa e repita o ensaio.");
+                    "A revisão do mapa está ausente ou obsoleta. Atualize o mapa e repita o ensaio.");
             }
 
             if (!envelopeMap.Drivers.Any(driver =>
@@ -1882,7 +1882,7 @@ public sealed class WizardSessionState
         envelopeTrials = document.EnvelopeTrials is { } trials
             ? Array.AsReadOnly(trials.ToArray())
             : Array.Empty<StepTestTrial>();
-        envelopeSessionEpoch++;
+        envelopeSessionToken = Guid.NewGuid().ToString("N");
         envelopeMapRevisionCounter++;
         mmmObservations = restoredObservations;
         perceptualSessions = restoredSessions;
@@ -1958,5 +1958,5 @@ public sealed class WizardSessionState
             ? null
             : string.Create(
                 System.Globalization.CultureInfo.InvariantCulture,
-                $"env-{envelopeSessionEpoch}-{envelopeMapRevisionCounter}-{EnvelopeRules.MapFingerprint(envelopeMap)}");
+                $"env-{envelopeSessionToken}-{envelopeMapRevisionCounter}-{EnvelopeRules.MapFingerprint(envelopeMap)}");
 }

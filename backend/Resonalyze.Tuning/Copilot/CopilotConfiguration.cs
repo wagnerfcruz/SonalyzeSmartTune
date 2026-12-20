@@ -179,9 +179,9 @@ public static class CopilotProviders
 }
 
 /// <summary>
-/// Endpoint and origin security policy for copilot providers (T27): rejects embedded credentials in URLs (userinfo or
-/// sensitive query/fragment parameters), requires HTTPS for remote endpoints (allowing HTTP only on loopback), and
-/// derives canonical <c>provider@scheme://host:port</c> credential scope keys.
+/// Endpoint and origin security policy for copilot providers (T27): applies a positive URL policy that rejects userinfo,
+/// any query or fragment, unauthorized path segments/characters, and non-loopback HTTP; derives canonical
+/// <c>provider@scheme://host:port</c> credential scope keys and deterministic non-sensitive configuration identity.
 /// </summary>
 public static class CopilotEndpointPolicy
 {
@@ -190,14 +190,14 @@ public static class CopilotEndpointPolicy
 
     private static readonly string CanonicalDefaultOpenAiOrigin = NormalizedOrigin(new Uri(DefaultOpenAiEndpoint));
 
-    private static readonly HashSet<string> SensitiveQueryKeys = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> DisallowedPathSegments = new(StringComparer.OrdinalIgnoreCase)
     {
         "api_key", "apikey", "api-key", "x-api-key",
-        "key", "token", "access_token", "access-token", "id_token", "refresh_token",
+        "token", "access_token", "access-token", "id_token", "refresh_token",
         "auth", "authorization", "bearer",
         "secret", "client_secret", "client-secret",
         "password", "passwd", "pwd", "pass",
-        "credential", "credentials", "sig", "signature"
+        "credential", "credentials"
     };
 
     /// <summary>Resolves the effective endpoint for <paramref name="providerId"/>, applying the canonical default when omitted.</summary>
@@ -219,7 +219,8 @@ public static class CopilotEndpointPolicy
     }
 
     /// <summary>
-    /// Validates and normalizes <paramref name="endpoint"/>. Error messages never echo the raw URL, userinfo, query or secret.
+    /// Validates and normalizes <paramref name="endpoint"/> under a positive policy. Error messages never echo the raw URL,
+    /// userinfo, query, fragment, path or secret.
     /// </summary>
     public static bool TryNormalizeEndpoint(string? endpoint, out Uri? uri, out string? error)
     {
@@ -258,9 +259,15 @@ public static class CopilotEndpointPolicy
             return false;
         }
 
-        if (HasSensitiveQueryOrFragment(parsed.Query) || HasSensitiveQueryOrFragment(parsed.Fragment))
+        if (!string.IsNullOrEmpty(parsed.Query) || !string.IsNullOrEmpty(parsed.Fragment))
         {
-            error = "o endereço do provedor não pode conter credenciais ou tokens na URL; guarde a chave exclusivamente no cofre do sistema";
+            error = "O endereço do provedor não pode conter parâmetros de consulta ou fragmentos. Guarde credenciais exclusivamente no cofre.";
+            return false;
+        }
+
+        if (HasDisallowedPath(parsed))
+        {
+            error = "o endereço do provedor contém um caminho não autorizado ou possível credencial embutida; guarde a chave exclusivamente no cofre do sistema";
             return false;
         }
 
@@ -298,6 +305,35 @@ public static class CopilotEndpointPolicy
             $"{uri.Scheme.ToLowerInvariant()}://{uri.IdnHost.ToLowerInvariant()}:{uri.Port}");
     }
 
+    /// <summary>Canonical normalized endpoint path without trailing slash (or <c>/</c> for root).</summary>
+    public static string NormalizedPath(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        string path = uri.AbsolutePath.TrimEnd('/');
+        return path.Length == 0 ? "/" : path;
+    }
+
+    /// <summary>
+    /// Appends the deterministic non-sensitive identity of <paramref name="configuration"/> (mode, seats, normalized
+    /// provider/model, and normalized effective origin and path) to <paramref name="text"/>. Never includes credentials.
+    /// </summary>
+    public static void AppendConfigurationIdentity(System.Text.StringBuilder text, CopilotConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        AppendField(text, "copilotMode", configuration.Mode.ToString());
+        AppendSeatIdentity(text, "copilotPrimary", configuration.Primary);
+        if (configuration.Reviewer is { } reviewer)
+        {
+            AppendSeatIdentity(text, "copilotReviewer", reviewer);
+        }
+        else
+        {
+            AppendField(text, "copilotReviewer", null);
+        }
+    }
+
     /// <summary>
     /// Builds the origin-bound credential scope key <c>provider@scheme://host:port</c>, or null when an explicit endpoint is invalid.
     /// </summary>
@@ -333,52 +369,92 @@ public static class CopilotEndpointPolicy
                string.Equals(NormalizedOrigin(uri), CanonicalDefaultOpenAiOrigin, StringComparison.Ordinal);
     }
 
-    private static bool HasSensitiveQueryOrFragment(string? part)
+    private static void AppendSeatIdentity(System.Text.StringBuilder text, string prefix, CopilotSeat? seat)
     {
-        if (string.IsNullOrEmpty(part))
+        if (seat is null)
+        {
+            AppendField(text, prefix, null);
+            return;
+        }
+
+        string normalizedProvider = CopilotProviders.NormalizeId(seat.ProviderId).ToLowerInvariant();
+        string normalizedModel = CopilotProviders.NormalizeId(seat.Model).ToLowerInvariant();
+        string? effective = ResolveEffectiveEndpoint(normalizedProvider, seat.Endpoint);
+        string? origin = null;
+        string? path = null;
+        if (effective is not null && TryNormalizeEndpoint(effective, out Uri? uri, out _) && uri is not null)
+        {
+            origin = NormalizedOrigin(uri);
+            path = NormalizedPath(uri);
+        }
+
+        AppendField(text, $"{prefix}.role", seat.Role.ToString());
+        AppendField(text, $"{prefix}.provider", normalizedProvider);
+        AppendField(text, $"{prefix}.model", normalizedModel);
+        AppendField(text, $"{prefix}.origin", origin);
+        AppendField(text, $"{prefix}.path", path);
+    }
+
+    private static void AppendField(System.Text.StringBuilder text, string field, string? value)
+    {
+        text.Append(field).Append('=').Append(value ?? "-").Append('\u001f');
+    }
+
+    private static bool HasDisallowedPath(Uri parsed)
+    {
+        string rawPath = parsed.AbsolutePath;
+        if (string.IsNullOrEmpty(rawPath) || rawPath == "/")
         {
             return false;
         }
 
-        ReadOnlySpan<char> trimmed = part.AsSpan().TrimStart("?#".AsSpan());
-        if (trimmed.IsEmpty)
+        string decoded;
+        try
         {
-            return false;
+            decoded = Uri.UnescapeDataString(rawPath);
+        }
+        catch (UriFormatException)
+        {
+            return true;
         }
 
-        string[] pairs = trimmed.ToString().Split('&', StringSplitOptions.RemoveEmptyEntries);
-        foreach (string pair in pairs)
+        // Positive character allowlist for REST API paths: no '=', '@', ':', whitespace or control characters.
+        foreach (char c in decoded)
         {
-            int eq = pair.IndexOf('=');
-            string rawKey = eq >= 0 ? pair[..eq] : pair;
-            string rawValue = eq >= 0 ? pair[(eq + 1)..] : string.Empty;
-            string key = DecodeComponent(rawKey).Trim();
-            string value = DecodeComponent(rawValue).Trim();
+            bool allowed = (c >= 'a' && c <= 'z') ||
+                           (c >= 'A' && c <= 'Z') ||
+                           (c >= '0' && c <= '9') ||
+                           c is '/' or '-' or '_' or '.' or '~';
+            if (!allowed)
+            {
+                return true;
+            }
+        }
 
-            if (SensitiveQueryKeys.Contains(key))
+        string[] segments = decoded.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        foreach (string segment in segments)
+        {
+            if (segment is "." or ".." || segment.Contains("..", StringComparison.Ordinal))
             {
                 return true;
             }
 
-            if (value.StartsWith("sk-", StringComparison.OrdinalIgnoreCase) ||
-                value.StartsWith("bearer ", StringComparison.OrdinalIgnoreCase))
+            if (DisallowedPathSegments.Contains(segment))
+            {
+                return true;
+            }
+
+            if (segment.StartsWith("sk-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("pk-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("ghp_", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("xoxb-", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("aiza", StringComparison.OrdinalIgnoreCase) ||
+                segment.StartsWith("bearer", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
 
         return false;
-    }
-
-    private static string DecodeComponent(string value)
-    {
-        try
-        {
-            return Uri.UnescapeDataString(value.Replace('+', ' '));
-        }
-        catch (UriFormatException)
-        {
-            return value;
-        }
     }
 }

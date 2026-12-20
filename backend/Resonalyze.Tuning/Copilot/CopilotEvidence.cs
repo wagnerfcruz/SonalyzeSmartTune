@@ -227,6 +227,11 @@ public static class CopilotSessionRevision
             }
         }
 
+        // Include the normalized non-sensitive copilot configuration (mode, seats, normalized origin and effective path)
+        // without accepted opinions or credentials, so switching provider origin invalidates stale opinions without
+        // causing circular invalidation when an opinion is recorded.
+        CopilotEndpointPolicy.AppendConfigurationIdentity(text, project.CopilotState.Configuration);
+
         byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()));
         return Convert.ToHexString(digest, 0, 16).ToLowerInvariant();
     }

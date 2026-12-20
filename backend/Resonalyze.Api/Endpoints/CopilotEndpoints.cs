@@ -745,13 +745,17 @@ public static class CopilotEndpoints
     {
         bool known = CopilotProviderRegistry.Default.TryResolve(seat.ProviderId, out ICopilotProvider? provider);
         bool offline = CopilotProviders.IsOffline(seat.ProviderId);
+        string? safeEndpoint = seat.Endpoint is { Length: > 0 } ep &&
+            CopilotEndpointPolicy.TryNormalizeEndpoint(ep, out _, out _)
+            ? ep
+            : null;
         return new CopilotSeatDto(
             seat.Role,
             seat.ProviderId,
             seat.Model,
-            seat.Endpoint,
+            safeEndpoint,
             RequiresCredential: known ? provider!.RequiresCredential : true,
-            HasCredential: known && !offline && CopilotSecretStores.HasCredentialForSeat(store, seat.ProviderId, seat.Endpoint));
+            HasCredential: known && !offline && CopilotSecretStores.HasCredentialForSeat(store, seat.ProviderId, safeEndpoint));
     }
 
     private static CopilotContextDto ToContextDto(CopilotContext context, CopilotProjectState copilot)

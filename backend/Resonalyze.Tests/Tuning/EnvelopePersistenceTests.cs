@@ -135,10 +135,10 @@ public class EnvelopePersistenceTests
     public void TheTrialRouteRecordsTheTrialAndReturnsTheEnvelope()
     {
         var state = new WizardSessionState(new InMemoryCaptureSession());
-        state.SetEnvelopeMap(Map());
+        string? revision = state.SetEnvelopeMap(Map());
 
         var result = Assert.IsType<JsonHttpResult<OperationalEnvelopeDto>>(
-            EnvelopeEndpoints.PostTrial(TrialRequest(), state).Result);
+            EnvelopeEndpoints.PostTrial(TrialRequest() with { MapRevision = revision }, state).Result);
 
         Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
         ChannelEnvelopeDto sub = Assert.Single(result.Value!.Channels, channel => channel.ChannelId == "sub");
@@ -158,10 +158,11 @@ public class EnvelopePersistenceTests
     public void TheTrialRouteRefusesADspMeterAsAClippingCertificate()
     {
         var state = new WizardSessionState(new InMemoryCaptureSession());
-        state.SetEnvelopeMap(Map());
+        string? revision = state.SetEnvelopeMap(Map());
 
         StepTestTrialRequest request = TrialRequest() with
         {
+            MapRevision = revision,
             Steps = new[]
             {
                 new StepTestStepDto(-3.0, null, null, false, 50.0, "DspMeter", null, null, true, true)

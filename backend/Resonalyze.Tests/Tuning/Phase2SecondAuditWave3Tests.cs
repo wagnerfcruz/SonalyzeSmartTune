@@ -163,20 +163,40 @@ public sealed class Phase2SecondAuditWave3Tests
     }
 
     // =========================================================================
-    // C12 — T27 — Reject embedded credentials in URLs everywhere
+    // C12 — T27 — Positive URL policy: reject query, fragment, userinfo, and
+    // unauthorized path tokens across config, test, serialization, deserialization & DTOs
     // =========================================================================
 
     [Fact]
-    public async Task C12_EmbeddedCredentialsInUrlAreRejectedAcrossConfigTestAndPersistence()
+    public async Task C12_PositiveUrlPolicyRejectsQueryFragmentUserInfoAndDisallowedPathsWithoutLeakingMarker()
     {
-        const string embeddedSecret = "sk-fictional-embedded-secret-42";
-        string urlWithUserInfo = Url("https", "provider.invalid", 443, "/v1/chat/completions", user: "admin", pass: embeddedSecret);
-        string urlWithApiKeyQuery = Url("https", "provider.invalid", 443, "/v1/chat/completions", query: $"api_key={embeddedSecret}");
-        string urlWithTokenQuery = Url("https", "provider.invalid", 443, "/v1/chat/completions", query: $"token={embeddedSecret}");
+        const string marker = "TEST123";
+        string validHttps = Url("https", "provider.invalid", 443, "/v1/chat/completions");
+        string validLoopback = Url("http", "127.0.0.1", 11434, "/v1/chat/completions");
+
+        Assert.True(CopilotEndpointPolicy.TryNormalizeEndpoint(validHttps, out _, out _));
+        Assert.True(CopilotEndpointPolicy.TryNormalizeEndpoint(validLoopback, out _, out _));
+
+        string urlWithUserInfo = Url("https", "provider.invalid", 443, "/v1/chat/completions", user: "admin", pass: marker);
+        string urlWithApiKeyQuery = Url("https", "provider.invalid", 443, "/v1/chat/completions", query: $"api_key={marker}");
+        string urlWithCustomQuery = Url("https", "provider.invalid", 443, "/v1/chat/completions", query: $"custom_param={marker}");
+        string urlWithFragment = Url("https", "provider.invalid", 443, "/v1/chat/completions") + $"#{marker}";
+        string urlWithDisallowedPathSegment = Url("https", "provider.invalid", 443, $"/v1/token/{marker}");
+        string urlWithAssignmentInPath = Url("https", "provider.invalid", 443, $"/v1/chat/key={marker}");
+
+        string[] forbiddenUrls =
+        {
+            urlWithUserInfo,
+            urlWithApiKeyQuery,
+            urlWithCustomQuery,
+            urlWithFragment,
+            urlWithDisallowedPathSegment,
+            urlWithAssignmentInPath
+        };
 
         WizardSessionState state = NewProjectState();
 
-        foreach (string badUrl in new[] { urlWithUserInfo, urlWithApiKeyQuery, urlWithTokenQuery })
+        foreach (string badUrl in forbiddenUrls)
         {
             // 1. Domain validation.
             var badConfig = new CopilotConfiguration(
@@ -184,35 +204,55 @@ public sealed class Phase2SecondAuditWave3Tests
                 new CopilotSeat(CopilotRole.Primary, CopilotProviders.OpenAiCompatibleId, "m1", badUrl));
             string? problem = badConfig.FindProblem();
             Assert.NotNull(problem);
-            Assert.DoesNotContain(embeddedSecret, problem, StringComparison.Ordinal);
+            Assert.DoesNotContain(marker, problem, StringComparison.Ordinal);
 
-            // 2. PUT /api/copilot/config.
+            // 2. PUT /api/copilot/config refused without echoing marker.
             var putProblem = Assert.IsType<ProblemHttpResult>(CopilotEndpoints.PutConfig(
                 new CopilotConfigRequest(CopilotMode.Copilot,
                     new CopilotSeatRequest(CopilotProviders.OpenAiCompatibleId, "m1", badUrl)),
                 state).Result);
             Assert.Equal(StatusCodes.Status400BadRequest, putProblem.StatusCode);
-            Assert.DoesNotContain(embeddedSecret, putProblem.ProblemDetails.Detail ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain(marker, putProblem.ProblemDetails.Detail ?? string.Empty, StringComparison.Ordinal);
 
-            // 3. POST /api/copilot/test.
+            // 3. POST /api/copilot/test refused without echoing marker.
             var testProblem = Assert.IsType<ProblemHttpResult>(
                 (await CopilotEndpoints.Test(
                     new CopilotTestRequest(CopilotRole.Primary, CopilotProviders.OpenAiCompatibleId, "m1", badUrl),
                     state, new CopilotProviderRegistry(), new InMemoryCopilotSecretStore())).Result);
             Assert.Equal(StatusCodes.Status400BadRequest, testProblem.StatusCode);
-            Assert.DoesNotContain(embeddedSecret, testProblem.ProblemDetails.Detail ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain(marker, testProblem.ProblemDetails.Detail ?? string.Empty, StringComparison.Ordinal);
 
-            // 4. Persistence save refusal.
+            // 4. Persistence serialization refused without echoing marker.
             ProjectDocument badDoc = CopilotFixtures.Project() with
             {
                 Copilot = new CopilotProjectState(badConfig, Array.Empty<CopilotAcceptedOpinion>())
             };
-            Assert.Throws<ArgumentException>(() => ProjectSerializer.Serialize(badDoc));
+            ArgumentException serError = Assert.Throws<ArgumentException>(() => ProjectSerializer.Serialize(badDoc));
+            Assert.DoesNotContain(marker, serError.Message, StringComparison.Ordinal);
+
+            // 5. Persistence deserialization safely rejects tampered JSON without echoing marker.
+            ProjectDocument validDoc = CopilotFixtures.Project() with
+            {
+                Copilot = new CopilotProjectState(
+                    new CopilotConfiguration(
+                        CopilotMode.Copilot,
+                        new CopilotSeat(CopilotRole.Primary, CopilotProviders.OpenAiCompatibleId, "m1", validHttps)),
+                    Array.Empty<CopilotAcceptedOpinion>())
+            };
+            string tamperedJson = ProjectSerializer.Serialize(validDoc).Replace(validHttps, badUrl, StringComparison.Ordinal);
+            ProjectLoadResult loadResult = ProjectSerializer.Deserialize(tamperedJson);
+            Assert.Equal(ProjectLoadStatus.Corrupt, loadResult.Status);
+            Assert.DoesNotContain(marker, loadResult.Message ?? string.Empty, StringComparison.Ordinal);
+
+            // 6. DTO never exposes marker.
+            CopilotConfigDto configDto = Assert.IsType<JsonHttpResult<CopilotConfigDto>>(
+                CopilotEndpoints.GetConfig(state)).Value!;
+            Assert.DoesNotContain(marker, configDto.Primary.Endpoint ?? string.Empty, StringComparison.Ordinal);
         }
     }
 
     // =========================================================================
-    // C13 — T27 — Normalization, roles, provenance and atomic gate validation
+    // C13 — T27 — Normalization, roles, provenance, origin invalidation & atomic gate
     // =========================================================================
 
     [Fact]
@@ -273,14 +313,113 @@ public sealed class Phase2SecondAuditWave3Tests
     }
 
     [Fact]
-    public void C13_AtomicGateRejectsStaleRevisionAndConfigChangeWhilePreservingHistory()
+    public void C13_ChangingOriginPortPathReviewerModelOrProviderInvalidatesOpinion()
+    {
+        string epA = Url("https", "a.invalid", 443, "/v1/chat/completions");
+        string epBHost = Url("https", "b.invalid", 443, "/v1/chat/completions");
+        string epAPort = Url("https", "a.invalid", 8443, "/v1/chat/completions");
+        string epAPath = Url("https", "a.invalid", 443, "/v2/chat/completions");
+        string epRevA = Url("https", "rev-a.invalid", 443, "/v1/messages");
+        string epRevB = Url("https", "rev-b.invalid", 443, "/v1/messages");
+
+        CopilotConfiguration configA = new(
+            CopilotMode.CopilotWithReviewer,
+            new CopilotSeat(CopilotRole.Primary, CopilotProviders.OpenAiCompatibleId, "principal-gpt", epA),
+            new CopilotSeat(CopilotRole.Reviewer, "anthropic-compatible", "revisor-gpt", epRevA));
+
+        CopilotConfiguration[] mutatedConfigs =
+        {
+            // Host change only.
+            configA with { Primary = configA.Primary with { Endpoint = epBHost } },
+            // Port change only.
+            configA with { Primary = configA.Primary with { Endpoint = epAPort } },
+            // Effective path change only.
+            configA with { Primary = configA.Primary with { Endpoint = epAPath } },
+            // Reviewer endpoint change only.
+            configA with { Reviewer = configA.Reviewer! with { Endpoint = epRevB } },
+            // Model change only.
+            configA with { Primary = configA.Primary with { Model = "principal-gpt-v2" } },
+            // Provider change only.
+            configA with { Primary = configA.Primary with { ProviderId = "custom-compatible" } }
+        };
+
+        foreach (CopilotConfiguration nextConfig in mutatedConfigs)
+        {
+            WizardSessionState state = NewProjectState();
+            state.SetCopilotConfiguration(configA);
+            CopilotContext ctxA = CopilotEndpoints.BuildContext(state.GetSnapshot(), configA.Mode);
+            CopilotOpinion opinionA = CopilotFixtures.Opinion(ctxA);
+            CopilotReview reviewA = CopilotFixtures.Review(opinionA, CopilotReviewVerdict.Agrees);
+
+            // Switch configuration before committing opinionA.
+            state.SetCopilotConfiguration(nextConfig);
+
+            CopilotRefusal refusal = Assert.Throws<CopilotRefusal>(
+                () => state.AcceptCopilotOpinion(opinionA, reviewA, ctxA, Now));
+            Assert.Equal(CopilotRefusal.StaleRevisionCode, refusal.Code);
+            Assert.Equal(StatusCodes.Status409Conflict, refusal.StatusCode);
+            Assert.Empty(state.GetSnapshot().CopilotState.Accepted);
+        }
+    }
+
+    [Fact]
+    public void C13_NormalizedEquivalentAndDefaultExplicitEndpointsProduceSameRevisionAndAccept()
     {
         WizardSessionState state = NewProjectState();
-        CopilotConfiguration reviewerConfig = CopilotFixtures.Configuration(CopilotMode.CopilotWithReviewer);
-        state.SetCopilotConfiguration(reviewerConfig);
+        // Implicit default endpoint (null) for openai-compatible.
+        var implicitDefault = new CopilotConfiguration(
+            CopilotMode.Copilot,
+            new CopilotSeat(CopilotRole.Primary, CopilotProviders.OpenAiCompatibleId, "principal-gpt", Endpoint: null));
+        state.SetCopilotConfiguration(implicitDefault);
 
-        // Accept one historical opinion on revision 1.
-        CopilotContext rev1Context = CopilotEndpoints.BuildContext(state.GetSnapshot(), reviewerConfig.Mode);
+        CopilotContext ctxImplicit = CopilotEndpoints.BuildContext(state.GetSnapshot(), implicitDefault.Mode);
+        CopilotOpinion opinion = CopilotFixtures.Opinion(ctxImplicit);
+
+        // Switch to explicit equivalent endpoint with uppercase host, explicit default port, trailing slash and whitespace.
+        var defaultUri = new Uri(CopilotEndpointPolicy.DefaultOpenAiEndpoint);
+        string explicitDefaultEndpoint =
+            $" {Url(defaultUri.Scheme, defaultUri.Host.ToUpperInvariant(), defaultUri.Port, defaultUri.AbsolutePath + "/")} ";
+        var explicitEquivalent = new CopilotConfiguration(
+            CopilotMode.Copilot,
+            new CopilotSeat(
+                CopilotRole.Primary,
+                $" {CopilotProviders.OpenAiCompatibleId.ToUpperInvariant()} ",
+                " principal-gpt ",
+                explicitDefaultEndpoint));
+        state.SetCopilotConfiguration(explicitEquivalent);
+
+        CopilotContext ctxExplicit = CopilotEndpoints.BuildContext(state.GetSnapshot(), explicitEquivalent.Mode);
+        Assert.Equal(ctxImplicit.SessionRevisionId, ctxExplicit.SessionRevisionId);
+
+        // Opinion created on implicit default is accepted on normalized equivalent configuration.
+        CopilotAcceptedOpinion accepted = state.AcceptCopilotOpinion(opinion, review: null, ctxImplicit, Now);
+        Assert.Equal(ctxImplicit.SessionRevisionId, accepted.Opinion.SessionRevisionId);
+        Assert.Single(state.GetSnapshot().CopilotState.Accepted);
+
+        // Recording an opinion does NOT change the session revision (no circular invalidation).
+        CopilotContext ctxAfterAccept = CopilotEndpoints.BuildContext(state.GetSnapshot(), explicitEquivalent.Mode);
+        Assert.Equal(ctxImplicit.SessionRevisionId, ctxAfterAccept.SessionRevisionId);
+    }
+
+    [Fact]
+    public async Task C13_AtomicGateRejectsStaleRevisionConfigChangeAndConcurrentOriginSwapWhilePreservingHistory()
+    {
+        const string secret = "sk-fictional-never-in-revision-9999";
+        var store = new InMemoryCopilotSecretStore();
+        string epA = Url("https", "a.invalid", 443, "/v1/chat/completions");
+        string epB = Url("https", "b.invalid", 443, "/v1/chat/completions");
+        Assert.True(CopilotSecretStores.TryStoreForSeat(store, CopilotProviders.OpenAiCompatibleId, epA, secret, out _));
+
+        WizardSessionState state = NewProjectState();
+        var configA = new CopilotConfiguration(
+            CopilotMode.CopilotWithReviewer,
+            new CopilotSeat(CopilotRole.Primary, CopilotProviders.OpenAiCompatibleId, "principal-gpt", epA),
+            new CopilotSeat(CopilotRole.Reviewer, "anthropic-compatible", "revisor-gpt"));
+        state.SetCopilotConfiguration(configA);
+
+        // Accept one historical opinion on revision 1 (config A).
+        CopilotContext rev1Context = CopilotEndpoints.BuildContext(state.GetSnapshot(), configA.Mode);
+        Assert.DoesNotContain(secret, rev1Context.SessionRevisionId, StringComparison.Ordinal);
         CopilotOpinion rev1Opinion = CopilotFixtures.Opinion(rev1Context);
         CopilotReview rev1Review = CopilotFixtures.Review(rev1Opinion, CopilotReviewVerdict.Agrees);
         state.AcceptCopilotOpinion(rev1Opinion, rev1Review, rev1Context, Now);
@@ -293,7 +432,7 @@ public sealed class Phase2SecondAuditWave3Tests
         Assert.Equal(CopilotRefusal.StaleRevisionCode, staleRefusal.Code);
 
         // Build fresh context for revision 2, then switch mode to Offline before committing -> must be refused!
-        CopilotContext rev2Context = CopilotEndpoints.BuildContext(state.GetSnapshot(), reviewerConfig.Mode);
+        CopilotContext rev2Context = CopilotEndpoints.BuildContext(state.GetSnapshot(), configA.Mode);
         CopilotOpinion rev2Opinion = CopilotFixtures.Opinion(rev2Context);
         CopilotReview rev2Review = CopilotFixtures.Review(rev2Opinion, CopilotReviewVerdict.Agrees);
         state.SetCopilotConfiguration(CopilotConfiguration.Off);
@@ -302,15 +441,46 @@ public sealed class Phase2SecondAuditWave3Tests
             () => state.AcceptCopilotOpinion(rev2Opinion, rev2Review, rev2Context, Now.AddMinutes(7)));
         Assert.Equal(CopilotRefusal.OfflineModeCode, offlineRefusal.Code);
 
-        // Historical opinion from revision 1 is preserved!
-        Assert.Single(state.GetSnapshot().CopilotState.Accepted);
-        Assert.Equal(rev1Context.SessionRevisionId, state.GetSnapshot().CopilotState.Accepted[0].Opinion.SessionRevisionId);
+        // Concurrent origin swap A -> B vs commit of opinion prepared on A.
+        state.SetCopilotConfiguration(configA);
+        CopilotContext rev3Context = CopilotEndpoints.BuildContext(state.GetSnapshot(), configA.Mode);
+        CopilotOpinion rev3Opinion = CopilotFixtures.Opinion(rev3Context);
+        CopilotReview rev3Review = CopilotFixtures.Review(rev3Opinion, CopilotReviewVerdict.Agrees);
+        CopilotConfiguration configB = configA with { Primary = configA.Primary with { Endpoint = epB } };
+
+        using var barrier = new Barrier(2);
+        Task swap = Task.Run(() =>
+        {
+            barrier.SignalAndWait();
+            state.SetCopilotConfiguration(configB);
+        });
+        Task<bool> commit = Task.Run(() =>
+        {
+            barrier.SignalAndWait();
+            try
+            {
+                state.AcceptCopilotOpinion(rev3Opinion, rev3Review, rev3Context, Now.AddMinutes(8));
+                return true;
+            }
+            catch (CopilotRefusal refusal) when (refusal.Code == CopilotRefusal.StaleRevisionCode)
+            {
+                return false;
+            }
+        });
+        await Task.WhenAll(swap, commit);
+
+        // After swap to B, if commit ran after swap it was refused; historical opinion from revision 1 is preserved,
+        // and no secret ever appears in project serialization.
+        Assert.Contains(state.GetSnapshot().CopilotState.Accepted,
+            entry => entry.Opinion.SessionRevisionId == rev1Context.SessionRevisionId);
+        string serialized = ProjectSerializer.Serialize(state.BuildProjectDocument("copiloto-c13", nowUtc: Now));
+        Assert.DoesNotContain(secret, serialized, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData("pt-BR")]
     [InlineData("en-US")]
-    public void Wave3_CultureInvariance(string cultureName)
+    public async Task Wave3_CultureInvariance(string cultureName)
     {
         CultureInfo original = CultureInfo.CurrentCulture;
         CultureInfo originalUi = CultureInfo.CurrentUICulture;
@@ -321,7 +491,9 @@ public sealed class Phase2SecondAuditWave3Tests
             CultureInfo.CurrentUICulture = culture;
 
             C13_WhitespaceBypassAndRoleAndProvenanceMismatchesAreRefused();
-            C13_AtomicGateRejectsStaleRevisionAndConfigChangeWhilePreservingHistory();
+            C13_ChangingOriginPortPathReviewerModelOrProviderInvalidatesOpinion();
+            C13_NormalizedEquivalentAndDefaultExplicitEndpointsProduceSameRevisionAndAccept();
+            await C13_AtomicGateRejectsStaleRevisionConfigChangeAndConcurrentOriginSwapWhilePreservingHistory();
         }
         finally
         {

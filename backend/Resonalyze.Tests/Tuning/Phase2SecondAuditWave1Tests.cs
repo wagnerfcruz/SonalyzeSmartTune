@@ -234,6 +234,92 @@ public sealed class Phase2SecondAuditWave1Tests
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
         Assert.Equal(EnvelopeEndpoints.StaleMapCode, problem.ProblemDetails.Extensions["code"]?.ToString());
         Assert.Empty(state.GetSnapshot().EnvelopeTrials!);
+
+        // Independent recreated WizardSessionState instance with identical map must also produce a distinct revision.
+        var recreatedState = new WizardSessionState(new InMemoryCaptureSession());
+        var putRecreated = Assert.IsType<JsonHttpResult<GainStageMapDto>>(
+            EnvelopeEndpoints.PutMap(MapRequest(mbLeftMaxGainDb: 6.0), recreatedState).Result);
+        Assert.NotNull(putRecreated.Value!.MapRevision);
+        Assert.NotEqual(revSession1, putRecreated.Value!.MapRevision);
+
+        var crossInstanceProblem = Assert.IsType<ProblemHttpResult>(
+            EnvelopeEndpoints.PostTrial(staleTrial, recreatedState).Result);
+        Assert.Equal(StatusCodes.Status409Conflict, crossInstanceProblem.StatusCode);
+        Assert.Equal(EnvelopeEndpoints.StaleMapCode, crossInstanceProblem.ProblemDetails.Extensions["code"]?.ToString());
+        Assert.Empty(recreatedState.GetSnapshot().EnvelopeTrials!);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void C02_MissingOrBlankMapRevisionIsRejectedWith409AndLeavesTrialsUntouched(string? missingRevision)
+    {
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        var putA = Assert.IsType<JsonHttpResult<GainStageMapDto>>(
+            EnvelopeEndpoints.PutMap(MapRequest(mbLeftMaxGainDb: 6.0), state).Result);
+        Assert.NotNull(putA.Value!.MapRevision);
+
+        // Replace map A (+6 dB) with map B (0 dB), then submit a +6 dB trial omitting MapRevision.
+        var putB = Assert.IsType<JsonHttpResult<GainStageMapDto>>(
+            EnvelopeEndpoints.PutMap(MapRequest(mbLeftMaxGainDb: 0.0), state).Result);
+        Assert.NotNull(putB.Value!.MapRevision);
+        string revB = putB.Value!.MapRevision!;
+
+        StepTestTrialRequest omittedRev = TrialRequest("mb-left", maxGainCeilingDb: 6.0, mapRevision: missingRevision);
+        var problem = Assert.IsType<ProblemHttpResult>(EnvelopeEndpoints.PostTrial(omittedRev, state).Result);
+        Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
+        Assert.Equal(EnvelopeEndpoints.StaleMapCode, problem.ProblemDetails.Extensions["code"]?.ToString());
+        Assert.Empty(state.GetSnapshot().EnvelopeTrials!);
+
+        // Valid revision succeeds with 200 and survives save + reload.
+        StepTestTrialRequest validTrial = TrialRequest("mb-left", maxGainCeilingDb: 0.0, mapRevision: revB);
+        var ok = Assert.IsType<JsonHttpResult<OperationalEnvelopeDto>>(
+            EnvelopeEndpoints.PostTrial(validTrial, state).Result);
+        Assert.Equal(StatusCodes.Status200OK, ok.StatusCode);
+        Assert.Single(state.GetSnapshot().EnvelopeTrials!);
+
+        ProjectDocument saved = state.BuildProjectDocument("env-c02-persist", nowUtc: Now);
+        ProjectLoadResult reloaded = ProjectSerializer.Deserialize(ProjectSerializer.Serialize(saved));
+        Assert.True(reloaded.IsLoaded, reloaded.Message);
+        var reopened = new WizardSessionState(new InMemoryCaptureSession());
+        Assert.True(reopened.LoadDocument(reloaded.Project!).IsLoaded);
+        StepTestTrial preserved = Assert.Single(reopened.GetSnapshot().EnvelopeTrials!);
+        Assert.Equal("mb-left", preserved.ChannelId);
+        Assert.Equal(0.0, preserved.MaxGainCeilingDb);
+    }
+
+    [Fact]
+    public async Task C02_ConcurrentMapReplacementRejectsStaleTrial()
+    {
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        var putA = Assert.IsType<JsonHttpResult<GainStageMapDto>>(
+            EnvelopeEndpoints.PutMap(MapRequest(mbLeftMaxGainDb: 6.0), state).Result);
+        Assert.NotNull(putA.Value!.MapRevision);
+        string revA = putA.Value!.MapRevision!;
+
+        StepTestTrialRequest trialA = TrialRequest("mb-left", maxGainCeilingDb: 6.0, mapRevision: revA);
+
+        using var barrier = new Barrier(2);
+        Task<IResult> mapUpdate = Task.Run(() =>
+        {
+            barrier.SignalAndWait();
+            return (IResult)EnvelopeEndpoints.PutMap(MapRequest(mbLeftMaxGainDb: 0.0), state).Result;
+        });
+        Task<IResult> trialSubmit = Task.Run(() =>
+        {
+            barrier.SignalAndWait();
+            return (IResult)EnvelopeEndpoints.PostTrial(trialA, state).Result;
+        });
+
+        await Task.WhenAll(mapUpdate, trialSubmit);
+
+        // Regardless of interleaving order, after map B (0 dB) is installed, mb-left's ceiling can NEVER remain +6 dB.
+        var env = Assert.IsType<JsonHttpResult<OperationalEnvelopeDto>>(EnvelopeEndpoints.GetEnvelope(state).Result);
+        ChannelEnvelopeDto mbLeft = Assert.Single(env.Value!.Channels, c => c.ChannelId == "mb-left");
+        Assert.Equal("Nominal", mbLeft.MaxGainCeilingDb.Origin);
+        Assert.Equal(0.0, mbLeft.MaxGainCeilingDb.Value);
+        Assert.Empty(state.GetSnapshot().EnvelopeTrials!);
     }
 
     // =========================================================================
