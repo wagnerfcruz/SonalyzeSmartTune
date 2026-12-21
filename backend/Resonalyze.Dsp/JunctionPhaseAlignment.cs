@@ -204,17 +204,21 @@ public static class JunctionPhaseAlignment
             if (scores[s] < scores[minIndex]) minIndex = s;
         }
 
-        double normalBest = scores[maxIndex];
-        double invertedBest = -scores[minIndex];
+        double[] invertedScores = Negated(scores);
+        (double normalExtraMs, double normalBest) = RefineOptimum(
+            scores, maxIndex, steps, stepMs,
+            dt => Score(frequencies, phases, weights, dt));
+        (double invertedExtraMs, double invertedBest) = RefineOptimum(
+            invertedScores, minIndex, steps, stepMs,
+            dt => -Score(frequencies, phases, weights, dt));
+
         bool bestInvert = invertedBest > normalBest + PolarityFlipAdvantage;
+        double bestExtraMs = bestInvert ? invertedExtraMs : normalExtraMs;
+        double bestScore = bestInvert ? invertedBest : normalBest;
         double oppositeScore = bestInvert ? normalBest : invertedBest;
 
-        int polaritySign = bestInvert ? -1 : 1;
-        double[] signedScores = bestInvert ? Negated(scores) : scores;
+        double[] signedScores = bestInvert ? invertedScores : scores;
         int bestIndex = bestInvert ? minIndex : maxIndex;
-        (double bestExtraMs, double bestScore) = RefineOptimum(
-            signedScores, bestIndex, steps, stepMs,
-            dt => polaritySign * Score(frequencies, phases, weights, dt));
 
         // Same-polarity question only: a flip plus half period always ties at low frequencies.
         (double? rivalExtraMs, double? rivalScore) = FindRivalLobe(
@@ -322,9 +326,18 @@ public static class JunctionPhaseAlignment
         double maxWeight = 0.0;
         for (int i = firstBin; i <= lastBin; i++)
         {
-            maxWeight = Math.Max(
-                maxWeight,
-                lowerSpectrum[i].Magnitude * upperSpectrum[i].Magnitude);
+            double lowerMag = lowerSpectrum[i].Magnitude;
+            double upperMag = upperSpectrum[i].Magnitude;
+            if (!double.IsFinite(lowerMag) || !double.IsFinite(upperMag))
+            {
+                continue;
+            }
+
+            double weight = lowerMag * upperMag;
+            if (double.IsFinite(weight) && weight > maxWeight)
+            {
+                maxWeight = weight;
+            }
         }
         if (!(maxWeight > 0.0))
         {
@@ -337,22 +350,47 @@ public static class JunctionPhaseAlignment
         var phases = new List<double>();
         var weights = new List<double>();
         double previousPhase = 0.0;
+        double previousHz = 0.0;
+        double runningSlope = 0.0;
+        bool hasSlope = false;
         for (int i = firstBin; i <= lastBin; i++)
         {
-            double weight = lowerSpectrum[i].Magnitude * upperSpectrum[i].Magnitude;
-            if (weight < gate)
+            double lowerMag = lowerSpectrum[i].Magnitude;
+            double upperMag = upperSpectrum[i].Magnitude;
+            if (!double.IsFinite(lowerMag) || !double.IsFinite(upperMag))
+            {
+                continue;
+            }
+
+            double weight = lowerMag * upperMag;
+            if (!double.IsFinite(weight) || weight < gate)
             {
                 continue;
             }
 
             Complex cross = lowerSpectrum[i] * Complex.Conjugate(upperSpectrum[i]);
             double phase = cross.Phase;
+            if (!double.IsFinite(phase))
+            {
+                continue;
+            }
+
+            double hz = i * binWidth;
             if (frequencies.Count > 0)
             {
-                phase -= Math.Tau * Math.Round((phase - previousPhase) / Math.Tau);
+                double predicted = hasSlope ? previousPhase + runningSlope * (hz - previousHz) : previousPhase;
+                phase -= Math.Tau * Math.Round((phase - predicted) / Math.Tau);
+                double df = hz - previousHz;
+                if (df > 0.0)
+                {
+                    double instSlope = (phase - previousPhase) / df;
+                    runningSlope = hasSlope ? 0.8 * runningSlope + 0.2 * instSlope : instSlope;
+                    hasSlope = true;
+                }
             }
             previousPhase = phase;
-            frequencies.Add(i * binWidth);
+            previousHz = hz;
+            frequencies.Add(hz);
             phases.Add(phase);
             weights.Add(weight);
         }
@@ -433,25 +471,35 @@ public static class JunctionPhaseAlignment
         List<double> phases,
         List<double> weights)
     {
-        double sw = 0, swx = 0, swxx = 0, swy = 0, swxy = 0;
+        double sw = 0.0, swx = 0.0, swy = 0.0;
         for (int k = 0; k < frequencies.Count; k++)
         {
-            double w = weights[k], x = frequencies[k], y = phases[k];
+            double w = weights[k];
             sw += w;
-            swx += w * x;
-            swxx += w * x * x;
-            swy += w * y;
-            swxy += w * x * y;
+            swx += w * frequencies[k];
+            swy += w * phases[k];
         }
 
-        double determinant = sw * swxx - swx * swx;
-        // Degenerate determinant = bins collapsed to one frequency: flat fit through the weighted mean.
-        double slope = Math.Abs(determinant) > 1e-9
-            ? (sw * swxy - swx * swy) / determinant
-            : 0.0;
-        double intercept = Math.Abs(determinant) > 1e-9
-            ? (swxx * swy - swx * swxy) / determinant
-            : swy / sw;
+        if (!(sw > 0.0))
+        {
+            return (0.0, 0.0, 0.0);
+        }
+
+        // Center x and y around their weighted means to avoid catastrophic cancellation at high crossover frequencies.
+        double meanX = swx / sw;
+        double meanY = swy / sw;
+        double sxx = 0.0, sxy = 0.0;
+        for (int k = 0; k < frequencies.Count; k++)
+        {
+            double w = weights[k];
+            double dx = frequencies[k] - meanX;
+            double dy = phases[k] - meanY;
+            sxx += w * dx * dx;
+            sxy += w * dx * dy;
+        }
+
+        double slope = sxx > 1e-12 ? sxy / sxx : 0.0;
+        double intercept = meanY - slope * meanX;
 
         double residual = 0.0;
         for (int k = 0; k < frequencies.Count; k++)

@@ -37,13 +37,32 @@ public static class TransferReader
             throw new ArgumentOutOfRangeException(nameof(sampleRateHz), sampleRateHz, "The reading needs a positive rate.");
         }
 
-        // A power-of-two record is FFT'd exactly; a record of another length is zero-padded to the next power of two, which
-        // only refines the sampling of the same continuous response and never moves a peak.
-        int length = NextPowerOfTwo(impulse.Count);
-        var spectrum = new Complex[length];
+        if (impulse.Count == 0)
+        {
+            return new PointSpectrum(frequenciesHz, Array.AsReadOnly(new Complex?[frequenciesHz.Count]), sampleRateHz);
+        }
+
+        // Find the bulk arrival peak and circularly advance it to sample 0 before the FFT so the spectrum has no
+        // rapid linear phase ramp across adjacent bins; linear interpolation then preserves magnitude and phase, and
+        // the exact continuous-frequency propagation phase e^(-j2πf·peak/fs) is restored after interpolation.
+        int peakIndex = 0;
+        double peakMagnitude = 0.0;
         for (int i = 0; i < impulse.Count; i++)
         {
-            spectrum[i] = new Complex(impulse[i], 0.0);
+            double mag = Math.Abs(impulse[i]);
+            if (mag > peakMagnitude)
+            {
+                peakMagnitude = mag;
+                peakIndex = i;
+            }
+        }
+
+        int length = NextPowerOfTwo(impulse.Count);
+        var spectrum = new Complex[length];
+        for (int i = 0; i < length; i++)
+        {
+            int source = (i + peakIndex) % length;
+            spectrum[i] = source < impulse.Count ? new Complex(impulse[source], 0.0) : Complex.Zero;
         }
 
         if (length > 1)
@@ -53,6 +72,7 @@ public static class TransferReader
 
         double binWidth = (double)sampleRateHz / length;
         double nyquist = sampleRateHz / 2.0;
+        double peakSeconds = peakIndex / (double)sampleRateHz;
         var values = new Complex?[frequenciesHz.Count];
         for (int i = 0; i < frequenciesHz.Count; i++)
         {
@@ -62,7 +82,10 @@ public static class TransferReader
                 continue;
             }
 
-            values[i] = Sample(spectrum, binWidth, hz, nyquist);
+            Complex sampled = Sample(spectrum, binWidth, hz, nyquist);
+            values[i] = peakIndex == 0
+                ? sampled
+                : sampled * Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * peakSeconds);
         }
 
         return new PointSpectrum(frequenciesHz, Array.AsReadOnly(values), sampleRateHz);
@@ -75,35 +98,28 @@ public static class TransferReader
     public static IReadOnlyList<double> Grid => SpatialAverage.BuildGrid();
 
     /// <summary>
-    /// The transform's value at <paramref name="hz"/>, interpolated linearly between the two bins that surround it. Linear in
-    /// the complex plane is the honest choice here: the grid is dense (1024 bins over three decades) and the result is divided
-    /// by another result read the same way, so the interpolation's error largely cancels between the two.
+    /// The transform's value at <paramref name="hz"/>, interpolated linearly between the two bins that surround it on the
+    /// delay-removed spectrum.
     /// </summary>
     private static Complex Sample(Complex[] spectrum, double binWidth, double hz, double nyquist)
     {
-        double position = hz / binWidth;
-        int lower = (int)Math.Floor(position);
-        if (lower < 1)
-        {
-            // Below the first bin there is nothing to interpolate against; the DC-adjacent bin is the closest reading the
-            // record carries, and a verification band never starts that low (Req. 23.1 reads from 20 Hz up).
-            return spectrum[Math.Min(1, spectrum.Length - 1)];
-        }
-
-        int upper = Math.Min(lower + 1, spectrum.Length - 1);
-        double fraction = position - lower;
-        Complex a = spectrum[lower];
-        Complex b = spectrum[upper];
-        Complex value = a + (b - a) * fraction;
-
-        // The transform is of a real signal: above the record's midpoint the positive half has no bins, so a frequency there is
-        // a mirror of its twin rather than a reading of its own.
-        if (hz >= nyquist)
+        if (hz >= nyquist || spectrum.Length == 0)
         {
             return Complex.Zero;
         }
 
-        return value;
+        if (spectrum.Length == 1)
+        {
+            return spectrum[0];
+        }
+
+        double position = hz / binWidth;
+        int lower = Math.Clamp((int)Math.Floor(position), 0, spectrum.Length - 2);
+        int upper = lower + 1;
+        double fraction = Math.Clamp(position - lower, 0.0, 1.0);
+        Complex a = spectrum[lower];
+        Complex b = spectrum[upper];
+        return a + (b - a) * fraction;
     }
 
     private static int NextPowerOfTwo(int length)

@@ -115,6 +115,19 @@ namespace Resonalyze.Dsp
         /// <summary>Asymmetric Tukey: fades over <c>left/2</c> and <c>right/2</c> of the window; negative fractions are zero, overlapping fades scale down proportionally.</summary>
         public static double[] TukeyWindow(int window, double leftTukeyWindow, double rightTukeyWindow)
         {
+            if (window < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(window), window, "Window length cannot be negative.");
+            }
+            if (!double.IsFinite(leftTukeyWindow))
+            {
+                throw new ArgumentOutOfRangeException(nameof(leftTukeyWindow), leftTukeyWindow, "Fade fraction must be finite.");
+            }
+            if (!double.IsFinite(rightTukeyWindow))
+            {
+                throw new ArgumentOutOfRangeException(nameof(rightTukeyWindow), rightTukeyWindow, "Fade fraction must be finite.");
+            }
+
             double[] windowFunction = new double[window];
             if (window == 0)
             {
@@ -160,10 +173,33 @@ namespace Resonalyze.Dsp
 
         public static double[] TukeyWindowHalfZeroPadded(int window, double leftTukeyWindow, double rightTukeyWindow)
         {
+            if (window < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(window), window, "Window length cannot be negative.");
+            }
+            if (!double.IsFinite(leftTukeyWindow))
+            {
+                throw new ArgumentOutOfRangeException(nameof(leftTukeyWindow), leftTukeyWindow, "Fade fraction must be finite.");
+            }
+            if (!double.IsFinite(rightTukeyWindow))
+            {
+                throw new ArgumentOutOfRangeException(nameof(rightTukeyWindow), rightTukeyWindow, "Fade fraction must be finite.");
+            }
+
             double[] windowFunction = new double[window];
+            if (window == 0)
+            {
+                return windowFunction;
+            }
+            if (window == 1)
+            {
+                windowFunction[0] = 1.0;
+                return windowFunction;
+            }
+
             int halfWindowLength = window / 2;
-            int leftFadeSamples = GetFadeSampleCount(window, leftTukeyWindow);
-            int rightFadeSamples = GetFadeSampleCount(window, rightTukeyWindow);
+            int leftFadeSamples = GetFadeSampleCount(halfWindowLength, leftTukeyWindow);
+            int rightFadeSamples = GetFadeSampleCount(halfWindowLength, rightTukeyWindow);
             NormalizeFadeSampleCounts(
                 halfWindowLength,
                 ref leftFadeSamples,

@@ -155,10 +155,10 @@ public static class JunctionReader
         IReadOnlyList<Complex>? divisor,
         double floorDb = Resonalyze.Tuning.Quality.ChainDeembedder.FloorDb)
     {
-        Complex?[] bins = RawBins(ir, sampleRateHz, junctionClass);
+        (Complex?[] bins, double bulkDelaySeconds) = RawBins(ir, sampleRateHz, junctionClass);
         if (divisor is not { Count: > 0 })
         {
-            return Finish(bins, junctionClass, sampleRateHz);
+            return Finish(bins, junctionClass, sampleRateHz, bulkDelaySeconds);
         }
 
         if (divisor.Count != bins.Length)
@@ -196,17 +196,21 @@ public static class JunctionReader
             divided[i] = double.IsFinite(ratio.Real) && double.IsFinite(ratio.Imaginary) ? ratio : null;
         }
 
-        return Finish(divided, junctionClass, sampleRateHz);
+        return Finish(divided, junctionClass, sampleRateHz, bulkDelaySeconds);
     }
 
     /// <summary>The raw (undivided) read of <paramref name="ir"/> on the class's grid, before the vector averaging.</summary>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The rate is not positive.</exception>
-    public static PointSpectrum ReadRaw(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass) =>
-        Finish(RawBins(ir, sampleRateHz, junctionClass), junctionClass, sampleRateHz);
+    public static PointSpectrum ReadRaw(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass)
+    {
+        (Complex?[] bins, double bulkDelaySeconds) = RawBins(ir, sampleRateHz, junctionClass);
+        return Finish(bins, junctionClass, sampleRateHz, bulkDelaySeconds);
+    }
 
     // The transform of the windowed segment at every point of the class's grid, before the 1/6-octave average.
-    private static Complex?[] RawBins(IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass)
+    private static (Complex?[] Bins, double BulkDelaySeconds) RawBins(
+        IReadOnlyList<Complex> ir, int sampleRateHz, JunctionClass junctionClass)
     {
         ArgumentNullException.ThrowIfNull(ir);
         ArgumentNullException.ThrowIfNull(junctionClass);
@@ -218,9 +222,11 @@ public static class JunctionReader
 
         double[] grid = GridOf(junctionClass);
         var raw = new Complex?[grid.Length];
+        double bulkDelaySeconds = 0.0;
         if (ir.Count > 0)
         {
             int peak = PeakIndex(ir);
+            bulkDelaySeconds = peak / (double)sampleRateHz;
 
             // The regime is the junction's, not the bin's: a junction whose crossing sits below 1 kHz is read through the
             // long window on every bin, and one whose crossing sits at or above it through the short window on every bin.
@@ -237,15 +243,16 @@ public static class JunctionReader
             }
         }
 
-        return raw;
+        return (raw, bulkDelaySeconds);
     }
 
     // The published reading: the class's grid with the raw bins averaged over the 1/6-octave window. A centre at or above
     // Nyquist is not published at all — the reading ends where the capture does, whatever the class's own grid reaches.
-    private static PointSpectrum Finish(Complex?[] raw, JunctionClass junctionClass, int sampleRateHz)
+    private static PointSpectrum Finish(
+        Complex?[] raw, JunctionClass junctionClass, int sampleRateHz, double bulkDelaySeconds)
     {
         double[] grid = GridOf(junctionClass);
-        Complex?[] averaged = AverageOverOctave(grid, raw);
+        Complex?[] averaged = AverageOverOctave(grid, raw, bulkDelaySeconds);
         double nyquist = sampleRateHz / 2.0;
         for (int i = 0; i < grid.Length; i++)
         {
@@ -294,12 +301,21 @@ public static class JunctionReader
         double[] grid = GridOf(junctionClass);
         var raw = new Complex?[grid.Length];
 
-        // The source is on its own grid, not on the 96-point ladder, so each grid point takes the samples inside its own
-        // 1/6-octave window: the same window the impulse path averages over, at whatever resolution the source has. A
-        // centre at or above Nyquist is not published, and neither is a sample above it folded into a lower centre's
-        // window — that would put an aliased level inside a real bin.
-        double halfRatio = Math.Pow(2.0, JunctionConstants.AverageOctaves / 2.0);
+        // Remove bulk linear propagation delay before complex 1/6-octave averaging and restore exact phase at each
+        // grid centre, so flight-time phase wrapping never causes sinc attenuation or phase inversion.
         double nyquist = sampleRateHz / 2.0;
+        var nullableSource = new Complex?[values.Count];
+        for (int j = 0; j < values.Count; j++)
+        {
+            Complex v = values[j];
+            nullableSource[j] = frequenciesHz[j] < nyquist && double.IsFinite(v.Real) && double.IsFinite(v.Imaginary)
+                ? v
+                : null;
+        }
+
+        double tauRef = EstimateBulkDelaySeconds(frequenciesHz, nullableSource, hintSeconds: 0.0);
+
+        double halfRatio = Math.Pow(2.0, JunctionConstants.AverageOctaves / 2.0);
         for (int i = 0; i < grid.Length; i++)
         {
             double centre = grid[i];
@@ -316,20 +332,29 @@ public static class JunctionReader
             for (int j = 0; j < frequenciesHz.Count; j++)
             {
                 double hz = frequenciesHz[j];
-                if (hz < low || hz > high || !(hz < nyquist))
+                if (hz < low || hz > high || nullableSource[j] is not { } value)
                 {
                     continue;
                 }
 
-                Complex value = values[j];
-                if (double.IsFinite(value.Real) && double.IsFinite(value.Imaginary))
-                {
-                    sum += value;
-                    count++;
-                }
+                Complex derotated = tauRef == 0.0
+                    ? value
+                    : value * Complex.FromPolarCoordinates(1.0, Math.Tau * hz * tauRef);
+                sum += derotated;
+                count++;
             }
 
-            raw[i] = count > 0 ? sum / count : null;
+            if (count > 0)
+            {
+                Complex mean = sum / count;
+                raw[i] = tauRef == 0.0
+                    ? mean
+                    : mean * Complex.FromPolarCoordinates(1.0, -Math.Tau * centre * tauRef);
+            }
+            else
+            {
+                raw[i] = null;
+            }
         }
 
         return new PointSpectrum(Array.AsReadOnly(grid), Array.AsReadOnly(raw), sampleRateHz);
@@ -444,8 +469,22 @@ public static class JunctionReader
         return grid.ToArray();
     }
 
-    private static Complex?[] AverageOverOctave(double[] grid, Complex?[] raw)
+    private static Complex?[] AverageOverOctave(double[] grid, Complex?[] raw, double bulkDelayHintSeconds)
     {
+        // Remove the bulk linear delay ramp before complex 1/6-octave vector averaging and re-apply the exact
+        // propagation phase at each bin centre, preventing sinc attenuation and 180° phase flips at non-zero delays.
+        double tauRef = EstimateBulkDelaySeconds(grid, raw, bulkDelayHintSeconds);
+        var derotated = new Complex?[grid.Length];
+        for (int i = 0; i < grid.Length; i++)
+        {
+            if (raw[i] is { } value)
+            {
+                derotated[i] = tauRef == 0.0
+                    ? value
+                    : value * Complex.FromPolarCoordinates(1.0, Math.Tau * grid[i] * tauRef);
+            }
+        }
+
         var averaged = new Complex?[grid.Length];
         for (int i = 0; i < grid.Length; i++)
         {
@@ -455,17 +494,73 @@ public static class JunctionReader
             int count = 0;
             for (int j = low; j <= high; j++)
             {
-                if (raw[j] is { } value)
+                if (derotated[j] is { } value)
                 {
                     sum += value;
                     count++;
                 }
             }
 
-            averaged[i] = count > 0 ? sum / count : null;
+            if (count > 0)
+            {
+                Complex mean = sum / count;
+                averaged[i] = tauRef == 0.0
+                    ? mean
+                    : mean * Complex.FromPolarCoordinates(1.0, -Math.Tau * grid[i] * tauRef);
+            }
         }
 
         return averaged;
+    }
+
+    // Refines a bulk delay hint (seconds) using the median adjacent-bin phase slope over the lowest valid bins
+    // (where Δf is smallest, keeping the aliasing threshold 1/(2·Δf) well above automotive delays).
+    private static double EstimateBulkDelaySeconds(
+        IReadOnlyList<double> frequenciesHz, IReadOnlyList<Complex?> raw, double hintSeconds)
+    {
+        double hint = double.IsFinite(hintSeconds) ? hintSeconds : 0.0;
+        var residuals = new List<double>(32);
+        int prevIndex = -1;
+        Complex prevDerot = Complex.Zero;
+        for (int i = 0; i < frequenciesHz.Count && i < raw.Count && residuals.Count < 32; i++)
+        {
+            if (raw[i] is not { } value || !(value.Magnitude > 0.0))
+            {
+                continue;
+            }
+
+            Complex derot = hint == 0.0
+                ? value
+                : value * Complex.FromPolarCoordinates(1.0, Math.Tau * frequenciesHz[i] * hint);
+            if (prevIndex >= 0)
+            {
+                double df = frequenciesHz[i] - frequenciesHz[prevIndex];
+                if (df > 0.0)
+                {
+                    Complex product = derot * Complex.Conjugate(prevDerot);
+                    double deltaTau = -product.Phase / (Math.Tau * df);
+                    if (double.IsFinite(deltaTau))
+                    {
+                        residuals.Add(deltaTau);
+                    }
+                }
+            }
+
+            prevIndex = i;
+            prevDerot = derot;
+        }
+
+        if (residuals.Count == 0)
+        {
+            return hint;
+        }
+
+        residuals.Sort();
+        int mid = residuals.Count / 2;
+        double medianResidual = residuals.Count % 2 == 1
+            ? residuals[mid]
+            : 0.5 * (residuals[mid - 1] + residuals[mid]);
+        return hint + medianResidual;
     }
 
     // The windowed segment of the impulse around its own peak, with the segment's ABSOLUTE start sample: the transform
