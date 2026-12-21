@@ -151,6 +151,16 @@ public sealed class ElectricalResponse
                 "As duas respostas elétricas precisam estar na mesma grade de frequências.", nameof(baseline));
         }
 
+        for (int i = 0; i < Count; i++)
+        {
+            double tolerance = Math.Max(1e-6, 1e-4 * Math.Max(Math.Abs(frequencies[i]), Math.Abs(baseline.frequencies[i])));
+            if (Math.Abs(frequencies[i] - baseline.frequencies[i]) > tolerance)
+            {
+                throw new ArgumentException(
+                    "As duas respostas elétricas precisam estar na mesma grade de frequências.", nameof(baseline));
+            }
+        }
+
         double peak = 0.0;
         for (int i = 0; i < baseline.Count; i++)
         {

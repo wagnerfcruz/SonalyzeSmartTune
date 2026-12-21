@@ -63,7 +63,9 @@ public sealed record JunctionAlignment(
     double WorstWidthOct,
     double MedianLossDb,
     bool MeetsDipLimit,
-    double CrossingHz)
+    double CrossingHz,
+    double? RotationDegrees = null,
+    AllPassSetting? AllPass = null)
 {
     /// <summary>The alignment of a candidate the solver ranked.</summary>
     public static JunctionAlignment Of(SubCandidate candidate) => new(
@@ -74,14 +76,18 @@ public sealed record JunctionAlignment(
         candidate.WorstWidthOct,
         candidate.MedianLossDb,
         candidate.MeetsDipLimit,
-        candidate.CrossingHz);
+        candidate.CrossingHz,
+        candidate.RotationDegrees,
+        candidate.AllPass);
 
-    /// <summary>True when the two alignments dial the same delay and polarity: the same configuration, whatever its
-    /// score under a different EQ.</summary>
+    /// <summary>True when the two alignments dial the same delay, polarity, level and phase controls: the same
+    /// configuration, whatever its score under a different EQ.</summary>
     public bool SameConfigurationAs(JunctionAlignment other) =>
         FrontShiftTicks == other.FrontShiftTicks &&
         SubInvert == other.SubInvert &&
-        Math.Abs(SubLevelDb - other.SubLevelDb) < 1e-9;
+        Math.Abs(SubLevelDb - other.SubLevelDb) < 1e-9 &&
+        Math.Abs((RotationDegrees ?? 0.0) - (other.RotationDegrees ?? 0.0)) < 1e-6 &&
+        Equals(AllPass, other.AllPass);
 }
 
 /// <summary>
@@ -189,10 +195,26 @@ public static class ProductEqRealignment
 
         JunctionClass junction = request.JunctionClass ?? JunctionClass.Bass;
 
-        // The baseline: the previous alignment's delay and polarity, re-scored under the new EQ. Without this the change
-        // the EQ made would be credited to whatever delay the old search happened to leave behind.
+        // The baseline: the previous alignment's delay, polarity, level and realized phase controls (rotation and
+        // all-pass), re-scored under the new EQ. Without this the change the EQ made would be credited to whatever
+        // delay the old search happened to leave behind, and omitting rotation/all-pass would score a different chain.
+        RotationChoice? previousRotation = previous.RotationDegrees is { } deg && deg > 0.0
+            ? RotationChoice.Of(deg)
+            : null;
+        AllPassChoice? previousAllPass = null;
+        if (previous.AllPass is { } apSetting)
+        {
+            var spec = new AllPassSpec(
+                apSetting.Order == 1 ? AllPassType.FirstOrder : AllPassType.SecondOrder,
+                apSetting.FrequencyHz,
+                apSetting.Order == 1 ? 1.0 : apSetting.Q);
+            previousAllPass = new AllPassChoice(
+                apSetting, spec, PhaseControlPolicy.CostMs(spec, request.Profile.Grid.ProcessorSampleRateHz));
+        }
+
         JunctionScore previousScore = SubIntegrationSolver.EvaluateAt(
-            request, previous.FrontShiftTicks, previous.SubInvert, previous.SubLevelDb, rotation: null);
+            request, previous.FrontShiftTicks, previous.SubInvert, previous.SubLevelDb,
+            previousRotation, previousAllPass);
 
         var previousUnderNewEq = new JunctionAlignment(
             previous.FrontShiftTicks,
@@ -202,7 +224,9 @@ public static class ProductEqRealignment
             previousScore.WorstWidthOct,
             previousScore.MedianLossDb,
             previousScore.MeetsDipLimit,
-            previousScore.CrossingHz);
+            previousScore.CrossingHz,
+            previous.RotationDegrees,
+            previous.AllPass);
 
         // The search itself, on the candidate's own filters and gains.
         SubSolveResult solved = SubIntegrationSolver.Solve(request);

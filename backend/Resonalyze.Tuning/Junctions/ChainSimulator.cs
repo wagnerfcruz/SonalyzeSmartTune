@@ -191,11 +191,17 @@ public static class ChainSimulator
                     ? new CrossoverEdge(highPass.Family, ScaledCorner(highPass, scale), highPass.SlopeDbPerOctave)
                     : null);
 
-        AllPassSpec? rotation = declared.RotationDegrees is { } degrees &&
-                                degrees > 0.0 && declared.RotationReferenceHz > 0.0 &&
-                                law is not ConstantLaw
-            ? law.Realize(degrees, declared.RotationReferenceHz, processorSampleRateHz)
-            : null;
+        AllPassSpec? rotation = null;
+        if (declared.RotationDegrees is { } degrees &&
+            degrees > 0.0 && declared.RotationReferenceHz > 0.0 &&
+            law is not ConstantLaw)
+        {
+            rotation = law.Realize(degrees, declared.RotationReferenceHz, processorSampleRateHz)
+                ?? throw new ArgumentException(
+                    $"A lei de rotação do perfil não consegue realizar {PtBr.Number(degrees, 2)}° em " +
+                    $"{PtBr.Number(declared.RotationReferenceHz, 0)} Hz (Req. 12.7).",
+                    nameof(chain));
+        }
 
         // A law without a filter (a constant angle) still rotates: it applies its own phasor at every frequency, which the
         // simulator must reproduce instead of silently falling back to 0° (Req. 12.7).

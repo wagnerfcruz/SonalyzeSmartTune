@@ -158,10 +158,21 @@ public sealed class ConstantLaw : IPhaseRotationLaw
 
     public AllPassSpec? Realize(double degrees, double referenceHz, int processorSampleRateHz) => null;
 
-    public Complex Response(double degrees, double referenceHz, double frequencyHz, int processorSampleRateHz) =>
-        degrees > 0.0
-            ? Complex.FromPolarCoordinates(1.0, -degrees * Math.PI / 180.0)
-            : Complex.One;
+    public Complex Response(double degrees, double referenceHz, double frequencyHz, int processorSampleRateHz)
+    {
+        if (!(degrees > 0.0))
+        {
+            return Complex.One;
+        }
+
+        double radians = degrees * Math.PI / 180.0;
+        if (frequencyHz == 0.0)
+        {
+            return new Complex(Math.Cos(radians), 0.0);
+        }
+
+        return Complex.FromPolarCoordinates(1.0, frequencyHz > 0.0 ? -radians : radians);
+    }
 }
 
 /// <summary>

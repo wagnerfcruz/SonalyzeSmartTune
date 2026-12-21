@@ -434,11 +434,21 @@ public static class FineTuneEvaluator
         double binHz = (double)impulse.SampleRateHz / length;
         int last = length / 2;
         double floor = Math.Pow(10.0, ChainDeembedder.FloorDb / 20.0);
-        for (int i = 0; i < length; i++)
+        for (int i = 0; i <= last; i++)
         {
-            double hz = i <= last ? i * binHz : -(length - i) * binHz;
+            double hz = i * binHz;
             Complex value = divisor(hz);
-            spectrum[i] = value.Magnitude >= floor ? spectrum[i] / value : Complex.Zero;
+            if (i == 0 || (length % 2 == 0 && i == last))
+            {
+                spectrum[i] = value.Magnitude >= floor
+                    ? new Complex((spectrum[i] / value).Real, 0.0)
+                    : Complex.Zero;
+            }
+            else
+            {
+                spectrum[i] = value.Magnitude >= floor ? spectrum[i] / value : Complex.Zero;
+                spectrum[length - i] = Complex.Conjugate(spectrum[i]);
+            }
         }
 
         Fourier.Inverse(spectrum, FourierOptions.Matlab);
@@ -499,13 +509,21 @@ public static class FineTuneEvaluator
         Fourier.Forward(spectrum, FourierOptions.Matlab);
         double binHz = (double)impulse.SampleRateHz / length;
         int last = length / 2;
-        for (int i = 0; i < length; i++)
+        for (int i = 0; i <= last; i++)
         {
-            // The mask is circular and the response is read at the SIGNED frequency: the upper half of the spectrum is the
-            // negative-frequency mirror, so it must carry the conjugate factor. Reading the mirrored bin at its positive
-            // frequency would apply the delay twice in opposite directions and move the arrival the wrong way.
-            double hz = i <= last ? i * binHz : -(length - i) * binHz;
-            spectrum[i] *= mask[i] * response(hz);
+            // Compute the non-negative half explicitly and mirror its conjugate into the negative-frequency bins so the
+            // inverse FFT is strictly real-valued for every filter and rotation law (including ConstantLaw).
+            double hz = i * binHz;
+            Complex h = response(hz);
+            if (i == 0 || (length % 2 == 0 && i == last))
+            {
+                spectrum[i] = new Complex((spectrum[i] * mask[i] * h).Real, 0.0);
+            }
+            else
+            {
+                spectrum[i] *= mask[i] * h;
+                spectrum[length - i] = Complex.Conjugate(spectrum[i]);
+            }
         }
 
         Fourier.Inverse(spectrum, FourierOptions.Matlab);

@@ -209,12 +209,15 @@ public static class RefinementCandidateBuilder
             ChannelRole? role = RoleOf(context.Car, channel.ChannelId);
             if (role == ChannelRole.Subwoofer)
             {
-                // The solver's semantics: the sub sits at 0 ms and takes the polarity and level it found.
+                // The solver's semantics: the sub sits at 0 ms and takes the polarity, level and realized phase controls
+                // (rotation and all-pass) it found.
                 result.Add(channel with
                 {
                     DelayMs = 0.0,
                     Invert = best.SubInvert,
-                    GainDb = subGain
+                    GainDb = subGain,
+                    RotationDegrees = best.RotationDegrees,
+                    AllPass = best.AllPass
                 });
                 continue;
             }
