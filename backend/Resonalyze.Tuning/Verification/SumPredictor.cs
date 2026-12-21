@@ -210,26 +210,50 @@ public static class SumPredictor
                 plant.Spectrum, maybeChain, profile.Grid.ProcessorSampleRateHz,
                 law, ChainSimulator.BesselCornerScaleOf(profile));
 
-            reference ??= simulated;
-            total ??= new Complex?[reference.Count];
-            missing ??= new bool[reference.Count];
+            if (reference is null)
+            {
+                reference = simulated;
+                total = new Complex?[reference.Count];
+                missing = new bool[reference.Count];
+            }
+            else
+            {
+                if (simulated.Count != reference.Count)
+                {
+                    throw new ArgumentException(
+                        "Todas as plantas da soma prevista precisam estar na mesma grade de frequências.", nameof(plants));
+                }
+
+                for (int i = 0; i < reference.Count; i++)
+                {
+                    double tolerance = Math.Max(
+                        1e-6,
+                        1e-4 * Math.Max(Math.Abs(reference.FrequenciesHz[i]), Math.Abs(simulated.FrequenciesHz[i])));
+                    if (Math.Abs(reference.FrequenciesHz[i] - simulated.FrequenciesHz[i]) > tolerance)
+                    {
+                        throw new ArgumentException(
+                            "Todas as plantas da soma prevista precisam estar na mesma grade de frequências.", nameof(plants));
+                    }
+                }
+            }
+
             for (int i = 0; i < reference.Count; i++)
             {
                 if (simulated.Values[i] is not { } value)
                 {
                     // A bin any member cannot read makes the sum null there: a prediction the capture has nothing at is never
                     // a zero.
-                    missing[i] = true;
-                    total[i] = null;
+                    missing![i] = true;
+                    total![i] = null;
                     continue;
                 }
 
-                if (missing[i])
+                if (missing![i])
                 {
                     continue;
                 }
 
-                total[i] = total[i] is { } running ? running + value : value;
+                total![i] = total[i] is { } running ? running + value : value;
             }
         }
 

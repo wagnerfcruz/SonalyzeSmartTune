@@ -1012,7 +1012,7 @@ public static class CrossoverPlanner
             foreach (Pair leader in banded)
             {
                 foreach ((FilterSetting subLp, FilterSetting mbHp) in CrossoverCandidateSpace.Refine(
-                             profile, (leader.SubLp, leader.MbHp), BassBounds()))
+                             profile, (leader.SubLp, leader.MbHp)))
                 {
                     if (!DriverProtection.IsSafeHighPass(mbHp, midbassFs))
                     {

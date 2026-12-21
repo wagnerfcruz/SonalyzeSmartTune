@@ -310,7 +310,7 @@ public static class CrossoverCandidateSpace
                 MinCrossoverHz: lowHz,
                 MaxCrossoverHz: highHz,
                 IndependentSlopes: true,
-                ProcessorSampleRateHz: ProcessorSampleRateHz);
+                ProcessorSampleRateHz: profile.Grid.ProcessorSampleRateHz);
         }
 
         return Array.AsReadOnly(result);
@@ -339,7 +339,7 @@ public static class CrossoverCandidateSpace
 
     /// <summary>
     /// The options the auto-setup's window resolution runs with for this device (Req. 15.1): the profile's families, the
-    /// junction bounds and 192 kHz.
+    /// junction bounds and the profile's own processor sample rate.
     /// </summary>
     /// <param name="profile">The device whose families the window resolution may use.</param>
     /// <param name="sampleRateHz">The measurement's rate, which bounds where the drivers were read.</param>
@@ -359,7 +359,7 @@ public static class CrossoverCandidateSpace
             MaxCrossoverHz: Math.Min(20_000.0, sampleRateHz * 0.49),
             IndependentSlopes: true,
             SampleRateHz: sampleRateHz,
-            ProcessorSampleRateHz: ProcessorSampleRateHz);
+            ProcessorSampleRateHz: profile.Grid.ProcessorSampleRateHz);
     }
 
     // A refined corner is re-checked against the device AND the class's window, so a neighbour of the lattice lands on the

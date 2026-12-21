@@ -422,6 +422,15 @@ public static class JunctionReader
             throw new ArgumentException("The two readings must be on the same grid.", nameof(second));
         }
 
+        for (int i = 0; i < first.Count; i++)
+        {
+            double tolerance = Math.Max(1e-6, 1e-4 * Math.Max(Math.Abs(first.FrequenciesHz[i]), Math.Abs(second.FrequenciesHz[i])));
+            if (Math.Abs(first.FrequenciesHz[i] - second.FrequenciesHz[i]) > tolerance)
+            {
+                throw new ArgumentException("The two readings must be on the same grid.", nameof(second));
+            }
+        }
+
         var values = new Complex?[first.Count];
         for (int i = 0; i < first.Count; i++)
         {

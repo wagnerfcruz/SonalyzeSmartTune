@@ -59,8 +59,13 @@ public static class PolarityCheck
     public static QualityCheck PairCheck(
         PolarityEstimate left, PolarityEstimate right, double confidenceLeft, double confidenceRight)
     {
-        double weakest = Math.Min(confidenceLeft, confidenceRight);
-        if (left == PolarityEstimate.Unknown || right == PolarityEstimate.Unknown || weakest < MinimumConfidence)
+        bool invalidConfidence =
+            !double.IsFinite(confidenceLeft) || !double.IsFinite(confidenceRight) ||
+            confidenceLeft < 0.0 || confidenceLeft > 1.0 ||
+            confidenceRight < 0.0 || confidenceRight > 1.0;
+        double weakest = invalidConfidence ? double.NaN : Math.Min(confidenceLeft, confidenceRight);
+        if (left == PolarityEstimate.Unknown || right == PolarityEstimate.Unknown ||
+            invalidConfidence || weakest < MinimumConfidence)
         {
             return new QualityCheck(
                 Code,
