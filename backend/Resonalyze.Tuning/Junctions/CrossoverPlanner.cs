@@ -1014,6 +1014,11 @@ public static class CrossoverPlanner
                 foreach ((FilterSetting subLp, FilterSetting mbHp) in CrossoverCandidateSpace.Refine(
                              profile, (leader.SubLp, leader.MbHp), BassBounds()))
                 {
+                    if (!DriverProtection.IsSafeHighPass(mbHp, midbassFs))
+                    {
+                        continue;
+                    }
+
                     var candidate = new Pair(subLp, mbHp);
 
                     // A refinement neighbour enters only if it CROSSES at p5 too: widening the short list with a pair the
@@ -1042,6 +1047,11 @@ public static class CrossoverPlanner
         {
             foreach (Pair pair in shortlisted)
             {
+                if (!DriverProtection.IsSafeHighPass(pair.MbHp, midbassFs))
+                {
+                    continue;
+                }
+
                 if (evaluated >= budget)
                 {
                     break;
@@ -1305,35 +1315,44 @@ public static class CrossoverPlanner
             return (left, right);
         }
 
+        int maxTicks = grid.MaxDelayTicks;
         int leftTicks = grid.ToDelayTicks(left.SideDelayMs);
         int rightTicks = grid.ToDelayTicks(right.SideDelayMs);
         int targetTicks = roleOffset.LeftMinusRightDelayTicks;
-        int residualTicks = targetTicks - (leftTicks - rightTicks);
-        if (residualTicks == 0)
+        if (Math.Abs(targetTicks) > maxTicks)
         {
             return (left, right);
         }
 
-        // The whole residual goes to ONE side, in ticks: half of an odd residual is not a tick the device can dial, and a
-        // pair split across it would sit between the grid's own settings. The side that takes it is the LEFT when the
-        // residual is positive and the RIGHT when it is negative; when that side would go below zero the OTHER one takes it,
-        // with the opposite sign — the same difference, dialled from the other end.
-        //
-        // The pair is never LIFTED to make room. A lift adds the same delay to both sides, which keeps the difference but
-        // spends the device's ceiling on a delay nobody asked for: the solver would then have that much less common shift
-        // left, and a car that fits would be reported infeasible.
-        int candidateLeft = residualTicks > 0 ? leftTicks + residualTicks : leftTicks;
-        int candidateRight = residualTicks > 0 ? rightTicks : rightTicks - residualTicks;
-        if (candidateLeft < 0 || candidateRight < 0)
+        int residualTicks = targetTicks - (leftTicks - rightTicks);
+        if (residualTicks == 0 && leftTicks >= 0 && leftTicks <= maxTicks && rightTicks >= 0 && rightTicks <= maxTicks)
         {
-            candidateLeft = residualTicks > 0 ? leftTicks : leftTicks - residualTicks;
-            candidateRight = residualTicks > 0 ? rightTicks + residualTicks : rightTicks;
+            return (left, right);
         }
 
-        if (candidateLeft < 0 || candidateRight < 0)
+        bool InRange(int l, int r) => l >= 0 && l <= maxTicks && r >= 0 && r <= maxTicks;
+
+        // The whole residual goes to ONE side, in ticks, respecting both 0 and MaxDelayTicks: try adding to the side that
+        // increases first, then subtracting from the opposite side, and finally project onto the exact feasible segment
+        // L in [max(0, targetTicks), min(maxTicks, maxTicks + targetTicks)], R = L - targetTicks.
+        int candidateLeft = residualTicks > 0 ? leftTicks + residualTicks : leftTicks;
+        int candidateRight = residualTicks > 0 ? rightTicks : rightTicks - residualTicks;
+        if (!InRange(candidateLeft, candidateRight))
         {
-            // Neither end can reach the target inside the grid: the pair is left as the sheet has it rather than clamped to
-            // a difference nobody asked for. The solver's own search still reads the real pair.
+            candidateLeft = residualTicks > 0 ? leftTicks : leftTicks + residualTicks;
+            candidateRight = residualTicks > 0 ? rightTicks - residualTicks : rightTicks;
+        }
+
+        if (!InRange(candidateLeft, candidateRight))
+        {
+            int minLeft = Math.Max(0, targetTicks);
+            int maxLeft = Math.Min(maxTicks, maxTicks + targetTicks);
+            candidateLeft = Math.Clamp(leftTicks, minLeft, maxLeft);
+            candidateRight = candidateLeft - targetTicks;
+        }
+
+        if (!InRange(candidateLeft, candidateRight))
+        {
             return (left, right);
         }
 

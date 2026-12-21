@@ -479,17 +479,23 @@ public static class RefinementCandidateBuilder
         IReadOnlyList<ChannelConfig> channels,
         RefinementCandidateContext context)
     {
-        var versions = new List<ConfigVersion>(1)
+        string candidateVersionId = "__refinement_candidate__";
+        while (context.Project.ConfigVersion(candidateVersionId) is not null)
         {
-            new("v0", 0, ConfigKind.Manual, DateTimeOffset.UnixEpoch, null, null, channels)
-        };
+            candidateVersionId += "_";
+        }
+
+        var versions = new List<ConfigVersion>(context.Project.ConfigVersions.Count + 1);
+        versions.AddRange(context.Project.ConfigVersions);
+        versions.Add(new ConfigVersion(
+            candidateVersionId, versions.Count, ConfigKind.Manual, DateTimeOffset.UnixEpoch, null, null, channels));
 
         ProjectSnapshot project = context.Project with { ConfigVersions = Array.AsReadOnly(versions.ToArray()) };
         IReadOnlyList<WizardWay> ways;
         try
         {
             ways = WizardPlantReader.Read(
-                project, context.Captures, context.RoundId, "v0", context.Profile,
+                project, context.Captures, context.RoundId, candidateVersionId, context.Profile,
                 new[] { ChannelRole.Subwoofer, ChannelRole.Midbass });
         }
         catch (Exception exception) when (exception is ArgumentException or FormatException)

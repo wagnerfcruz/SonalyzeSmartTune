@@ -9,7 +9,7 @@ using Resonalyze.Tuning.Quality;
 namespace Resonalyze.Tuning.Wizard;
 
 public sealed record WizardMeasurement(CaptureDocument Capture, double ArrivalMs, double OffsetArrivalMs,
-    IReadOnlyDictionary<JunctionClass, PointSpectrum> Spectra);
+    IReadOnlyDictionary<JunctionClass, PointSpectrum> Spectra, double ResidualDelayMs = 0.0);
 
 public sealed record WizardWay(string ChannelId, ChannelSetup Channel, ChannelConfig? Config,
     IReadOnlyDictionary<string, WizardMeasurement> Measurements)
@@ -44,7 +44,8 @@ public static class WizardPlantReader
                 if (!WizardPoints.TryCanonical(capture.PointId, channel.ChannelId, out string point)) continue;
                 var residual = project.ResidualChainFor(roundId, channel.ChannelId, capture.Id, documents);
                 var refusal = Refusal(capture, residual, profile);
-                if (refusal is null && config?.FiltersDeclared != true)
+                bool filtersDeclared = (project.FiltersDeclared(roundId, channel.ChannelId) ?? config?.FiltersDeclared) == true;
+                if (refusal is null && !filtersDeclared)
                     refusal = new("FILTERS_UNDECLARED", "Os filtros ativos da via não foram declarados para a rodada.");
                 if (refusal is null && project.Round(roundId) is { } round && capture.SampleRateHz != round.SampleRateHz)
                     refusal = new("SAMPLE_RATE_MISMATCH", "A taxa da captura difere da taxa declarada na rodada.");
@@ -59,13 +60,14 @@ public static class WizardPlantReader
                         var complex = Array.ConvertAll(impulse, x => new Complex(x, 0));
                         var spectra = Classes(channel.Role).ToDictionary(j => j,
                             j => ReadDivided(complex, capture.SampleRateHz, residual, profile, j));
-                        double arrival = VirtualCrossoverAnalysis.FindPeakIndex(complex) * 1000.0 / capture.SampleRateHz;
+                        double residualDelayMs = double.IsFinite(residual.DelayMs) ? residual.DelayMs : 0.0;
+                        double arrival = VirtualCrossoverAnalysis.FindPeakIndex(complex) * 1000.0 / capture.SampleRateHz - residualDelayMs;
                         double offset = double.NaN;
                         if (channel.Role is ChannelRole.Midbass or ChannelRole.Midrange or ChannelRole.Tweeter &&
                             CrossoverPlanner.ArrivalPoints.Contains(point) &&
                             CrossoverPlanner.ArrivalBandOf(channel.Role).Hi < capture.SampleRateHz / 2.0)
-                            offset = CrossoverPlanner.ReadArrivalMs(impulse, capture.SampleRateHz, channel.Role);
-                        measurements[point] = new WizardMeasurement(capture, arrival, offset, spectra);
+                            offset = CrossoverPlanner.ReadArrivalMs(impulse, capture.SampleRateHz, channel.Role) - residualDelayMs;
+                        measurements[point] = new WizardMeasurement(capture, arrival, offset, spectra, residualDelayMs);
                         continue;
                     }
                     catch (FormatException)

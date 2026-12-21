@@ -197,8 +197,13 @@ public static class WizardPlannerInputs
         var measured = sub.Measurements.GetValueOrDefault("p5") ?? sub.Measurements.Values.FirstOrDefault();
         if (measured is null || measured.Capture.SampleRateHz / 2.0 <= ArrivalTriangulation.Band.Hi)
             return ArrivalReading.Unavailable("Não há impulso do sub na banda de leitura da chegada.");
-        return ArrivalTriangulation.Read(Float32Base64.DecodeToDoubles(measured.Capture.ImpulseFloat32Base64),
-            measured.Capture.SampleRateHz);
+        double[] impulse = Float32Base64.DecodeToDoubles(measured.Capture.ImpulseFloat32Base64);
+        if (Math.Abs(measured.ResidualDelayMs) > 1e-12 && measured.Capture.SampleRateHz > 0)
+        {
+            double shiftSamples = measured.ResidualDelayMs * measured.Capture.SampleRateHz / 1000.0;
+            impulse = FractionalSampleShift.AdvanceCircular(impulse, shiftSamples);
+        }
+        return ArrivalTriangulation.Read(impulse, measured.Capture.SampleRateHz);
     }
 
     public static bool CertifiedBass(SubCandidate candidate) =>

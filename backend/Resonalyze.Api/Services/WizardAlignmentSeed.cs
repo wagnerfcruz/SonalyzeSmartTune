@@ -17,8 +17,14 @@ internal static class WizardAlignmentSeed
         };
         foreach (var way in front)
         {
-            var capture = way.Measurements["p5"].Capture;
+            var measured = way.Measurements["p5"];
+            var capture = measured.Capture;
             var impulse = Float32Base64.DecodeToDoubles(capture.ImpulseFloat32Base64);
+            if (Math.Abs(measured.ResidualDelayMs) > 1e-12 && capture.SampleRateHz > 0)
+            {
+                double shiftSamples = measured.ResidualDelayMs * capture.SampleRateHz / 1000.0;
+                impulse = Resonalyze.Dsp.FractionalSampleShift.AdvanceCircular(impulse, shiftSamples);
+            }
             request.Channels.Add(new VirtualChannelDto
             {
                 Id = way.ChannelId, Name = way.Channel.DisplayName, Role = way.Role.ToString(), Side = way.Side.ToString(),
