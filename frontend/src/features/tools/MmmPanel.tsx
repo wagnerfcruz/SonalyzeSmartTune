@@ -11,6 +11,24 @@ import { readWav, recordMicrophone, toFloat32Base64 } from './audio';
 import type { MonoAudio } from './audio';
 import { ChannelSelect, Field, NeedsBase, Problem, appliedRoundId, channelName, num, parseNum, useSetup } from './common';
 
+/** Why the curve has gaps: silence that was heard, or bands no valid window ever reached. Empty when it has none. */
+export function gapNote({ meanDb, validFrameCountsByBand: counts }: Pick<MmmObservation, 'meanDb' | 'validFrameCountsByBand'>) {
+  const ranges = (isGap: (band: number) => boolean) => {
+    const found: [number, number][] = [];
+    meanDb.forEach(([hz, db], band) => {
+      if (db !== null || !isGap(band)) return;
+      const last = found[found.length - 1];
+      if (last && band > 0 && last[1] === meanDb[band - 1][0]) last[1] = hz;
+      else found.push([hz, hz]);
+    });
+    return found.map(([low, high]) => low === high ? `${num(low, 0)} Hz` : `${num(low, 0)} a ${num(high, 0)} Hz`).join(', ');
+  };
+  if (!counts) return ranges(() => true) && 'Há falhas na curva. Esta medição é antiga e não registra se foi silêncio ou falta de medição.';
+  const silent = ranges(band => counts[band] > 0);
+  const unmeasured = ranges(band => !counts[band]);
+  return [silent && `Silêncio medido: ${silent}.`, unmeasured && `Sem medição: ${unmeasured}.`].filter(Boolean).join(' ');
+}
+
 /** The MMM meter: pink noise plays, the microphone moves around the head, and the average becomes the channel's tonal curve. */
 export function MmmPanel() {
   const { setup, setupError } = useSetup();
@@ -117,7 +135,7 @@ export function MmmPanel() {
           <>
             <div className="tool-chart"><AcousticChart spec={spec} /></div>
             <p className="field-hint">
-              {shown.acceptedFrames} janelas usadas, {shown.excludedFrames} descartadas por falha ou silêncio.
+              {shown.acceptedFrames} janelas usadas, {shown.excludedFrames} descartadas por falha ou silêncio. {gapNote(shown)}
             </p>
           </>
         )}

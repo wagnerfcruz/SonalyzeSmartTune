@@ -196,7 +196,8 @@ public static class VerificationEndpoints
         {
             messages.Add(snapshot.Variants.Count == 0
                 ? "O projeto ainda não tem variantes. Salve uma variante no ajuste fino para comparar no ouvido."
-                : "Nenhuma variante pôde ser lida nas capturas desta rodada.");
+                : "Nenhuma variante pôde ser lida nas capturas desta rodada. Cada via precisa de captura cobrindo de 100 Hz a " +
+                  "10 kHz, exceto onde o filtro dela já a silencia.");
         }
         else if (variants.Count < VariantLeveler.ShownVariants)
         {

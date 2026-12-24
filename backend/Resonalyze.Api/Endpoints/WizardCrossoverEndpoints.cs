@@ -175,7 +175,8 @@ public static partial class WizardEndpoints
         Dictionary<string, CaptureDocument> CapturesOnce(ChannelSetup channel) =>
             CapturesByPoint(documents, roundId, channel.ChannelId, RefusalsOf(channel),
                 capture => capture.HasLoopbackReference
-                    ? UnavailableReason(project, documents, roundId, capture, profile)
+                    ? UnavailableReason(
+                        project, documents, roundId, capture, profile, WizardPlantReader.JunctionsOf(channel.Role, project.Car))
                     : "a captura não tem referência temporal de loopback.");
 
         var admissible = new Dictionary<string, Dictionary<string, CaptureDocument>>(StringComparer.Ordinal);

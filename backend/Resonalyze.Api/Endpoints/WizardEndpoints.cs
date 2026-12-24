@@ -183,7 +183,8 @@ public static partial class WizardEndpoints
         Dictionary<string, CaptureDocument> CaptureSet(ChannelSetup channel) =>
             CapturesByPoint(documents, roundId, channel.ChannelId, refusals,
                 capture => capture.HasLoopbackReference
-                    ? UnavailableReason(project, documents, roundId, capture, profile)
+                    ? UnavailableReason(
+                        project, documents, roundId, capture, profile, JunctionClass.Bass)
                     : "a captura não tem referência temporal de loopback.");
 
         var subPoints = CaptureSet(sub);
@@ -744,18 +745,21 @@ public static partial class WizardEndpoints
     /// <summary>
     /// Why the residual chain of <paramref name="capture"/> cannot be divided out, or null when it can: a bank whose state
     /// is unknown is not a declared bank, and an active rotation needs a verified law; either makes the prediction
-    /// indeterminate (Req. 11.11, 12.7). The reason is in Portuguese.
+    /// indeterminate (Req. 11.11, 12.7). A sweep that does not cover <paramref name="junctions"/> is refused too. The
+    /// reason is in Portuguese.
     /// </summary>
     internal static string? UnavailableReason(
         ProjectSnapshot project,
         IReadOnlyList<CaptureDocument> documents,
         string roundId,
         CaptureDocument capture,
-        DeviceProfile profile)
+        DeviceProfile profile,
+        params JunctionClass[] junctions)
     {
         DeclaredChain residual = project.ResidualChainFor(roundId, capture.ChannelId, capture.Id, documents);
 
-        return WizardPlantReader.Refusal(capture, residual, profile)?.Message;
+        return (WizardPlantReader.Refusal(capture, residual, profile) ??
+            WizardPlantReader.CoverageRefusal(capture, junctions))?.Message;
     }
 
     /// <summary>

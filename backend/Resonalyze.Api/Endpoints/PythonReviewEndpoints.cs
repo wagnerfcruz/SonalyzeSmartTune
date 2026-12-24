@@ -239,7 +239,8 @@ public static class PythonReviewEndpoints
         Dictionary<string, CaptureDocument> CaptureSet(ChannelSetup channel) =>
             WizardEndpoints.CapturesByPoint(documents, roundId, channel.ChannelId, refusals,
                 capture => capture.HasLoopbackReference
-                    ? WizardEndpoints.UnavailableReason(project, documents, roundId, capture, profile)
+                    ? WizardEndpoints.UnavailableReason(
+                        project, documents, roundId, capture, profile, JunctionClass.Bass)
                     : "a captura não tem referência temporal de loopback.");
 
         var subPoints = CaptureSet(sub);

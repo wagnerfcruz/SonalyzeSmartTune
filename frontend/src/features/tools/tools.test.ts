@@ -8,6 +8,7 @@ import { candidateLabel } from './common';
 import { CopilotPanel, seatName } from './CopilotPanel';
 import { mergeBank } from './EqPanel';
 import { mapRequest } from './EnvelopePanel';
+import { gapNote } from './MmmPanel';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -91,4 +92,13 @@ it('o copiloto manda a pergunta e mostra a hipótese e o teste', async () => {
   expect(text).toContain('O sub chega atrasado.');
   expect(text).toContain('Inverter e medir.');
   act(() => view.unmount());
+});
+
+it('separa silêncio medido de faixa sem medição na curva MMM', () => {
+  const meanDb: [number, number | null][] = [[100, null], [125, null], [160, -30], [200, null], [16000, null]];
+  expect(gapNote({ meanDb, validFrameCountsByBand: [4, 4, 4, 2, 0] }))
+    .toBe('Silêncio medido: 100 a 125 Hz, 200 Hz. Sem medição: 16.000 Hz.');
+  expect(gapNote({ meanDb: [[100, -20]], validFrameCountsByBand: [3] })).toBe('');
+  expect(gapNote({ meanDb: [[100, -20]] })).toBe('');
+  expect(gapNote({ meanDb, validFrameCountsByBand: null })).toContain('medição é antiga');
 });

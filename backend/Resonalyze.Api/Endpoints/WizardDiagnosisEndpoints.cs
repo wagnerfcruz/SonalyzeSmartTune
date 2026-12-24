@@ -177,7 +177,8 @@ public static partial class WizardEndpoints
         Dictionary<string, CaptureDocument> CaptureSet(ChannelSetup channel) =>
             CapturesByPoint(documents, roundId, channel.ChannelId, refusals,
                 capture => capture.HasLoopbackReference
-                    ? UnavailableReason(project, documents, roundId, capture, profile)
+                    ? UnavailableReason(
+                        project, documents, roundId, capture, profile, JunctionClass.Bass)
                     : "a captura não tem referência temporal de loopback.");
 
         var subPoints = CaptureSet(sub);

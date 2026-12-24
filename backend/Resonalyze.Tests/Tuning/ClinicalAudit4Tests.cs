@@ -1,5 +1,7 @@
 using System.Numerics;
 using MathNet.Numerics.IntegralTransforms;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning;
@@ -10,7 +12,9 @@ using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
 using Resonalyze.Tuning.Refinement;
+using Resonalyze.Tuning.Synthetic;
 using Resonalyze.Tuning.Verification;
+using Resonalyze.Tuning.Wizard;
 using Xunit;
 
 namespace Resonalyze.Tests.Tuning;
@@ -231,6 +235,93 @@ public sealed class ClinicalAudit4Tests
         Assert.Equal(1_000.0, back.LowFrequencyHz);
         Assert.Equal(9_000.0, back.HighFrequencyHz);
         Assert.Null(back.Quality);
+    }
+
+    [Theory]
+    [InlineData(1_000.0, 20_000.0, false)]
+    [InlineData(20.0, 150.0, false)]
+    [InlineData(20.0, 20_000.0, true)]
+    [InlineData(35.0, 200.0, true)]
+    [InlineData(0.0, 0.0, true)]
+    public void P03_WizardReadsOnlyCapturesSweptOverTheirJunctions(double lowHz, double highHz, bool accepted)
+    {
+        VerificationInputs inputs = With(Scenario(), "cap-sub", c => c with { LowFrequencyHz = lowHz, HighFrequencyHz = highHz });
+        var refusals = new List<CaptureIssue>();
+        WizardWay sub = WizardPlantReader.Read(
+            inputs.Project, inputs.Captures, "r1", "v0", Steg, Enum.GetValues<ChannelRole>(), refusals)
+            .Single(way => way.ChannelId == "sub");
+
+        Assert.Equal(accepted, sub.Measurements.ContainsKey("p5"));
+        if (accepted)
+        {
+            Assert.Empty(refusals);
+            return;
+        }
+
+        CaptureIssue issue = Assert.Single(refusals);
+        Assert.Equal(("sub", "p5", "INSUFFICIENT_COVERAGE"), (issue.ChannelId, issue.PointId, issue.Code));
+        // The user is told to redo that capture, not that it is missing.
+        Assert.Contains(issue, WizardBlockage.Check(
+            inputs.Project, inputs.Captures, "r1", ListeningPosition.Driver, Steg).Issues);
+    }
+
+    [Theory]
+    // A tweeter swept only from where it plays is a good capture; a midrange needs both of its junctions.
+    [InlineData(ChannelRole.Tweeter, 1_200.0, 20_000.0, true)]
+    [InlineData(ChannelRole.Tweeter, 3_000.0, 20_000.0, false)]
+    [InlineData(ChannelRole.Midrange, 150.0, 7_000.0, true)]
+    [InlineData(ChannelRole.Midrange, 1_000.0, 20_000.0, false)]
+    [InlineData(ChannelRole.Midbass, 30.0, 1_000.0, true)]
+    [InlineData(ChannelRole.Rear, 1_000.0, 2_000.0, true)]
+    public void P03_EachRoleNeedsOnlyItsOwnJunctions(ChannelRole role, double lowHz, double highHz, bool accepted)
+    {
+        CarSetup car = WizardSolveProject.Build([], ListeningPosition.Driver).Car;
+        CaptureDocument capture = Scenario().Captures[0] with { LowFrequencyHz = lowHz, HighFrequencyHz = highHz };
+        Assert.Equal(accepted,
+            WizardPlantReader.CoverageRefusal(capture, WizardPlantReader.JunctionsOf(role, car)) is null);
+    }
+
+    [Theory]
+    [InlineData("sub")]
+    [InlineData("crossovers")]
+    [InlineData("diagnosis")]
+    [InlineData("review")]
+    public void P03_EveryWizardRouteRefusesASubNeverSweptInTheBass(string route)
+    {
+        CaptureDocument[] captures = WizardSolveProject.Captures(StegTrunkCarFactory.DefaultSeed, includePassenger: false)
+            .Select(c => c.ChannelId == "sub" ? c with { LowFrequencyHz = 1_000.0 } : c).ToArray();
+        ProjectSnapshot project = WizardSolveProject.Build(captures, ListeningPosition.Driver);
+        var state = new WizardSessionState(new InMemoryCaptureSession());
+        state.LoadDocument(new ProjectDocument(
+            ProjectDocument.CurrentFormatVersion, "p03", "P03", Now, Now, project.Car, ProjectMapper.ToProfileState(Steg),
+            null, project.ConfigVersions, project.Rounds, captures, Array.Empty<VariantDocument>()));
+
+        object? result = route switch
+        {
+            "sub" => WizardEndpoints.SubCandidates(new(), state).Result,
+            "crossovers" => WizardEndpoints.Crossovers(new(), state).Result,
+            "diagnosis" => WizardEndpoints.DiagnoseTrunkBass(new(), state).Result,
+            _ => PythonReviewEndpoints.Review(new(), state).Result
+        };
+        var problem = Assert.IsType<ProblemHttpResult>(result).ProblemDetails;
+        Assert.Equal(400, problem.Status);
+        Assert.Contains("varredura", problem.Detail);
+    }
+
+    [Theory]
+    [InlineData(20.0, 20_000.0, false, true)]
+    [InlineData(0.0, 0.0, false, true)]
+    [InlineData(20.0, 500.0, false, false)]
+    // Behind LR48 at 60 Hz the sub is silent long before 500 Hz: nothing is missing from the level.
+    [InlineData(20.0, 500.0, true, true)]
+    [InlineData(1_000.0, 20_000.0, false, false)]
+    public void P03_AbLevelsOnlyVariantsMeasuredOverTheLevellingBand(double lowHz, double highHz, bool lowPassed, bool levelled)
+    {
+        VerificationInputs inputs = With(Scenario(), "cap-sub", c => c with { LowFrequencyHz = lowHz, HighFrequencyHz = highHz });
+        ChannelConfig[] channels = inputs.AppliedChannels.Select(c => c.ChannelId == "sub" && lowPassed
+            ? c with { LowPass = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 48, 60.0) } : c).ToArray();
+        inputs = inputs with { Variants = [new VariantDocument("a", "A", "v1", channels, "test")] };
+        Assert.Equal(levelled ? 1 : 0, VariantLeveler.Level(inputs, SumPredictor.Plants(inputs, refusals: null)).Count);
     }
 
     // ---------------------------------------------------------------- P04

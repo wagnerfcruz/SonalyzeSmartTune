@@ -465,7 +465,7 @@ public static class VerificationService
     /// applied chain already holds the way under the de-embedder's floor, a missing reading is its legitimate stopband and
     /// not a gap.
     /// </summary>
-    private static Func<double, bool> EvidenceOf(
+    internal static Func<double, bool> EvidenceOf(
         IReadOnlyList<ChannelPlant> plants, ChannelChain chain, string channelId, string pointId, DeviceProfile profile)
     {
         ChannelPlant plant = plants.First(candidate =>

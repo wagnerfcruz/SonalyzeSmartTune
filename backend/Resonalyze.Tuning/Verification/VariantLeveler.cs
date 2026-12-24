@@ -116,7 +116,7 @@ public static class VariantLeveler
 
     /// <summary>
     /// One variant's level at one point: every channel simulated through the variant's own chain, summed, and read as its 1/f
-    /// level over the levelling band. Null when the point carries no channel of the variant.
+    /// level over the levelling band. Null when the point lacks a channel of the variant, or a capture that covers the band.
     /// </summary>
     private static double? VariantLevel(
         VerificationInputs inputs,
@@ -146,6 +146,17 @@ public static class VariantLeveler
         if (sum is null)
         {
             return null;
+        }
+
+        // A bin a way was never swept at is not a quiet bin: a level with a gap in it is not the level the ear will hear.
+        foreach (string channelId in members)
+        {
+            Func<double, bool> evidence = VerificationService.EvidenceOf(
+                plants, chains[channelId], channelId, point, profile);
+            if (sum.Spectrum.FrequenciesHz.Any(hz => hz is >= BandLevel.LowHz and <= BandLevel.HighHz && !evidence(hz)))
+            {
+                return null;
+            }
         }
 
         // The sum is read on the verification's shared grid, which spans the whole levelling band.

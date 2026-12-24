@@ -5,6 +5,7 @@ using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
+using Resonalyze.Tuning.Verification;
 
 namespace Resonalyze.Tuning.Wizard;
 
@@ -44,7 +45,8 @@ public static class WizardPlantReader
             {
                 if (!WizardPoints.TryCanonical(capture.PointId, channel.ChannelId, out string point)) continue;
                 var residual = project.ResidualChainFor(roundId, channel.ChannelId, capture.Id, documents);
-                var refusal = Refusal(capture, residual, profile);
+                var refusal = Refusal(capture, residual, profile) ??
+                    CoverageRefusal(capture, JunctionsOf(channel.Role, project.Car));
                 bool filtersDeclared = (project.FiltersDeclared(roundId, channel.ChannelId) ?? config?.FiltersDeclared) == true;
                 if (refusal is null && !filtersDeclared)
                     refusal = new("FILTERS_UNDECLARED", "Os filtros ativos da via não foram declarados para a rodada.");
@@ -105,6 +107,42 @@ public static class WizardPlantReader
         if (capture.Quality?.Overall == CheckStatus.Failed && failures.Length == 0)
             return new("QUALITY_FAILED", "A captura foi reprovada pelos portões de qualidade.");
         return null;
+    }
+
+    /// <summary>
+    /// Why the capture was not swept over the bands the verification will judge <paramref name="junctions"/> on; null when it
+    /// was, or when it declares no range. Outside the sweep the record is only leakage, which reads as a natural roll-off.
+    /// The verification has its own check, because it knows the applied chain and accepts a legitimate stopband.
+    /// </summary>
+    public static WizardInputProblem? CoverageRefusal(CaptureDocument capture, params JunctionClass[] junctions)
+    {
+        if (junctions.Length == 0) return null;
+        double low = junctions.Min(j => VerificationTolerances.BandOf(j).LowHz);
+        double high = junctions.Max(j => VerificationTolerances.BandOf(j).HighHz);
+        (double sweptLow, double sweptHigh) = ChannelPlant.DeclaredRange(capture);
+        if (capture.SampleRateHz > 0) sweptHigh = Math.Min(sweptHigh, capture.SampleRateHz / 2.0);
+        return sweptLow <= low && sweptHigh >= high
+            ? null
+            : new("INSUFFICIENT_COVERAGE", $"A captura vai de {PtBr.Number(sweptLow, 0)} a {PtBr.Number(sweptHigh, 0)} Hz e " +
+                $"esta via precisa de {PtBr.Number(low, 0)} a {PtBr.Number(high, 0)} Hz. " +
+                "Meça de novo com a varredura cobrindo essa faixa.");
+    }
+
+    /// <summary>The junctions a role really takes part in, given the ways the car has. A rear fill takes part in none.</summary>
+    public static JunctionClass[] JunctionsOf(ChannelRole role, CarSetup car)
+    {
+        bool Has(ChannelRole other) => car.Channels.Any(c => c.Role == other);
+        return role switch
+        {
+            ChannelRole.Subwoofer => [JunctionClass.Bass],
+            ChannelRole.Midbass when Has(ChannelRole.Midrange) => [JunctionClass.Bass, JunctionClass.MidbassMid],
+            ChannelRole.Midbass when Has(ChannelRole.Tweeter) => [JunctionClass.Bass, JunctionClass.MidTweeter],
+            ChannelRole.Midbass => [JunctionClass.Bass],
+            ChannelRole.Midrange when Has(ChannelRole.Tweeter) => [JunctionClass.MidbassMid, JunctionClass.MidTweeter],
+            ChannelRole.Midrange => [JunctionClass.MidbassMid],
+            ChannelRole.Tweeter => [JunctionClass.MidTweeter],
+            _ => []
+        };
     }
 
     public static WizardInputProblem? Refusal(CaptureDocument capture, DeclaredChain residual, DeviceProfile profile)

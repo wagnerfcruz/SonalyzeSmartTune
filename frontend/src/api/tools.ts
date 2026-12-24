@@ -55,6 +55,8 @@ export interface MmmObservation {
   id: string; roundId: string; channelId: string; region: string; quantity: string; unit: string; calibrationState: string;
   acceptedFrames: number; excludedFrames: number; dropouts: unknown[]; meanDb: Curve; uncertaintyDb: Curve;
   levelSeries: { timeSeconds: number; levelDbfs: number | null; levelDb: number | null; continuous: boolean }[]; createdUtc: string;
+  /** Valid windows per band of `meanDb`; absent in older projects. A null mean with windows is silence; with none, never measured. */
+  validFrameCountsByBand?: number[] | null;
 }
 export interface MmmObserveInput {
   roundId: string; channelId: string; region: string; samplesFloat32Base64: string; sampleRateHz: number;
