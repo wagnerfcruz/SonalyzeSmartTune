@@ -16,7 +16,23 @@ namespace Resonalyze.Tuning.Verification;
 /// <param name="ChannelId">The channel the plant belongs to.</param>
 /// <param name="PointId">The microphone point it was captured at.</param>
 /// <param name="Spectrum">The plant on <see cref="TransferReader.Grid"/>; null where the capture has no reading.</param>
-public sealed record ChannelPlant(string ChannelId, string PointId, PointSpectrum Spectrum);
+/// <param name="LowHz">The low edge of the range the capture declares it excited; 0 when it declares none.</param>
+/// <param name="HighHz">The high edge of that range; +∞ when it declares none.</param>
+public sealed record ChannelPlant(
+    string ChannelId,
+    string PointId,
+    PointSpectrum Spectrum,
+    double LowHz = 0.0,
+    double HighHz = double.PositiveInfinity)
+{
+    /// <summary>
+    /// The range a capture declares it excited. It travels beside the spectrum and never edits it: zeroing or nulling bins
+    /// would break the reader's linearity. An edge of zero or below is an edge nobody stated.
+    /// </summary>
+    internal static (double LowHz, double HighHz) DeclaredRange(CaptureDocument capture) => (
+        capture.LowFrequencyHz > 0.0 ? capture.LowFrequencyHz : 0.0,
+        capture.HighFrequencyHz > 0.0 ? capture.HighFrequencyHz : double.PositiveInfinity);
+}
 
 /// <summary>
 /// The predicted sum of a set of channels under the applied configuration, at one microphone point (Req. 23.1). It carries one
@@ -103,7 +119,9 @@ public static class SumPredictor
                 ? measured
                 : Divide(measured, residual, inputs.Profile);
 
-            plants.Add((capture.ChannelId, pointId), new ChannelPlant(capture.ChannelId, pointId, plant));
+            (double lowHz, double highHz) = ChannelPlant.DeclaredRange(capture);
+            plants.Add(
+                (capture.ChannelId, pointId), new ChannelPlant(capture.ChannelId, pointId, plant, lowHz, highHz));
         }
 
         return plants.Values

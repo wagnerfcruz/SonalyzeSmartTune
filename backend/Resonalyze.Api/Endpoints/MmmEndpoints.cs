@@ -75,6 +75,8 @@ public sealed record MmmLevelSampleDto(
 /// is at most <see cref="MmmEndpoints.ConfidenceFullSpreadDb"/>, falling linearly to 0 at
 /// <see cref="MmmEndpoints.ConfidenceZeroSpreadDb"/>.</param>
 /// <param name="LevelSeries">The level/continuity series of the round, one sample per decided window.</param>
+/// <param name="ValidFrameCountsByBand">How many valid windows each frequency had: with a null mean, above zero is a band
+/// heard as silence and zero is a band never measured. Null in an observation saved before this was recorded.</param>
 public sealed record MmmObservationDto(
     string Id,
     string RoundId,
@@ -101,7 +103,8 @@ public sealed record MmmObservationDto(
     List<double?[]> UncertaintyDb,
     List<double?[]> ConfidenceMask,
     IReadOnlyList<MmmLevelSampleDto> LevelSeries,
-    DateTimeOffset CreatedUtc);
+    DateTimeOffset CreatedUtc,
+    IReadOnlyList<int>? ValidFrameCountsByBand = null);
 
 /// <summary>The base SPL change between two rounds of the same channel (T21.2).</summary>
 /// <param name="EarlierId">The earlier observation.</param>
@@ -447,7 +450,8 @@ public static class MmmEndpoints
             uncertainty,
             confidence,
             series,
-            observation.CreatedUtc);
+            observation.CreatedUtc,
+            observation.ValidFrameCountsByBand);
     }
 
     private static MmmLevelSampleDto ToLevelSample(

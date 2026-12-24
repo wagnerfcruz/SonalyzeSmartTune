@@ -379,7 +379,7 @@ public sealed class VerifyEndpointsTests
         NativeCaptureResult result = await service.CaptureAsync(
             new NativeCaptureRequest(
                 InputDeviceId: -1, OutputDeviceId: -1, MicrophoneChannel: 0, LoopbackChannel: 1, OutputChannel: 0,
-                SampleRate: SampleRate, SweepLength: SampleRate, SweepCount: 1, SweepLevelDbfs: 0.0,
+                SampleRate: SampleRate, SweepLength: SampleRate, SweepCount: 1, SweepLevelDbfs: -6.0,
                 LowFrequencyHz: 20.0, HighFrequencyHz: 20_000.0,
                 Name: $"{channelId} {Point}", ChannelId: channelId, PointId: Point, RoundId: Round, Kind: kind),
             CancellationToken.None);

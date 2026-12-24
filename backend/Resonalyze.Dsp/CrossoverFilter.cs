@@ -55,6 +55,32 @@ public static class CrossoverFilter
         _ => [6, 12, 18, 24, 30, 36, 42, 48]
     };
 
+    /// <summary>
+    /// The highest corner whose every section <see cref="BuildSections"/> realizes where it was asked to: above it a
+    /// section is clamped and the simulated filter is no longer the dialled one. A Bessel section sits above its corner by
+    /// the prototype's scale factor, so its limit is lower. High-pass and low-pass share the low-pass limit, the
+    /// stricter of the two.
+    /// </summary>
+    public static double MaximumRealizableHz(CrossoverFilterFamily family, int slopeDbPerOctave, double sampleRateHz)
+    {
+        double limit = sampleRateHz * BilinearTransform.NyquistFraction;
+        if (family != CrossoverFilterFamily.Bessel)
+        {
+            return limit;
+        }
+
+        ((double Fsf, double Q)[] pairs, double? realFsf) = BesselPrototype(slopeDbPerOctave / 6);
+        double fastest = Math.Max(1.0, realFsf ?? 1.0);
+        foreach ((double fsf, _) in pairs)
+        {
+            fastest = Math.Max(fastest, fsf);
+        }
+
+        return fastest == 1.0
+            ? limit
+            : sampleRateHz / Math.PI * Math.Atan(Math.Tan(Math.PI * BilinearTransform.NyquistFraction) / fastest);
+    }
+
     public static Complex Response(
         CrossoverSpec spec,
         double frequencyHz,

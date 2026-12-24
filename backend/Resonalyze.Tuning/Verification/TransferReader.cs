@@ -64,17 +64,6 @@ public static class TransferReader
         // stays linear in the signal and a sum and its members share one time base. Re-centring the record on its own largest peak would make the time origin a
         // function of the signal: a sum whose peak falls on a different sample than its members' would then be read on a
         // different time base than they were, and T(a·x + b·y) would no longer equal a·T(x) + b·T(y).
-        Complex[]? native = null;
-        double roundoff = 0;
-        if (samples.Length >= 12 && last >= 0)
-        {
-            native = Array.ConvertAll(samples, x => new Complex(x, 0));
-            Fourier.Forward(native, FourierOptions.Matlab);
-            // Stored captures are Float32. Never mask a native bin above the verification floor.
-            double precision = Array.TrueForAll(samples, x => x == (float)x) ? Math.ScaleB(1, -23) : 1e-12;
-            roundoff = Math.Min(Math.Pow(10, VerificationErrorReader.FrameworkFloorDb / 20),
-                native.Max(x => x.Magnitude) * precision);
-        }
         double nyquist = sampleRateHz / 2.0;
         var values = new Complex?[frequenciesHz.Count];
         for (int i = 0; i < frequenciesHz.Count; i++)
@@ -86,23 +75,58 @@ public static class TransferReader
             }
 
             double angle = -Math.Tau * hz / sampleRateHz;
-            if (native != null)
-            {
-                int bin = (int)Math.Floor(hz * samples.Length / sampleRateHz);
-                int start = Math.Clamp(bin - 2, 0, samples.Length / 2 - 5);
-                int k = start;
-                while (k < start + 6 && native[k].Magnitude <= roundoff) k++;
-                if (k == start + 6)
-                {
-                    // A measured zero contributes nothing to a coherent sum. Null would invalidate every other way.
-                    values[i] = Complex.Zero;
-                    continue;
-                }
-            }
+            // No bin is zeroed for having empty native neighbours: that depends on the signal, so a sum and its members
+            // would be cut at different places and stop adding up.
             values[i] = Sample(samples, first, last, angle);
         }
 
         return new PointSpectrum(frequenciesHz, Array.AsReadOnly(values), sampleRateHz);
+    }
+
+    /// <summary>
+    /// Which of <paramref name="frequenciesHz"/> the record holds nothing at: the six native bins around them are all empty
+    /// to the precision of a stored capture, so what <see cref="Read"/> returns there is only the leakage of the rest of the
+    /// record. It is evidence about the capture and never edits the reading, which has to stay linear.
+    /// </summary>
+    /// <param name="impulse">The impulse response.</param>
+    /// <param name="sampleRateHz">Its rate.</param>
+    /// <param name="frequenciesHz">The frequencies to ask about.</param>
+    internal static bool[] EmptyBins(IReadOnlyList<double> impulse, int sampleRateHz, IReadOnlyList<double> frequenciesHz)
+    {
+        var empty = new bool[frequenciesHz.Count];
+        if (impulse.Count < 12)
+        {
+            return empty;
+        }
+
+        Complex[] native = impulse.Select(x => new Complex(x, 0)).ToArray();
+        Fourier.Forward(native, FourierOptions.Matlab);
+
+        // Stored captures are Float32. A native bin above the verification floor is never called empty.
+        double precision = impulse.All(x => x == (float)x) ? Math.ScaleB(1, -23) : 1e-12;
+        double roundoff = Math.Min(
+            Math.Pow(10, VerificationErrorReader.FrameworkFloorDb / 20), native.Max(x => x.Magnitude) * precision);
+        for (int i = 0; i < empty.Length; i++)
+        {
+            int bin = (int)Math.Floor(frequenciesHz[i] * native.Length / sampleRateHz);
+            int start = Math.Clamp(bin - 2, 0, native.Length / 2 - 5);
+            empty[i] = AllBelow(native, start, roundoff);
+        }
+
+        return empty;
+
+        static bool AllBelow(Complex[] native, int start, double limit)
+        {
+            for (int k = start; k < start + 6; k++)
+            {
+                if (native[k].Magnitude > limit)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
     }
 
     /// <summary>

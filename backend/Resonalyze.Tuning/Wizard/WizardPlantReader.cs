@@ -94,6 +94,9 @@ public static class WizardPlantReader
         if (capture.IsMinimumPhase) return new("MINIMUM_PHASE", "A captura de fase mínima não preserva a chegada.");
         if (capture.Quantity?.Contains("MMM", StringComparison.OrdinalIgnoreCase) == true)
             return new("MMM", "A magnitude estatística MMM não preserva a fase.");
+        // The flag stands on its own: a capture can be marked clipped with no verdict, or with one that passed.
+        if (capture.Clipping == true)
+            return new(QualityGates.ClippingCode, "A captura saturou (clipping): o sinal gravado não é o que tocou.");
         var failures = capture.Quality?.Checks.Where(c => c.Status == CheckStatus.Failed).ToArray() ?? [];
         var failed = failures.FirstOrDefault(c =>
             capture.Kind != CaptureKind.VerificationSum || c.Code != QualityGates.DriftCode);

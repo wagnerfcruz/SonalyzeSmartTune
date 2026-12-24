@@ -299,8 +299,20 @@ public sealed class ClinicalTransferLinearityTests
         PointSpectrum read = TransferReader.Read(record, rate, [50.0, 1_000.0, 10_000.0]);
         Assert.NotNull(read.Values[0]);
         Assert.InRange(read.Values[0]!.Value.Magnitude, 0.9, 1.1);
-        Assert.Equal(Complex.Zero, read.Values[1]!.Value);
-        Assert.Equal(Complex.Zero, read.Values[2]!.Value);
+        // Between two empty native bins the transform is small, not exactly zero: it must match the DTFT of the record.
+        foreach (int i in new[] { 1, 2 })
+        {
+            double hz = read.FrequenciesHz[i];
+            Complex expected = Complex.Zero;
+            for (int n = 0; n < length; n++)
+            {
+                int lag = n > length / 2 ? n - length : n;
+                expected += record[n] * Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * lag / rate);
+            }
+
+            Assert.InRange((read.Values[i]!.Value - expected).Magnitude, 0.0, 1e-9);
+            Assert.InRange(expected.Magnitude, 0.0, 0.01);
+        }
     }
 
     [Fact]

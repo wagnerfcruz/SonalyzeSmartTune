@@ -1080,7 +1080,7 @@ public sealed class ClinicalAuditWave1Tests
         }
     }
 
-    private static VerificationInputs BuildVerificationScenario(
+    internal static VerificationInputs BuildVerificationScenario(
         bool includeMbRightPlant,
         bool includeMbRightApplied,
         bool includeSubMbRightSum,

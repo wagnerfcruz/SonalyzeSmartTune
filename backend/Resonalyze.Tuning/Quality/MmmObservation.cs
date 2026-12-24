@@ -62,6 +62,9 @@ public enum MmmCalibrationState
 /// <param name="CreatedUtc">When the observation was taken, in UTC.</param>
 /// <param name="LevelSeries">The level/continuity series of the round, one sample per decided window; null in an
 /// observation stored before the series was kept.</param>
+/// <param name="ValidFrameCountsByBand">How many valid windows each frequency had. A mean of exact silence has no level in
+/// dB and is null like a band nobody measured; this is what tells them apart: above zero, heard as silence; zero, never
+/// measured. Null when unknown, as in an observation stored before it was recorded.</param>
 public sealed record MmmObservation(
     string Id,
     string RoundId,
@@ -86,7 +89,8 @@ public sealed record MmmObservation(
     string? ControlsAfter,
     string? AcquisitionCondition,
     DateTimeOffset CreatedUtc,
-    IReadOnlyList<MmmLevelSample>? LevelSeries = null)
+    IReadOnlyList<MmmLevelSample>? LevelSeries = null,
+    IReadOnlyList<int>? ValidFrameCountsByBand = null)
 {
     /// <summary>The quantity name that marks a statistical MMM magnitude wherever a capture carries one.</summary>
     public const string Quantity = "MMM";
@@ -307,6 +311,8 @@ public static class MmmRoundBuilder
         var meanDb = new double?[bandCount];
         var spreadDb = new double?[bandCount];
         var uncertaintyDb = new double?[bandCount];
+        // Null when the caller did not say how many windows each band had: unknown, never zero.
+        int[]? validFrames = subAverageBandCounts is null ? null : new int[bandCount];
         for (int band = 0; band < bandCount; band++)
         {
             double frequency = frequenciesHz[band];
@@ -359,6 +365,11 @@ public static class MmmRoundBuilder
                 measured++;
             }
 
+            if (validFrames is not null)
+            {
+                validFrames[band] = checked((int)totalWeight);
+            }
+
             if (totalWeight == 0)
             {
                 continue;
@@ -407,7 +418,8 @@ public static class MmmRoundBuilder
             ControlsAfter: controlsAfter,
             AcquisitionCondition: acquisitionCondition,
             CreatedUtc: createdUtc,
-            LevelSeries: levelSeries);
+            LevelSeries: levelSeries,
+            ValidFrameCountsByBand: validFrames);
     }
 
     /// <summary>

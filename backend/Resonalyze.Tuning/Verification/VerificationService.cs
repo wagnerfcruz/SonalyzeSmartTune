@@ -1,5 +1,6 @@
 using System.Numerics;
 using Resonalyze.Tuning.Junctions;
+using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
 using Resonalyze.Tuning.Wizard;
@@ -333,10 +334,65 @@ public static class VerificationService
         var failing = new List<JunctionClass>();
         IReadOnlyList<JunctionClass> crossing = BandsOf(capture.Sum, target.MemberChannelIds, inputs);
         double worst = double.NegativeInfinity;
+        Func<double, bool>[] memberEvidence = target.MemberChannelIds
+            .Select(id => EvidenceOf(plants, chains[id], id, pointId, inputs.Profile)).ToArray();
+        (double sumLowHz, double sumHighHz) = ChannelPlant.DeclaredRange(capture);
+        var uncoveredChannels = new SortedSet<string>(StringComparer.Ordinal);
+        var uncoveredBands = new List<string>();
+        bool sumUncovered = false;
+        bool[] sumEmpty = TransferReader.EmptyBins(impulse, capture.SampleRateHz, measured.FrequenciesHz);
         foreach (JunctionClass junction in crossing)
         {
             (double low, double high) = VerificationTolerances.BandOf(junction);
+
+            // Every bin of the band needs evidence from the measured sum and from each way that still plays there. A band
+            // with a gap has no error to report: whatever the remaining bins say, it was not verified.
+            bool covered = true;
+            int filled = 0;
+            for (int i = 0; i < measured.Count; i++)
+            {
+                double hz = measured.FrequenciesHz[i];
+                if (hz < low || hz > high)
+                {
+                    continue;
+                }
+
+                if (measured.Values[i] is null || hz < sumLowHz || hz > sumHighHz)
+                {
+                    covered = false;
+                    sumUncovered = true;
+                }
+
+                filled += sumEmpty[i] ? 0 : 1;
+                for (int member = 0; member < memberEvidence.Length; member++)
+                {
+                    if (!memberEvidence[member](hz))
+                    {
+                        covered = false;
+                        uncoveredChannels.Add(target.MemberChannelIds[member]);
+                    }
+                }
+            }
+
+            if (!covered)
+            {
+                uncoveredBands.Add($"{PtBr.Number(low, 0)}–{PtBr.Number(high, 0)} Hz");
+                bands.Add(new SumBand(junction.Name, null, null, null, null, 0));
+                continue;
+            }
+
             ErrorReading reading = VerificationErrorReader.Read(predicted.Spectrum, measured, low, high, inputs.FrameworkDb);
+
+            // A sum that declares the band but recorded nothing in it reads only leakage there. That can agree with the
+            // prediction, but it cannot accuse the system of an error: the band is a gap, and it still is not approved.
+            if (!reading.Approved && filled < VerificationTolerances.MinimumBins)
+            {
+                sumUncovered = true;
+                uncoveredBands.Add($"{PtBr.Number(low, 0)}–{PtBr.Number(high, 0)} Hz");
+                bands.Add(new SumBand(junction.Name, null, null, null, null, 0));
+                continue;
+            }
+
             double? error = reading.IsUnreadable ? null : reading.RmsErrorDb;
             bands.Add(new SumBand(
                 junction.Name,
@@ -362,6 +418,25 @@ public static class VerificationService
             }
         }
 
+        if (uncoveredBands.Count > 0)
+        {
+            var gaps = new List<string>(uncoveredChannels.Select(id => $"a captura do canal '{id}'"));
+            if (sumUncovered)
+            {
+                gaps.Add($"a soma medida '{capture.Id}'");
+            }
+
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                target.Key,
+                pointId,
+                VerificationFailureReason.InsufficientCoverage,
+                "INSUFFICIENT_COVERAGE",
+                $"A soma '{target.Key}' não pode ser conferida em {PtBr.List(uncoveredBands)}: não cobre a faixa inteira " +
+                $"{PtBr.List(gaps)}. Meça de novo com a varredura cobrindo essa faixa.",
+                Array.AsReadOnly(uncoveredChannels.ToArray())));
+        }
+
         double? worstError = double.IsNegativeInfinity(worst) ? null : worst;
         if (failing.Count > 0)
         {
@@ -383,6 +458,36 @@ public static class VerificationService
             worstError,
             MeasurementArrival(impulse, capture.SampleRateHz),
             capture.Id);
+    }
+
+    /// <summary>
+    /// Whether a way's own capture says anything at a frequency: it was swept there and its plant could be read. Where the
+    /// applied chain already holds the way under the de-embedder's floor, a missing reading is its legitimate stopband and
+    /// not a gap.
+    /// </summary>
+    private static Func<double, bool> EvidenceOf(
+        IReadOnlyList<ChannelPlant> plants, ChannelChain chain, string channelId, string pointId, DeviceProfile profile)
+    {
+        ChannelPlant plant = plants.First(candidate =>
+            string.Equals(candidate.ChannelId, channelId, StringComparison.Ordinal) &&
+            string.Equals(candidate.PointId, pointId, StringComparison.Ordinal));
+        var readable = new HashSet<double>();
+        for (int i = 0; i < plant.Spectrum.Count; i++)
+        {
+            double hz = plant.Spectrum.FrequenciesHz[i];
+            if (plant.Spectrum.Values[i] is not null && hz >= plant.LowHz && hz <= plant.HighHz)
+            {
+                readable.Add(hz);
+            }
+        }
+
+        Func<double, Complex> response = ChainSimulator.Response(
+            chain,
+            profile.Grid.ProcessorSampleRateHz,
+            ChainSimulator.VerifiedLawFor(profile) ?? ChainSimulator.LawFor(profile),
+            ChainSimulator.BesselCornerScaleOf(profile));
+        double floor = Math.Pow(10.0, ChainDeembedder.FloorDb / 20.0);
+        return hz => readable.Contains(hz) || response(hz).Magnitude < floor;
     }
 
     /// <summary>The structured reason a refused capture's own code stands for.</summary>

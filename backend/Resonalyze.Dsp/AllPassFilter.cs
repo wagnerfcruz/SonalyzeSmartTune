@@ -22,6 +22,9 @@ public sealed record AllPassSpec(
 
 public static class AllPassFilter
 {
+    /// <summary>The highest corner this section realizes where it is dialled, as a fraction of the processor rate.</summary>
+    public const double MaximumFrequencyFraction = BilinearTransform.NyquistFraction;
+
     public static Complex Response(
         AllPassSpec spec,
         double frequencyHz,

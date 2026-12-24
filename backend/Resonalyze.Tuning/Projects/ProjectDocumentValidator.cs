@@ -727,7 +727,25 @@ internal static class ProjectDocumentValidator
 
         return SameLength(observation.MeanDb, count, $"{path}.meanDb")
             ?? SameLength(observation.SpreadDb, count, $"{path}.spreadDb")
-            ?? SameLength(observation.UncertaintyDb, count, $"{path}.uncertaintyDb");
+            ?? SameLength(observation.UncertaintyDb, count, $"{path}.uncertaintyDb")
+            ?? BandCounts(observation.ValidFrameCountsByBand, count, $"{path}.validFrameCountsByBand");
+    }
+
+    // Absent in a project saved before the counts were recorded.
+    private static string? BandCounts(IReadOnlyList<int>? counts, int count, string path)
+    {
+        if (counts is null)
+        {
+            return null;
+        }
+
+        if (counts.Count != count)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture, $"o valor de {path} precisa ter {count} pontos, um por frequência da grade");
+        }
+
+        return counts.Any(value => value < 0) ? $"os valores de {path} precisam ser zero ou maiores" : null;
     }
 
     private static string? SameLength(IReadOnlyList<double?>? values, int count, string path) =>

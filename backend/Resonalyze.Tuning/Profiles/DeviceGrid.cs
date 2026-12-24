@@ -236,7 +236,7 @@ public sealed class DeviceGrid
     }
 
     /// <summary>Accepted with the frequency on the grid when the family and slope are on the device's list and the
-    /// corner lands above 0 Hz and below half the processor rate; rejected with the reason otherwise.</summary>
+    /// corner lands above 0 Hz and where the processor can realize it; rejected with the reason otherwise.</summary>
     public GridResult<FilterSetting> CheckFilter(FilterSetting filter)
     {
         ArgumentNullException.ThrowIfNull(filter);
@@ -263,13 +263,15 @@ public sealed class DeviceGrid
         }
 
         double frequencyHz = double.IsFinite(filter.FrequencyHz) ? QuantizeFrequencyHz(filter.FrequencyHz) : double.NaN;
-        if (!(frequencyHz > 0 && frequencyHz < NyquistHz))
+        double maximumHz = CrossoverFilter.MaximumRealizableHz(
+            filter.Family, filter.SlopeDbPerOctave, ProcessorSampleRateHz);
+        if (!(frequencyHz > 0 && frequencyHz <= maximumHz))
         {
             return GridResult.Rejected(
                 filter,
                 "FILTER_FREQUENCY_OUT_OF_RANGE",
-                $"A frequência do filtro precisa ficar acima de 0 Hz e abaixo de {PtBr.Number(NyquistHz)} Hz, " +
-                "a metade da taxa interna do DSP.");
+                $"A frequência do filtro precisa ficar acima de 0 Hz e até {PtBr.Number(maximumHz)} Hz, " +
+                "o maior corte que este filtro realiza na taxa interna do DSP.");
         }
 
         return GridResult.Accepted(filter with { FrequencyHz = frequencyHz });

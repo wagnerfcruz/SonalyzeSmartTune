@@ -749,6 +749,15 @@ public static class DspExporter
                 $"'{version.Id}' que está sendo exportada.");
         }
 
+        // The id names the version; only the fingerprint says its content is still the one that was accepted.
+        if (!string.Equals(revision.Fingerprint, RefinementFingerprint.Of(version.Channels), StringComparison.Ordinal))
+        {
+            throw new DspExportRefusal(
+                DspExportCodes.NoRevisionCode,
+                $"O conteúdo da versão '{version.Id}' não é o que a revisão '{revision.RevisionId}' aceitou: " +
+                "confira os ajustes e aceite a revisão de novo antes de exportar.");
+        }
+
         return revision;
     }
 
@@ -817,8 +826,8 @@ public static class DspExporter
             throw new DspExportRefusal(DspExportCodes.OffGridCode, gain.Message!);
         }
 
-        ValidateCrossoverFilter(channel.HighPass, "high-pass", grid, channelId);
-        ValidateCrossoverFilter(channel.LowPass, "low-pass", grid, channelId);
+        ValidateCrossoverFilter(channel.HighPass, "high-pass", profile, channelId);
+        ValidateCrossoverFilter(channel.LowPass, "low-pass", profile, channelId);
 
         ResolvedDriverFs resolvedFs = DriverProtection.ResolveFs(setup, envelopeMap);
         if (channel.HighPass is null && !confirmMissingHighPass &&
@@ -885,7 +894,8 @@ public static class DspExporter
             }
 
             if ((allPass.Order != 1 && allPass.Order != 2) ||
-                !double.IsFinite(allPass.FrequencyHz) || allPass.FrequencyHz <= 0.0 || allPass.FrequencyHz >= grid.NyquistHz ||
+                !double.IsFinite(allPass.FrequencyHz) || allPass.FrequencyHz <= 0.0 ||
+                allPass.FrequencyHz > grid.ProcessorSampleRateHz * AllPassFilter.MaximumFrequencyFraction ||
                 (allPass.Order == 2 && (!double.IsFinite(allPass.Q) || allPass.Q <= 0.0)))
             {
                 throw new DspExportRefusal(
@@ -895,17 +905,30 @@ public static class DspExporter
         }
     }
 
-    private static void ValidateCrossoverFilter(FilterSetting? filter, string label, DeviceGrid grid, string channelId)
+    private static void ValidateCrossoverFilter(
+        FilterSetting? filter, string label, DeviceProfile profile, string channelId)
     {
         if (filter is null)
         {
             return;
         }
 
+        DeviceGrid grid = profile.Grid;
         GridResult<FilterSetting> checkedFilter = grid.CheckFilter(filter);
         if (!checkedFilter.IsAccepted)
         {
             throw new DspExportRefusal(DspExportCodes.OffGridCode, checkedFilter.Message!);
+        }
+
+        // A device that places its Bessel corner elsewhere is simulated at the scaled corner, so that one must fit too.
+        double maximumHz = CrossoverFilter.MaximumRealizableHz(
+            filter.Family, filter.SlopeDbPerOctave, grid.ProcessorSampleRateHz);
+        if (ChainSimulator.ScaledCorner(filter, ChainSimulator.BesselCornerScaleOf(profile)) > maximumHz)
+        {
+            throw new DspExportRefusal(
+                DspExportCodes.OffGridCode,
+                $"O {label} de {PtBr.Number(filter.FrequencyHz)} Hz do canal '{channelId}' passa do maior corte que este " +
+                $"filtro realiza no DSP ({PtBr.Number(maximumHz)} Hz).");
         }
 
         double quantizedHz = checkedFilter.Value.FrequencyHz;
