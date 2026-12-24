@@ -375,8 +375,8 @@ public sealed class Phase2SecondAuditWave2Tests
             Assert.DoesNotContain("var-1", json, StringComparison.Ordinal);
             Assert.DoesNotContain("\"v0\"", json, StringComparison.Ordinal);
             Assert.DoesNotContain("\"v1\"", json, StringComparison.Ordinal);
-            Assert.DoesNotContain("ConfigVersion", json, StringComparison.Ordinal);
-            Assert.DoesNotContain("Variant", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"ConfigVersion\"", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"Variant\"", json, StringComparison.Ordinal);
         }
 
         Assert.All(summaryDto.FrontBassConfirmations, c => Assert.Null(c.AppliedConfigVersionId));

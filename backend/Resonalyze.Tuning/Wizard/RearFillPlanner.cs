@@ -1,4 +1,5 @@
 using Resonalyze.Dsp;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -8,7 +9,8 @@ namespace Resonalyze.Tuning.Wizard;
 /// <summary>What one rear channel is asked to follow (Req. 17.2).</summary>
 /// <param name="ChannelId">The rear channel's id.</param>
 /// <param name="ArrivalMs">Its own acoustic arrival at the listening point, in ms.</param>
-public sealed record RearArrival(string ChannelId, double ArrivalMs);
+/// <param name="FsHz">Its driver's resonance, in Hz; null when nobody stated it, and then there is no floor.</param>
+public sealed record RearArrival(string ChannelId, double ArrivalMs, double? FsHz = null);
 
 /// <summary>The knobs of the rear fill, all of them the design's numbers (Req. 17.2).</summary>
 /// <param name="OffsetMs">How far after the front the rear must arrive: 15 ms by default.</param>
@@ -88,7 +90,10 @@ public static class RearFillPlanner
         var warnings = new List<WizardMessage>();
         foreach (RearArrival rear in ordered)
         {
-            RearChannelPlan plan = PlanOne(frontArrivalMs, rear, gain.Value - frontLevelDb, highPass.Value, grid, options)
+            if (SafeHighPass(highPass.Value, rear.FsHz, grid) is not { } safeHighPass)
+                return Unavailable("REAR_FILTER_UNAVAILABLE",
+                    $"A grade não oferece um passa-altas que proteja o traseiro '{rear.ChannelId}'.");
+            RearChannelPlan plan = PlanOne(frontArrivalMs, rear, gain.Value - frontLevelDb, safeHighPass, grid, options)
                 with { AbsoluteGainDb = gain.Value };
             channels.Add(plan);
 
@@ -147,6 +152,17 @@ public static class RearFillPlanner
             effectiveOffsetMs,
             capped,
             invades);
+    }
+
+    // The design's high-pass, its corner raised to the first grid step at or above the driver's own floor.
+    private static FilterSetting? SafeHighPass(FilterSetting highPass, double? fsHz, DeviceGrid grid)
+    {
+        if (DriverProtection.IsSafeHighPass(highPass, fsHz)) return highPass;
+        double floor = DriverProtection.MinSafeHighPassHz(fsHz, highPass.SlopeDbPerOctave)!.Value;
+        double corner = grid.QuantizeFrequencyHz(floor);
+        if (corner < floor - 1e-9) corner += grid.CrossoverFrequencyStepHz;
+        var raised = highPass with { FrequencyHz = corner };
+        return DriverProtection.IsSafeQuantizedHighPass(raised, grid, fsHz) ? grid.CheckFilter(raised).Value : null;
     }
 
     private static RearFillReport Unavailable(string code, string reason) =>

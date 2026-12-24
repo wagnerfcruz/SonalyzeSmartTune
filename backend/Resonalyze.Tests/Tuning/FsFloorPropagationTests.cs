@@ -97,7 +97,8 @@ public class FsFloorPropagationTests
             Array.Empty<CaptureDocument>());
 
         Assert.NotNull(inputs.FsHzByChannel);
-        Assert.Equal(28.0, inputs.FsHzByChannel!["sub"]);
+        // The subwoofer follows its subsonic policy, never the Fs multiples (N01).
+        Assert.False(inputs.FsHzByChannel!.ContainsKey("sub"));
         Assert.Equal(60.0, inputs.FsHzByChannel["midbass-l"]);
         Assert.Equal(50.0, inputs.FsHzByChannel["midbass-r"]);
 

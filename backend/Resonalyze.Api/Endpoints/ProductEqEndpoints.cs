@@ -10,6 +10,7 @@ using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Quality;
+using Resonalyze.Tuning.Refinement;
 
 namespace Resonalyze.Api.Endpoints;
 
@@ -104,9 +105,13 @@ public sealed record ProductEqPairDto(
 /// </summary>
 /// <param name="Slots">The slots to dial, exactly as the user typed them.</param>
 /// <param name="DeclarationSource">Where the edit came from; "manual" when null.</param>
+/// <param name="ExpectedConfigVersionId">Optional base configuration version id to detect concurrent edits (N02).</param>
+/// <param name="ExpectedEnvelopeMapRevision">Optional envelope map revision to detect stale envelope assumptions (N02).</param>
 public sealed record ProductEqEditRequest(
     IReadOnlyList<ProductEqSlotEdit>? Slots = null,
-    string? DeclarationSource = null);
+    string? DeclarationSource = null,
+    string? ExpectedConfigVersionId = null,
+    string? ExpectedEnvelopeMapRevision = null);
 
 /// <summary>One slot of a manual edit (T22.4).</summary>
 /// <param name="Slot">The device slot, from 1.</param>
@@ -128,11 +133,16 @@ public sealed record ProductEqSlotEdit(
 /// <param name="State">"Unknown", "ConfirmedEmpty" or "Known".</param>
 /// <param name="Slots">The slots, in device order.</param>
 /// <param name="TotalEqDb">The whole cascade, as <c>[Hz, dB]</c> pairs, so the edit is shown as it sounds.</param>
+/// <param name="ConfigVersionId">The version the edit was recorded as.</param>
+/// <param name="JunctionsToReverify">The junctions whose phase or level this edit moves. The user's delays are kept as
+/// dialled, so these need a new alignment check (N05).</param>
 public sealed record ProductEqBankDto(
     string ChannelId,
     string State,
     IReadOnlyList<ProductEqBandDto> Slots,
-    List<double?[]> TotalEqDb);
+    List<double?[]> TotalEqDb,
+    string? ConfigVersionId = null,
+    IReadOnlyList<string>? JunctionsToReverify = null);
 
 /// <summary>
 /// The product EQ's HTTP surface (T22.4): the Auto EQ's review of one channel or a pair, and the manual edit of a
@@ -367,46 +377,64 @@ public static class ProductEqEndpoints
                 StatusCodes.Status400BadRequest, "Banco inválido", InvalidBankCode, bankProblem);
         }
 
-        // Enforce the channel's operational envelope (T20/T22) before persisting any manual edit: a manual boost
-        // above BoostCeilingDb or a bank cascade exceeding the ceiling must never bypass driver protection.
+        // Validate operational envelope and base version atomically under the session gate (N02) so concurrent edits
+        // or envelope updates never bypass boost protection or leave orphan configuration versions behind.
         IReadOnlyList<double> grid = DisplayGrid(capabilities);
-        OperationalEnvelope? envelope = EnvelopeOf(snapshot);
-        if (envelope?.Channel(channelId) is { MaxGainCeilingDb: { IsKnown: true, Value: { } statedCeiling } } &&
-            double.IsFinite(statedCeiling))
-        {
-            double ceiling = capabilities.QuantizedBoostCeilingDb(capabilities.BoostCeilingDb(envelope, channelId));
-            foreach (DeclaredPeqSlot slot in bank.Slots)
+        IReadOnlyList<ChannelConfig> before = [];
+        PeqBankEditOutcome outcome = state.UpdateChannelPeqBank(
+            channelId,
+            bank,
+            expectedConfigVersionId: request.ExpectedConfigVersionId,
+            expectedEnvelopeMapRevision: request.ExpectedEnvelopeMapRevision,
+            validateUnderLock: liveSnapshot =>
             {
-                if (!slot.Bypassed && slot.GainDb > ceiling + 1e-6)
+                before = liveSnapshot.ConfigVersions[^1].Channels;
+                OperationalEnvelope? envelope = EnvelopeOf(liveSnapshot);
+                if (envelope?.Channel(channelId) is { MaxGainCeilingDb: { IsKnown: true, Value: { } statedCeiling } } &&
+                    double.IsFinite(statedCeiling))
                 {
-                    return ApiProblems.Create(
-                        StatusCodes.Status400BadRequest, "Ganho acima do envelope", InvalidBankCode,
-                        $"O ganho de {PtBr.Number(slot.GainDb, 2)} dB do slot {slot.Slot} no canal '{channelId}' " +
-                        $"ultrapassa o teto de proteção de {PtBr.Number(ceiling, 2)} dB do envelope operacional.");
+                    ProductEqCapabilities liveCapabilities = ProductEqCapabilities.FromProfile(liveSnapshot.Profile);
+                    IReadOnlyList<double> liveGrid = DisplayGrid(liveCapabilities);
+                    double ceiling = liveCapabilities.QuantizedBoostCeilingDb(
+                        liveCapabilities.BoostCeilingDb(envelope, channelId));
+
+                    foreach (DeclaredPeqSlot slot in bank.Slots)
+                    {
+                        if (!slot.Bypassed && slot.GainDb > ceiling + 1e-6)
+                        {
+                            return (
+                                "Ganho acima do envelope",
+                                InvalidBankCode,
+                                $"O ganho de {PtBr.Number(slot.GainDb, 2)} dB do slot {slot.Slot} no canal '{channelId}' " +
+                                $"ultrapassa o teto de proteção de {PtBr.Number(ceiling, 2)} dB do envelope operacional.");
+                        }
+                    }
+
+                    IReadOnlyList<double> checkGrid = EnvelopeCheckGrid(liveGrid, bank, liveCapabilities);
+                    double peakCascade = PeakCascadeDb(bank, checkGrid, liveCapabilities);
+                    if (peakCascade > ceiling + 1e-6)
+                    {
+                        return (
+                            "Cascata acima do envelope",
+                            InvalidBankCode,
+                            $"A cascata do banco no canal '{channelId}' atinge {PtBr.Number(peakCascade, 2)} dB e " +
+                            $"ultrapassa o teto de proteção de {PtBr.Number(ceiling, 2)} dB do envelope operacional.");
+                    }
                 }
-            }
 
-            IReadOnlyList<double> checkGrid = EnvelopeCheckGrid(grid, bank, capabilities);
-            double peakCascade = PeakCascadeDb(bank, checkGrid, capabilities);
-            if (peakCascade > ceiling + 1e-6)
-            {
-                return ApiProblems.Create(
-                    StatusCodes.Status400BadRequest, "Cascata acima do envelope", InvalidBankCode,
-                    $"A cascata do banco no canal '{channelId}' atinge {PtBr.Number(peakCascade, 2)} dB e " +
-                    $"ultrapassa o teto de proteção de {PtBr.Number(ceiling, 2)} dB do envelope operacional.");
-            }
-        }
+                return null;
+            });
 
-        // The bank is RECORDED on the project's current version: a route that only answered 200 would discard the edit
-        // the user just made, and the next read would show the old bank again.
-        ConfigVersion? recorded = state.SetChannelPeqBank(channelId, bank);
-        if (recorded is null)
+        if (outcome.Status != PeqBankEditStatus.Updated)
         {
+            int statusCode = outcome.Status == PeqBankEditStatus.ValidationRejected
+                ? StatusCodes.Status400BadRequest
+                : StatusCodes.Status409Conflict;
             return ApiProblems.Create(
-                StatusCodes.Status409Conflict, "Sem configuração para editar", InvalidBankCode,
-                snapshot.CurrentConfigVersion is null
-                    ? "O projeto ainda não tem uma versão de configuração; crie a configuração inicial antes de editar o PEQ."
-                    : $"A versão atual do projeto não tem o canal '{channelId}'.");
+                statusCode,
+                outcome.ErrorTitle ?? "Edição de PEQ recusada",
+                outcome.ErrorCode ?? InvalidBankCode,
+                outcome.ErrorDetail ?? "Não foi possível gravar o banco PEQ.");
         }
 
         return TypedResults.Json(
@@ -414,7 +442,10 @@ public static class ProductEqEndpoints
                 channelId,
                 bank.State.ToString(),
                 ToBandDtos(bank, grid, capabilities),
-                ToPairs(grid, CascadeDb(bank, grid, capabilities.ProcessorSampleRateHz))),
+                ToPairs(grid, CascadeDb(bank, grid, capabilities.ProcessorSampleRateHz)),
+                outcome.CurrentConfigVersionId,
+                PostEqRealignment.Impacts(profile, state.GetSnapshot().Car, before, outcome.Version!.Channels)
+                    .Select(impact => impact.Junction.Name).ToArray()),
             Json,
             statusCode: StatusCodes.Status200OK);
     }

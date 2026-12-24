@@ -195,6 +195,23 @@ public sealed class UnverifiedLaw : IPhaseRotationLaw
 /// an unverified unit is assumed to do.</summary>
 public static class PhaseRotationLaws
 {
+    // Only the constant law can rotate without a physical section. A fixed reference
+    // belongs to the device and does not require a crossover on the channel.
+    internal static AllPassSpec? ResolveSection(
+        IPhaseRotationLaw law, double degrees, double referenceHz, int processorRate)
+    {
+        if (degrees == 0.0) return null;
+        if (!double.IsFinite(degrees) || degrees < 0)
+            throw new ArgumentOutOfRangeException(nameof(degrees));
+        if (law is ConstantLaw) return null;
+        if (law is FixedReferenceLaw fixedLaw) referenceHz = fixedLaw.FixedReferenceHz;
+        if (!double.IsFinite(referenceHz) || referenceHz <= 0)
+            throw new ArgumentOutOfRangeException(nameof(referenceHz));
+
+        return law.Realize(degrees, referenceHz, processorRate)
+            ?? throw new ArgumentException("A lei do perfil não realiza a rotação solicitada.", nameof(degrees));
+    }
+
     /// <summary>
     /// A stable string naming the rotation law a capture was realized with, from the law's OWN PARAMETERS: two verified
     /// laws with different order, Q or reference are different revisions, and a capture compensated with one must not be

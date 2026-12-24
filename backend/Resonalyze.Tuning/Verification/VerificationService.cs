@@ -38,32 +38,60 @@ public static class VerificationService
     {
         ArgumentNullException.ThrowIfNull(inputs);
 
-        var refusals = new List<CaptureIssue>();
-        IReadOnlyList<ChannelPlant> plants = SumPredictor.Plants(inputs, refusals);
+        var plantIssues = new List<CaptureIssue>();
+        IReadOnlyList<ChannelPlant> plants = SumPredictor.Plants(inputs, plantIssues);
+        IReadOnlyList<CaptureDocument> requestedCaptures = SumCaptures(inputs);
 
         var sums = new List<SumComparison>();
+        var sumRefusals = new List<VerificationRefusal>();
         var causeTargets = new List<CauseTarget>();
-        foreach (CaptureDocument capture in SumCaptures(inputs))
+        foreach (CaptureDocument capture in requestedCaptures)
         {
-            SumComparison? comparison = Compare(inputs, plants, capture, causeTargets);
+            SumComparison? comparison = Compare(inputs, plants, plantIssues, capture, causeTargets, sumRefusals);
             if (comparison is not null)
             {
                 sums.Add(comparison);
             }
         }
 
+        foreach (string id in (inputs.TargetSumIds ?? []).Distinct(StringComparer.Ordinal))
+        {
+            if (!requestedCaptures.Any(capture => string.Equals(capture.Id, id, StringComparison.Ordinal)))
+            {
+                sumRefusals.Add(new VerificationRefusal(
+                    id, Key: null, PointId: null, VerificationFailureReason.UnknownMeasurement, "UNKNOWN_MEASUREMENT",
+                    $"A rodada não tem a soma de verificação '{id}'."));
+            }
+        }
+
         var ordered = Array.AsReadOnly(sums.OrderBy(sum => sum.Key, StringComparer.Ordinal).ToArray());
-        bool passed = ordered.Count > 0 && ordered.All(sum => sum.MagnitudePassed);
-        IReadOnlyList<CauseHypothesis> causes = passed
+        var orderedRefusals = Array.AsReadOnly(sumRefusals
+            .OrderBy(refusal => refusal.MeasurementId, StringComparer.Ordinal)
+            .ThenBy(refusal => refusal.Key, StringComparer.Ordinal)
+            .ToArray());
+
+        bool passed = requestedCaptures.Count > 0 &&
+            orderedRefusals.Count == 0 &&
+            ordered.Count == requestedCaptures.Count &&
+            ordered.All(sum => sum.MagnitudePassed);
+
+        IReadOnlyList<CauseHypothesis> causes = passed || causeTargets.Count == 0
             ? Array.Empty<CauseHypothesis>()
             : CauseSearch.Search(inputs, plants, causeTargets);
 
-        return new VerificationReport(passed, inputs.Context, ordered, causes, VariantLeveler.Level(inputs, plants));
+        return new VerificationReport(
+            passed,
+            inputs.Context,
+            ordered,
+            causes,
+            VariantLeveler.Level(inputs, plants),
+            orderedRefusals);
     }
 
     /// <summary>
     /// The verification sums the user asked for: the ones named in <see cref="VerificationInputs.TargetSumIds"/>, or every
-    /// verification sum of the round when none was named. Only the round's own captures are read.
+    /// verification sum of the round when none was named. Only the round's own captures are read. A sum measured again at the
+    /// same point replaces the earlier one, unless the user named the earlier one by id.
     /// </summary>
     /// <param name="inputs">The round and the captures.</param>
     /// <exception cref="ArgumentNullException"><paramref name="inputs"/> is null.</exception>
@@ -75,14 +103,32 @@ public static class VerificationService
             ? new HashSet<string>(ids, StringComparer.Ordinal)
             : null;
 
-        return Array.AsReadOnly(inputs.Captures
+        IEnumerable<CaptureDocument> sums = inputs.Captures
             .Where(capture => string.Equals(capture.RoundId, inputs.Context.RoundId, StringComparison.Ordinal))
-            .Where(capture => capture.Kind == CaptureKind.VerificationSum ||
-                              (requested is not null && requested.Contains(capture.Id)))
-            .Where(capture => requested is null || requested.Contains(capture.Id))
-            .OrderBy(capture => capture.Id, StringComparer.Ordinal)
-            .ToArray());
+            .Where(capture => requested?.Contains(capture.Id) ?? capture.Kind == CaptureKind.VerificationSum);
+        if (requested is null)
+        {
+            sums = sums
+                .GroupBy(capture => SumIdentity(capture, inputs))
+                .Select(group => group
+                    .OrderBy(capture => capture.CreatedUtc)
+                    .ThenBy(capture => capture.Id, StringComparer.Ordinal)
+                    .Last());
+        }
+
+        return Array.AsReadOnly(sums.OrderBy(capture => capture.Id, StringComparer.Ordinal).ToArray());
     }
+
+    /// <summary>What a sum measured and where; a sum that names neither clearly is only ever itself.</summary>
+    private static (string Target, string PointId) SumIdentity(CaptureDocument capture, VerificationInputs inputs) =>
+        SumTarget.TryResolve(capture.Sum, capture.GroupId, capture.MemberChannelIds, inputs.Project.Car, out SumTarget target) &&
+        TryPoint(capture, out string pointId)
+            ? (target.Key, pointId)
+            : (string.Empty, capture.Id);
+
+    private static bool TryPoint(CaptureDocument capture, out string pointId) =>
+        WizardPoints.TryCanonical(capture.PointId, capture.ChannelId, out pointId) ||
+        WizardPoints.TryCanonical(capture.PointId, out pointId);
 
     /// <summary>The junction bands a sum is compared in, by its kind; resolved from its members for a sum named by id.</summary>
     /// <param name="sum">The sum's kind; null for a channel or group.</param>
@@ -128,42 +174,159 @@ public static class VerificationService
 
     /// <summary>
     /// Compares one measured sum with its prediction at the same point and records what a cause search needs to score a later
-    /// change against it. Null when the sum's target cannot be resolved or the prediction has no member to build from.
+    /// change against it. Records an explicit <see cref="VerificationRefusal"/> whenever the sum cannot be resolved or predicted.
     /// </summary>
     private static SumComparison? Compare(
         VerificationInputs inputs,
         IReadOnlyList<ChannelPlant> plants,
+        IReadOnlyList<CaptureIssue> plantIssues,
         CaptureDocument capture,
-        ICollection<CauseTarget> causeTargets)
+        ICollection<CauseTarget> causeTargets,
+        ICollection<VerificationRefusal> refusals)
     {
         if (!SumTarget.TryResolve(capture.Sum, capture.GroupId, capture.MemberChannelIds, inputs.Project.Car, out SumTarget target))
         {
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                Key: null,
+                PointId: capture.PointId,
+                VerificationFailureReason.UnresolvedTarget,
+                "UNRESOLVED_TARGET",
+                $"A soma de verificação '{capture.Id}' não tem alvo ou canais membros válidos para comparação."));
             return null;
         }
 
-        string pointId;
-        if (!WizardPoints.TryCanonical(capture.PointId, capture.ChannelId, out pointId) &&
-            !WizardPoints.TryCanonical(capture.PointId, out pointId))
+        if (!TryPoint(capture, out string pointId))
         {
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                target.Key,
+                capture.PointId,
+                VerificationFailureReason.InvalidPoint,
+                "INVALID_POINT",
+                $"A soma de verificação '{capture.Id}' não informa um ponto de microfone canônico válido."));
             return null;
         }
 
         var chains = new Dictionary<string, ChannelChain>(StringComparer.Ordinal);
+        var missingApplied = new List<string>();
         foreach (string channelId in target.MemberChannelIds)
         {
             if (inputs.AppliedConfig(channelId) is { } applied)
             {
                 chains[channelId] = SumPredictor.ChainOf(applied, inputs.Profile, inputs.RoleOf(channelId));
             }
+            else
+            {
+                missingApplied.Add(channelId);
+            }
+        }
+
+        if (missingApplied.Count > 0)
+        {
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                target.Key,
+                pointId,
+                VerificationFailureReason.MissingAppliedConfig,
+                "MISSING_APPLIED_CONFIG",
+                $"A configuração aplicada não contém todos os canais membros da soma '{target.Key}': " +
+                $"{string.Join(", ", missingApplied)}.",
+                Array.AsReadOnly(missingApplied.ToArray())));
+            return null;
+        }
+
+        // An unknown EQ bank or filter set simulates as if it were flat, so the sum would be judged against a chain nobody
+        // declared the DSP to be running.
+        string[] undeclared = target.MemberChannelIds
+            .Where(id => !SumPredictor.IsChainDeclared(inputs.AppliedConfig(id)!))
+            .ToArray();
+        if (undeclared.Length > 0)
+        {
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                target.Key,
+                pointId,
+                VerificationFailureReason.IndeterminateChain,
+                "APPLIED_CHAIN_UNKNOWN",
+                $"A configuração aplicada não declara os filtros ou a equalização de {string.Join(", ", undeclared)}: " +
+                $"a soma '{target.Key}' não pode ser prevista. Declare-os, mesmo que não haja nenhum."));
+            return null;
+        }
+
+        if (ChainSimulator.VerifiedLawFor(inputs.Profile) is null &&
+            target.MemberChannelIds.Any(id => ChainSimulator.DialsRotation(chains[id])))
+        {
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                target.Key,
+                pointId,
+                VerificationFailureReason.MismatchedRotationLaw,
+                "UNVERIFIED_ROTATION_LAW",
+                $"A soma '{target.Key}' aplica rotação de fase sem lei de rotação verificada para este perfil."));
+            return null;
+        }
+
+        var missingPlants = new List<string>();
+        foreach (string channelId in target.MemberChannelIds)
+        {
+            bool hasPlant = plants.Any(candidate =>
+                string.Equals(candidate.ChannelId, channelId, StringComparison.Ordinal) &&
+                string.Equals(candidate.PointId, pointId, StringComparison.Ordinal));
+            if (!hasPlant)
+            {
+                missingPlants.Add(channelId);
+            }
+        }
+
+        if (missingPlants.Count > 0)
+        {
+            (VerificationFailureReason reason, string code, string message) =
+                ClassifyMissingPlant(plantIssues, target.Key, pointId, missingPlants);
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                target.Key,
+                pointId,
+                reason,
+                code,
+                message,
+                Array.AsReadOnly(missingPlants.ToArray())));
+            return null;
         }
 
         PredictedSum? predicted = SumPredictor.Sum(inputs.Profile, plants, chains, target.MemberChannelIds, pointId);
         if (predicted is null)
         {
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                target.Key,
+                pointId,
+                VerificationFailureReason.MissingPlant,
+                "PREDICTION_UNAVAILABLE",
+                $"A soma prevista para '{target.Key}' no ponto '{pointId}' não pôde ser construída."));
             return null;
         }
 
-        double[] impulse = Float32Base64.DecodeToDoubles(capture.ImpulseFloat32Base64);
+        if (WizardPlantReader.CaptureRefusal(capture) is { } unusable)
+        {
+            refusals.Add(new VerificationRefusal(
+                capture.Id, target.Key, pointId, ReasonOf(unusable.Code), unusable.Code,
+                $"A soma de verificação '{capture.Id}' não pode ser usada: {unusable.Message}"));
+            return null;
+        }
+
+        if (SumPredictor.ReadImpulse(capture) is not { } impulse)
+        {
+            refusals.Add(new VerificationRefusal(
+                capture.Id,
+                target.Key,
+                pointId,
+                VerificationFailureReason.InvalidImpulse,
+                "INVALID_IMPULSE",
+                $"O impulso da soma de verificação '{capture.Id}' é ilegível, vazio, sem sinal, tem amostras não finitas ou taxa de amostragem inválida."));
+            return null;
+        }
+
         PointSpectrum measured = TransferReader.Read(impulse, capture.SampleRateHz, predicted.Spectrum.FrequenciesHz);
 
         var bands = new List<SumBand>();
@@ -220,6 +383,41 @@ public static class VerificationService
             worstError,
             MeasurementArrival(impulse, capture.SampleRateHz),
             capture.Id);
+    }
+
+    /// <summary>The structured reason a refused capture's own code stands for.</summary>
+    private static VerificationFailureReason ReasonOf(string code) => code switch
+    {
+        "LOOPBACK" or "MINIMUM_PHASE" or "MMM" => VerificationFailureReason.UnusableTimeReference,
+        "PEQ_UNKNOWN" or "FILTERS_UNDECLARED" => VerificationFailureReason.IndeterminateChain,
+        "UNVERIFIED_ROTATION" or "ROTATION_UNVERIFIED" or "ROTATION_REVISION_MISMATCH" =>
+            VerificationFailureReason.MismatchedRotationLaw,
+        "INVALID_IMPULSE" => VerificationFailureReason.InvalidImpulse,
+        _ => VerificationFailureReason.FailedQuality
+    };
+
+    private static (VerificationFailureReason Reason, string Code, string Message) ClassifyMissingPlant(
+        IReadOnlyList<CaptureIssue> plantIssues,
+        string sumKey,
+        string pointId,
+        IReadOnlyList<string> missingChannels)
+    {
+        foreach (string channelId in missingChannels)
+        {
+            CaptureIssue? issue = plantIssues.FirstOrDefault(candidate =>
+                string.Equals(candidate.ChannelId, channelId, StringComparison.Ordinal) &&
+                string.Equals(candidate.PointId, pointId, StringComparison.Ordinal));
+            if (issue is not null)
+            {
+                return (ReasonOf(issue.Code), issue.Code, $"Canal '{channelId}' no ponto '{pointId}': {issue.Reason}");
+            }
+        }
+
+        return (
+            VerificationFailureReason.MissingPlant,
+            "MISSING_PLANT",
+            $"Falta planta individual no ponto '{pointId}' para os canais da soma '{sumKey}': " +
+            $"{string.Join(", ", missingChannels)}.");
     }
 
     /// <summary>

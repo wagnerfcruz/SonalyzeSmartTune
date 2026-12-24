@@ -356,7 +356,8 @@ public static class EnvelopeEndpoints
                 new[] { junction.LowPassBounds.Lo, junction.LowPassBounds.Hi },
                 new[] { junction.HighPassBounds.Lo, junction.HighPassBounds.Hi },
                 junction.ThdWarnPercent,
-                FloorsOf(fs, steepest, channels),
+                // A subwoofer follows its subsonic policy, so it has no Fs floor to show.
+                FloorsOf(DriverProtection.ResolveFsByChannel(snapshot.Car, snapshot.EnvelopeMap), steepest, channels),
                 Restrict(fs, channels),
                 ThdCrossings(thd, channels, junction)));
         }
@@ -590,14 +591,13 @@ public static class EnvelopeEndpoints
             request.TestedRangeDb).WithOnsetsFromSteps();
     }
 
-    // Each channel's Fs, read from the project's car setup: the user states it per channel (T20), and a channel that
-    // states none has no floor to enforce.
+    // Each channel's effective Fs, from the car setup and the gain stage map (N01); a channel neither states is left out.
     private static IReadOnlyDictionary<string, double> FsOf(WizardSessionSnapshot snapshot)
     {
         var fs = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (ChannelSetup channel in snapshot.Car.Channels)
         {
-            if (channel.FsHz is { } value && value > 0.0 && double.IsFinite(value))
+            if (DriverProtection.ResolveFs(channel, snapshot.EnvelopeMap).EffectiveFsHz is { } value)
             {
                 fs[channel.ChannelId] = value;
             }

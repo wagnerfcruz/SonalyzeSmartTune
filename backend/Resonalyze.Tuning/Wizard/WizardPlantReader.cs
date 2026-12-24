@@ -34,6 +34,7 @@ public static class WizardPlantReader
         ICollection<CaptureIssue>? refusals = null)
     {
         var ways = new List<WizardWay>();
+        bool hasMidrange = project.Car.Channels.Any(c => c.Role == ChannelRole.Midrange);
         foreach (var channel in project.Car.Channels.Where(c => roles.Contains(c.Role)).OrderBy(c => c.ChannelId, StringComparer.Ordinal))
         {
             var config = project.ChannelConfigFor(configVersionId, channel.ChannelId);
@@ -58,7 +59,7 @@ public static class WizardPlantReader
                             !impulse.All(double.IsFinite) || !impulse.Any(x => x != 0))
                             throw new FormatException();
                         var complex = Array.ConvertAll(impulse, x => new Complex(x, 0));
-                        var spectra = Classes(channel.Role).ToDictionary(j => j,
+                        var spectra = Classes(channel.Role, hasMidrange).ToDictionary(j => j,
                             j => ReadDivided(complex, capture.SampleRateHz, residual, profile, j));
                         double residualDelayMs = double.IsFinite(residual.DelayMs) ? residual.DelayMs : 0.0;
                         double arrival = VirtualCrossoverAnalysis.FindPeakIndex(complex) * 1000.0 / capture.SampleRateHz - residualDelayMs;
@@ -82,16 +83,30 @@ public static class WizardPlantReader
         return ways;
     }
 
-    public static WizardInputProblem? Refusal(CaptureDocument capture, DeclaredChain residual, DeviceProfile profile)
+    /// <summary>
+    /// Why the capture itself, whatever chain it was measured through, cannot be used where timing matters; null when it can.
+    /// A verification sum ignores the drift check: that gate compares it with a solo capture of one channel, which is a
+    /// different sound, not a repetition.
+    /// </summary>
+    public static WizardInputProblem? CaptureRefusal(CaptureDocument capture)
     {
         if (!capture.HasLoopbackReference) return new("LOOPBACK", "A captura não tem referência de loopback.");
         if (capture.IsMinimumPhase) return new("MINIMUM_PHASE", "A captura de fase mínima não preserva a chegada.");
         if (capture.Quantity?.Contains("MMM", StringComparison.OrdinalIgnoreCase) == true)
             return new("MMM", "A magnitude estatística MMM não preserva a fase.");
-        if (capture.Quality?.Checks.FirstOrDefault(c => c.Status == CheckStatus.Failed) is { } failed)
+        var failures = capture.Quality?.Checks.Where(c => c.Status == CheckStatus.Failed).ToArray() ?? [];
+        var failed = failures.FirstOrDefault(c =>
+            capture.Kind != CaptureKind.VerificationSum || c.Code != QualityGates.DriftCode);
+        if (failed is not null)
             return new(failed.Code, failed.Message);
-        if (capture.Quality?.Overall == CheckStatus.Failed)
+        if (capture.Quality?.Overall == CheckStatus.Failed && failures.Length == 0)
             return new("QUALITY_FAILED", "A captura foi reprovada pelos portões de qualidade.");
+        return null;
+    }
+
+    public static WizardInputProblem? Refusal(CaptureDocument capture, DeclaredChain residual, DeviceProfile profile)
+    {
+        if (CaptureRefusal(capture) is { } problem) return problem;
         if (residual.ResolvedPeqBank.State == PeqDeclarationState.Unknown)
             return new("PEQ_UNKNOWN", $"O banco PEQ do canal '{capture.ChannelId}' não foi declarado.");
         if (residual.RotationDegrees is > 0)
@@ -113,8 +128,10 @@ public static class WizardPlantReader
         return JunctionReader.ReadDivided(impulse, rate, junction, divisor);
     }
 
-    private static JunctionClass[] Classes(ChannelRole role) => role switch
+    private static JunctionClass[] Classes(ChannelRole role, bool hasMidrange) => role switch
     {
+        // Without a midrange the midbass meets the tweeter itself.
+        ChannelRole.Midbass when !hasMidrange => [JunctionClass.Bass, JunctionClass.MidbassMid, JunctionClass.MidTweeter],
         ChannelRole.Midbass => [JunctionClass.Bass, JunctionClass.MidbassMid],
         ChannelRole.Midrange => [JunctionClass.MidbassMid, JunctionClass.MidTweeter],
         ChannelRole.Tweeter => [JunctionClass.MidTweeter],

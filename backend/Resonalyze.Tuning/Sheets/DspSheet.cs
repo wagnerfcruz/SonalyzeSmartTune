@@ -55,6 +55,8 @@ public sealed record SheetContext(
 /// <param name="HighPass">The high-pass; null for none.</param>
 /// <param name="LowPass">The low-pass; null for none.</param>
 /// <param name="GainDb">The output gain, in dB.</param>
+/// <param name="PeqBank">The channel's EQ bank, which the sheet leaves as it is: it travels to the recorded version and is not
+/// written to the files. Null when it is not known.</param>
 public sealed record DspSheetRow(
     string ChannelId,
     string ChannelName,
@@ -65,7 +67,8 @@ public sealed record DspSheetRow(
     AllPassSetting? AllPass,
     FilterSetting? HighPass,
     FilterSetting? LowPass,
-    double GainDb)
+    double GainDb,
+    DeclaredPeqBank? PeqBank = null)
 {
     /// <summary>The polarity as the sheet writes it: 0 or 180.</summary>
     public int PolarityDegrees => Invert ? 180 : 0;

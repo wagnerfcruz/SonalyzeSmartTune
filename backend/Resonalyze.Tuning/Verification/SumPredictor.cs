@@ -34,9 +34,9 @@ public sealed record PredictedSum(PointSpectrum Spectrum);
 public static class SumPredictor
 {
     /// <summary>
-    /// Reads the plant of every channel the verification needs, at every microphone point the round has a raw capture for. A
-    /// capture whose impulse cannot be read is left out and reported in <paramref name="refusals"/>, so a missing plant is
-    /// never a zero.
+    /// Reads the plant of every channel the verification needs, at every microphone point the round has a raw capture for: one
+    /// plant per channel and point, from the NEWEST usable capture. A capture the wizard itself would refuse is left out and
+    /// reported in <paramref name="refusals"/>, newest first, so a missing plant is never a zero.
     /// </summary>
     /// <param name="inputs">The round's captures, car and applied version.</param>
     /// <param name="refusals">The reasons the captures that could not be read were left out, in Portuguese.</param>
@@ -46,37 +46,25 @@ public static class SumPredictor
         ArgumentNullException.ThrowIfNull(inputs);
 
         IReadOnlyList<double> grid = TransferReader.Grid;
-        var plants = new List<ChannelPlant>();
+        var plants = new Dictionary<(string ChannelId, string PointId), ChannelPlant>();
         // The plants come from the ACQUISITION round, never from the verification round: a project that applied a sheet
         // records its sums in a new round with no individual captures in it, and reading the cabin from there would leave
         // the prediction with nothing to simulate.
         foreach (CaptureDocument capture in inputs.Captures
             .Where(capture => string.Equals(capture.RoundId, inputs.PlantRound, StringComparison.Ordinal))
             .Where(capture => capture.Kind == CaptureKind.Acoustic)
-            .OrderBy(capture => capture.ChannelId, StringComparer.Ordinal)
-            .ThenBy(capture => capture.Id, StringComparer.Ordinal))
+            .OrderByDescending(capture => capture.CreatedUtc)
+            .ThenByDescending(capture => capture.Id, StringComparer.Ordinal))
         {
             if (!WizardPoints.TryCanonical(capture.PointId, capture.ChannelId, out string pointId) ||
-                inputs.RoleOf(capture.ChannelId) is null)
+                inputs.RoleOf(capture.ChannelId) is null ||
+                plants.ContainsKey((capture.ChannelId, pointId)))
             {
-                continue;
-            }
-
-            double[] impulse;
-            try
-            {
-                impulse = Float32Base64.DecodeToDoubles(capture.ImpulseFloat32Base64);
-            }
-            catch (FormatException)
-            {
-                refusals?.Add(new CaptureIssue(capture.ChannelId, pointId,
-                    "O impulso da captura não pôde ser lido.", "INVALID_IMPULSE"));
                 continue;
             }
 
             // The plant is divided by the RAW chain the round was measured under, never the applied one: the capture already
             // carries whatever the DSP played, and dividing that out is what leaves a cabin with no chain in it (Req. 11.6).
-            var measured = TransferReader.Read(impulse, capture.SampleRateHz, grid);
             DeclaredChain residual = inputs.Project.ResidualChainFor(
                 inputs.PlantRound, capture.ChannelId, capture.Id, inputs.Captures);
 
@@ -86,7 +74,7 @@ public static class SumPredictor
             // instead of producing that plant (Req. 11.6, 12.7). The check is on the RESIDUAL chain, not on the applied
             // one: a version that dials 0° is still measured through whatever the capture round played.
             if (!residual.IsTransparent && residual.RotationDegrees is { } residualDegrees && residualDegrees > 0.0 &&
-                residual.RotationReferenceHz > 0.0 && ChainSimulator.VerifiedLawFor(inputs.Profile) is null)
+                ChainSimulator.VerifiedLawFor(inputs.Profile) is null)
             {
                 refusals?.Add(new CaptureIssue(capture.ChannelId, pointId,
                     $"A captura foi feita com {PtBr.Number(residualDegrees, 0)}° de rotação de fase em " +
@@ -95,15 +83,56 @@ public static class SumPredictor
                 continue;
             }
 
+            WizardInputProblem? problem = WizardPlantReader.Refusal(capture, residual, inputs.Profile);
+            if (problem is null && inputs.Project.FiltersDeclared(inputs.PlantRound, capture.ChannelId) != true)
+            {
+                problem = new WizardInputProblem(
+                    "FILTERS_UNDECLARED", "Os filtros ativos da via não foram declarados para a rodada.");
+            }
+
+            double[]? impulse = problem is null ? ReadImpulse(capture) : null;
+            if (impulse is null)
+            {
+                refusals?.Add(new CaptureIssue(capture.ChannelId, pointId,
+                    problem?.Message ?? "O impulso da captura não pôde ser lido.", problem?.Code ?? "INVALID_IMPULSE"));
+                continue;
+            }
+
+            var measured = TransferReader.Read(impulse, capture.SampleRateHz, grid);
             PointSpectrum plant = residual.IsTransparent
                 ? measured
                 : Divide(measured, residual, inputs.Profile);
 
-            plants.Add(new ChannelPlant(capture.ChannelId, pointId, plant));
+            plants.Add((capture.ChannelId, pointId), new ChannelPlant(capture.ChannelId, pointId, plant));
         }
 
-        return plants;
+        return plants.Values
+            .OrderBy(plant => plant.ChannelId, StringComparer.Ordinal)
+            .ThenBy(plant => plant.PointId, StringComparer.Ordinal)
+            .ToArray();
     }
+
+    /// <summary>
+    /// The capture's impulse; null when it cannot be decoded, is empty, silent or non-finite, or has no valid sample rate.
+    /// </summary>
+    internal static double[]? ReadImpulse(CaptureDocument capture)
+    {
+        try
+        {
+            double[] impulse = Float32Base64.DecodeToDoubles(capture.ImpulseFloat32Base64);
+            return capture.SampleRateHz > 0 && Array.TrueForAll(impulse, double.IsFinite) && Array.Exists(impulse, x => x != 0.0)
+                ? impulse
+                : null;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>True when the filters and the EQ bank the version dials are known, so its chain can be predicted at all.</summary>
+    internal static bool IsChainDeclared(ChannelConfig config) =>
+        config.FiltersDeclared && (config.PeqBank ?? DeclaredPeqBank.Unknown).State != PeqDeclarationState.Unknown;
 
     /// <summary>
     /// The sum the applied configuration predicts for <paramref name="memberChannelIds"/> at <paramref name="pointId"/>:
@@ -218,23 +247,11 @@ public static class SumPredictor
             }
             else
             {
-                if (simulated.Count != reference.Count)
-                {
-                    throw new ArgumentException(
-                        "Todas as plantas da soma prevista precisam estar na mesma grade de frequências.", nameof(plants));
-                }
-
-                for (int i = 0; i < reference.Count; i++)
-                {
-                    double tolerance = Math.Max(
-                        1e-6,
-                        1e-4 * Math.Max(Math.Abs(reference.FrequenciesHz[i]), Math.Abs(simulated.FrequenciesHz[i])));
-                    if (Math.Abs(reference.FrequenciesHz[i] - simulated.FrequenciesHz[i]) > tolerance)
-                    {
-                        throw new ArgumentException(
-                            "Todas as plantas da soma prevista precisam estar na mesma grade de frequências.", nameof(plants));
-                    }
-                }
+                ComplexGridEquivalence.EnsureEquivalent(
+                    reference.FrequenciesHz,
+                    simulated.FrequenciesHz,
+                    nameof(plants),
+                    "Todas as plantas da soma prevista precisam estar na mesma grade de frequências.");
             }
 
             for (int i = 0; i < reference.Count; i++)

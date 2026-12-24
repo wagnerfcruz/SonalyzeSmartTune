@@ -149,6 +149,8 @@ export interface RequiredSumState {
   captured: boolean;
   outcome: SumOutcome | null;
   sum: SumComparisonDto | null;
+  /** Why the backend refused to compare it; null when it was compared or never captured. */
+  refusal: string | null;
 }
 
 /**
@@ -160,7 +162,16 @@ export function requiredSumStates(report: VerifyDto | null): RequiredSumState[] 
     const sum = report === null
       ? null
       : report.sums.find((candidate) => candidate.kind === entry.kind) ?? null;
-    return { ...entry, captured: sum !== null, outcome: sum === null ? null : sumOutcome(sum), sum };
+    const refusal = sum === null
+      ? report?.refusals?.find((candidate) => candidate.key === entry.kind)?.message ?? null
+      : null;
+    return {
+      ...entry,
+      captured: sum !== null || refusal !== null,
+      outcome: sum === null ? null : sumOutcome(sum),
+      sum,
+      refusal
+    };
   });
 }
 
@@ -168,6 +179,14 @@ export function requiredSumStates(report: VerifyDto | null): RequiredSumState[] 
  * The verdict line of the whole verification: what passed, and, when something did not, which sum.
  */
 export function verdictLine(report: VerifyDto): string {
+  // A refused sum was never compared: naming it first keeps it from reading as a level or arrival failure.
+  const refused = report.refusals?.length ?? 0;
+  if (refused > 0) {
+    return refused === 1
+      ? 'Não aprovado: 1 soma não pôde ser comparada.'
+      : `Não aprovado: ${refused} somas não puderam ser comparadas.`;
+  }
+
   if (report.sums.length === 0) {
     return 'Nenhuma soma foi comparada.';
   }

@@ -158,10 +158,12 @@ public static partial class WizardEndpoints
         ArgumentNullException.ThrowIfNull(endpoints);
         endpoints.MapPost(
             "/api/wizard/export",
-            (ExportSheetRequest? request, WizardSessionState state) => ExportSheet(request, state));
+            (ExportSheetRequest? request, WizardSessionState state, CancellationToken cancellation) =>
+                ExportSheet(request, state, ports: null, solve: null, cancellation));
         endpoints.MapPost(
             "/api/wizard/apply-candidate",
-            (ApplyCandidateRequest? request, WizardSessionState state) => ApplyCandidate(request, state));
+            (ApplyCandidateRequest? request, WizardSessionState state, CancellationToken cancellation) =>
+                ApplyCandidate(request, state, ports: null, solve: null, cancellation));
         return endpoints;
     }
 
@@ -178,7 +180,8 @@ public static partial class WizardEndpoints
     /// <summary>The same handler with the whole solve replaced, so a test of the sheet's wiring does not pay the solver's
     /// search either.</summary>
     public static Results<JsonHttpResult<ExportSheetDto>, ProblemHttpResult> ExportSheet(
-        ExportSheetRequest? request, WizardSessionState state, PlannerPorts? ports, Solver? solve)
+        ExportSheetRequest? request, WizardSessionState state, PlannerPorts? ports, Solver? solve,
+        CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(state);
         request ??= new ExportSheetRequest();
@@ -200,7 +203,7 @@ public static partial class WizardEndpoints
         }
 
         if (!TrySolve(request.Intent, request.PresetConfigVersionId, request.IncludeRearFill, request.SubAdjustDb,
-                request.RoundId, snapshot, ports, solve, out WizardSolution solution, out ProblemHttpResult? problem))
+                request.RoundId, snapshot, state.Solves, ports, solve, cancellation, out WizardSolution solution, out ProblemHttpResult? problem))
         {
             return problem!;
         }
@@ -284,7 +287,8 @@ public static partial class WizardEndpoints
 
     /// <summary>The same handler with the whole solve replaced.</summary>
     public static Results<JsonHttpResult<ApplyCandidateDto>, ProblemHttpResult> ApplyCandidate(
-        ApplyCandidateRequest? request, WizardSessionState state, PlannerPorts? ports, Solver? solve)
+        ApplyCandidateRequest? request, WizardSessionState state, PlannerPorts? ports, Solver? solve,
+        CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(state);
         request ??= new ApplyCandidateRequest(null);
@@ -307,7 +311,7 @@ public static partial class WizardEndpoints
         }
 
         if (!TrySolve(request.Intent, request.PresetConfigVersionId, request.IncludeRearFill, request.SubAdjustDb,
-                request.RoundId, snapshot, ports, solve, out WizardSolution solution, out ProblemHttpResult? problem))
+                request.RoundId, snapshot, state.Solves, ports, solve, cancellation, out WizardSolution solution, out ProblemHttpResult? problem))
         {
             return problem!;
         }
@@ -426,8 +430,10 @@ public static partial class WizardEndpoints
         double subAdjustDb,
         string? roundId,
         WizardSessionSnapshot snapshot,
+        SolveMemo solves,
         PlannerPorts? ports,
         Solver? solve,
+        CancellationToken cancellation,
         out WizardSolution solution,
         out ProblemHttpResult? problem)
     {
@@ -480,11 +486,18 @@ public static partial class WizardEndpoints
             snapshot.Car.ListeningPosition,
             includeRearFill,
             snapshot.Target,
-            subAdjustDb);
+            subAdjustDb,
+            snapshot.EnvelopeMap);
 
-        solution = solve is null
-            ? TuningWizardService.Solve(inputs, documents, intent, presetConfigVersionId, ports)
-            : solve(inputs, documents, intent, presetConfigVersionId, ports);
+        solution = solves.GetOrSolve(
+            snapshot,
+            new SolveQuestion(resolvedRoundId, intent, presetConfigVersionId, includeRearFill, subAdjustDb,
+                Engine: solve ?? (object?)ports),
+            options: null,
+            used => solve is null
+                ? TuningWizardService.Solve(inputs, documents, intent, presetConfigVersionId, ports, used,
+                    cancellation: cancellation)
+                : solve(inputs, documents, intent, presetConfigVersionId, ports));
         if (solution.Status != SolveStatus.Solved || solution.Presets.Count == 0)
         {
             string message = solution.Status == SolveStatus.Blocked

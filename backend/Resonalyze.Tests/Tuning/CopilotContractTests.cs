@@ -161,7 +161,8 @@ public sealed class CopilotContractTests
             Provenance = CopilotFixtures.Provenance(CopilotRole.Reviewer) with
             {
                 Provider = opinion.Provenance.Provider,
-                Model = opinion.Provenance.Model
+                Model = opinion.Provenance.Model,
+                SessionRevisionId = context.SessionRevisionId
             }
         };
         Assert.Equal(

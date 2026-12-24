@@ -36,7 +36,8 @@ public sealed record RefinementCandidateRecord(
     RefinementComparison Comparison,
     bool Recommended,
     bool Preserved,
-    string Reason);
+    string Reason,
+    PostEqReport? PostEq = null);
 
 /// <summary>
 /// The delta that was accepted and written to another memory (T23.3): the revision it produced, the settings it dials,
@@ -179,7 +180,8 @@ public static class RefinementSessionLog
                 candidate.Comparison,
                 candidate.Recommended,
                 candidate.Preserved,
-                candidate.Reason);
+                candidate.Reason,
+                candidate.PostEq);
         }
 
         return new RefinementSessionDocument(

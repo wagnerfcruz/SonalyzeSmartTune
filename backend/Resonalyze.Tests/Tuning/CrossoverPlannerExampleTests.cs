@@ -1168,49 +1168,42 @@ public sealed class CrossoverPlannerExampleTests
         Assert.True(decisionBins > 100, $"only {decisionBins} decision bins fall in [20, 80] Hz");
     }
 
-    // Req. 15.4 through the REAL BassEvaluate: the protection's own gate, run on the delivered bass chain.
-    //
-    // MEASURED, and the test asserts what the engine really does rather than what it was hoped to: on these synthetic plants
-    // the coincident bass junction's in-phase window spans the whole band below its corner, so ANY midbass low-pass inside
-    // [150, 600] Hz truncates that window and costs the margin OUTRIGHT — from 0.4583 oct at a 4/5 ms ceiling up to the entire
-    // margin at a 2 ms one. The gate therefore refuses the whole junction, and the plan says so with CHAIN_DEPENDENCY_UNRESOLVED.
-    // A hypothetical "accepted" low-pass would have to come from a stubbed BassEvaluate, the tautology this property exists to
-    // prevent, so what is proven here is the REJECTION — with its cost, its reason and its consequence for the chain.
+    // Req. 15.4 through the REAL BassEvaluate, the refusal: the device can delay the front by only 0.1 ms, so the ~2 ms the
+    // 200 Hz low-pass adds to the midbass cannot be taken back and the bass junction really is lost.
     [Theory]
     [InlineData(48_000)]
     [InlineData(96_000)]
     [InlineData(192_000)]
-    public void TheRealBassMarginProtection_RefusesEveryLowPassTheBandAllows_AndSaysWhy(int rate)
+    public void TheRealBassMarginProtection_RefusesALowPassTheDelayCannotCompensate_AndSaysWhy(int rate)
     {
-        DeviceProfile profile = RangedProfile(rate, maxDelayMs: 2.0);
-
-        // The sub rolls off at 40 Hz and the midbass rolls on at 100 Hz: the pair the solver ranks first is the coincident
-        // one, whose margin is a real reading on these plants.
-        PointSpectrum subPlant = SyntheticJunction.LowPassPlant(JunctionClass.Bass, 40.0, 0.0);
-        PointSpectrum midbassPlant = SyntheticJunction.HighPassPlant(JunctionClass.Bass, 100.0, 0.0);
-        JunctionSide Shaped() => new(Array.AsReadOnly(new[]
+        const double MaxDelayMs = 0.1;
+        DeviceProfile profile = RangedProfile(rate, MaxDelayMs);
+        PointSpectrum subPlant = SyntheticJunction.LowPassPlant(JunctionClass.Bass, 80.0, 0.0);
+        PointSpectrum midbassPlant = SyntheticJunction.HighPassPlant(JunctionClass.Bass, 80.0, 0.0);
+        var side = new JunctionSide(Array.AsReadOnly(new[]
         {
             new JunctionPoint("p5", new WayPlant("p5", 0.0, subPlant), new WayPlant("p5", 0.0, midbassPlant))
         }));
 
-        JunctionSide side = Shaped();
         CrossoverPlan plan = CrossoverPlanner.Plan(
             new PlannerInputs(side, side)
             {
                 MidTweeter = rate == 96_000 ? TuneableView(CrossoverPlannerGenerators
                     .BuildUpper(JunctionClass.MidTweeter, 3000, 3000, 0, 0, 1).ToInputs()) : null,
                 MidbassMid = TuneableView(CrossoverPlannerGenerators
-                    .BuildUpper(JunctionClass.MidbassMid, 400, 600, 0.0, 0.0, 3).ToInputs())
+                    .BuildUpper(JunctionClass.MidbassMid, 200, 300, 0.0, 0.0, 3).ToInputs())
             },
             profile,
             new PlannerOptions(BassFullEvaluations: 8, ShortlistPerBand: 1, TopN: 1),
-            PinnedUpperPair(400.0, 600.0));
+            PinnedUpperPair(200.0, 300.0));
 
-        // The bass junction resolved; the midbass↔mid one did not, and the plan names the reason it withheld the chain.
         CrossoverCandidate bass = Assert.Single(plan.Junctions[0].Top);
         SubCandidate best = bass.Bass!;
-        Assert.True(double.IsFinite(best.MarginOct) && best.MarginOct > 0.0);
+        Assert.True(double.IsFinite(best.MarginOct) && best.MarginOct > 0.1,
+            $"the reference holds {best.MarginOct:F3} oct: with nothing to lose the refusal would prove nothing");
         Assert.Empty(Junction(plan, CrossoverPlanner.MidbassMidrange));
+        Assert.Contains(plan.Warnings, warning =>
+            warning.Code == CrossoverPlanner.NoCandidatesCode && warning.Junction == CrossoverPlanner.MidbassMidrange);
         Assert.Equal(rate == 96_000, plan.Warnings.Any(warning => warning.Code == CrossoverPlanner.ChainDependencyCode));
         Assert.Empty(Junction(plan, CrossoverPlanner.MidrangeTweeter));
         Assert.Contains(
@@ -1218,60 +1211,107 @@ public sealed class CrossoverPlannerExampleTests
             line => line.Contains("custa", StringComparison.Ordinal) &&
                     line.Contains("da margem do grave", StringComparison.Ordinal));
 
-        // The refusal, re-derived independently from the SAME request the plan scored: the delivered pair's own margin, then
-        // the margin with the proposed low-pass on the midbass. The cost is far past the 0.1-octave limit the plan certifies,
-        // which is exactly why the candidate never reached Top.
-        SubSolveRequest bassRequest = BassRequestFor(bass, profile, side);
-        var proposedLowPass = new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 400.0);
-        JunctionScore withLowPass = SubIntegrationSolver.EvaluateAt(
-            WithMidbassLowPass(bassRequest, proposedLowPass),
-            best.FrontShiftTicks, best.SubInvert, best.SubLevelDb, null);
-        double cost = Math.Max(
-            0.0,
-            Math.Max(
-                best.MarginOct - withLowPass.MarginOct,
-                best.MedianWidthOct - withLowPass.MedianWidthOct));
-        Assert.True(
-            cost > new PlannerOptions().BassMarginDropOct,
-            $"the 400 Hz low-pass costs only {cost:F4} oct, under the limit; the refusal above would then be unexplained");
-    }
-
-    // The solver's request for the delivered bass pair: the candidate's OWN edges as the effective filters on both ways, the
-    // way the planner's BassRequest builds it. The margin re-reads above start from this so their reference is the chain the
-    // plan scored.
-    private static SubSolveRequest BassRequestFor(CrossoverCandidate delivered, DeviceProfile profile, JunctionSide side)
-    {
-        JunctionSide effective = side with { Filters = new MidbassFilters(delivered.UpperHighPass, side.Filters?.LowPass) };
-        return new SubSolveRequest(
-            Left: effective,
-            Right: effective,
-            Filters: new SubFilters(null, delivered.LowerLowPass, delivered.UpperHighPass, null,
-                profile.Grid.Gain.MaxDb),
-            Profile: profile,
-            Front: new FrontBlock(0.0),
-            JunctionClass: JunctionClass.Bass);
-    }
-
-    // The same request with the candidate's own low-pass on the midbass, in the shared pair AND on each side.
-    private static SubSolveRequest WithMidbassLowPass(SubSolveRequest request, FilterSetting midbassLowPass)
-    {
-        MidbassFilters WithEdge(MidbassFilters? current) =>
-            new(current?.HighPass ?? request.Filters.MidbassHighPass, midbassLowPass);
-
-        return request with
+        // Independent of the engine: the phase between the two complex ways leaves ±30° inside ±½ octave of the crossing at
+        // EVERY front delay the device offers, so no setting would have kept the octave.
+        for (double frontMs = 0.0; frontMs <= MaxDelayMs + 1e-9; frontMs += 0.01)
         {
-            Filters = request.Filters with { MidbassLowPass = midbassLowPass },
-            Left = request.Left with
+            double worstDegrees = 0.0;
+            for (double octave = -0.5; octave <= 0.5; octave += 0.05)
             {
-                Filters = WithEdge(request.Left.Filters
-                    ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass))
-            },
-            Right = request.Right with
-            {
-                Filters = WithEdge(request.Right.Filters
-                    ?? new MidbassFilters(request.Filters.MidbassHighPass, request.Filters.MidbassLowPass))
+                double hz = best.CrossingHz * Math.Pow(2.0, octave);
+                System.Numerics.Complex sub = Edge(CrossoverKind.LowPass, 80.0, hz, SyntheticJunction.ProcessorRate) *
+                    Edge(CrossoverKind.LowPass, bass.LowerLowPass.FrequencyHz, hz, rate) * (best.SubInvert ? -1.0 : 1.0);
+                System.Numerics.Complex midbass = Edge(CrossoverKind.HighPass, 80.0, hz, SyntheticJunction.ProcessorRate) *
+                    Edge(CrossoverKind.HighPass, bass.UpperHighPass.FrequencyHz, hz, rate) *
+                    Edge(CrossoverKind.LowPass, 200.0, hz, rate) *
+                    System.Numerics.Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * frontMs / 1000.0);
+                worstDegrees = Math.Max(worstDegrees, Math.Abs((sub * System.Numerics.Complex.Conjugate(midbass)).Phase) * 180.0 / Math.PI);
             }
-        };
+
+            Assert.True(worstDegrees > 30.0, $"at {frontMs:F2} ms the ways stay within {worstDegrees:F1}°: the refusal is unexplained");
+        }
     }
 
+    // Req. 15.4: the midbass low-pass delays the midbass by a millisecond or more. Reading the bass junction at the OLD
+    // shift made that delay look like a lost junction and refused every low-pass, although the final solve re-times the front.
+    // The oracle never calls the engine's evaluation: it sums the two ways as complex numbers and scans the front delay.
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(-1.0)]
+    public void TheBassProtection_RetimesTheFrontForTheLowPass_BeforeRefusing(double subWiring)
+    {
+        const int Rate = 96_000;
+        const double SubDelayMs = 4.0;
+        PointSpectrum subPlant = SyntheticJunction.LowPassPlant(JunctionClass.Bass, 40.0, SubDelayMs);
+        subPlant = subPlant with
+        {
+            Values = Array.AsReadOnly(subPlant.Values.Select(v => v * subWiring).ToArray())
+        };
+        PointSpectrum midbassPlant = SyntheticJunction.HighPassPlant(JunctionClass.Bass, 100.0, 0.0);
+        var side = new JunctionSide(Array.AsReadOnly(new[]
+        {
+            new JunctionPoint("p5", new WayPlant("p5", 0.0, subPlant), new WayPlant("p5", 0.0, midbassPlant))
+        }));
+
+        CrossoverPlan plan = CrossoverPlanner.Plan(
+            new PlannerInputs(side, side)
+            {
+                MidbassMid = TuneableView(CrossoverPlannerGenerators
+                    .BuildUpper(JunctionClass.MidbassMid, 400, 600, 0.0, 0.0, 3).ToInputs())
+            },
+            RangedProfile(Rate, maxDelayMs: 10.0),
+            new PlannerOptions(BassFullEvaluations: 2, ShortlistPerBand: 1, TopN: 1),
+            PinnedUpperPair(400.0, 600.0));
+
+        CrossoverCandidate bass = Assert.Single(plan.Junctions[0].Top);
+        SubCandidate best = bass.Bass!;
+        CrossoverCandidate upper = Assert.Single(Junction(plan, CrossoverPlanner.MidbassMidrange));
+
+        double WorstLossDb(double frontMs)
+        {
+            double worst = 0.0;
+            for (double octave = -0.5; octave <= 0.5; octave += 0.05)
+            {
+                double hz = best.CrossingHz * Math.Pow(2.0, octave);
+                System.Numerics.Complex sub = Edge(CrossoverKind.LowPass, 40.0, hz, SyntheticJunction.ProcessorRate) *
+                    Edge(CrossoverKind.LowPass, bass.LowerLowPass.FrequencyHz, hz, Rate) *
+                    System.Numerics.Complex.FromPolarCoordinates(
+                        Math.Pow(10.0, best.SubLevelDb / 20.0), -Math.Tau * hz * SubDelayMs / 1000.0) *
+                    subWiring * (best.SubInvert ? -1.0 : 1.0);
+                System.Numerics.Complex midbass =
+                    Edge(CrossoverKind.HighPass, 100.0, hz, SyntheticJunction.ProcessorRate) *
+                    Edge(CrossoverKind.HighPass, bass.UpperHighPass.FrequencyHz, hz, Rate) *
+                    Edge(CrossoverKind.LowPass, upper.LowerLowPass.FrequencyHz, hz, Rate) *
+                    System.Numerics.Complex.FromPolarCoordinates(1.0, -Math.Tau * hz * frontMs / 1000.0);
+                worst = Math.Min(worst, 20.0 * Math.Log10(
+                    (sub + midbass).Magnitude / (sub.Magnitude + midbass.Magnitude)));
+            }
+
+            return worst;
+        }
+
+        double retimed = Enumerable.Range(0, 1001).Max(tick => WorstLossDb(tick / 100.0));
+        Assert.True(retimed > -0.5, $"the junction the plan emitted sums {retimed:F2} dB short at its best front delay");
+    }
+
+    private static System.Numerics.Complex Edge(CrossoverKind kind, double cornerHz, double hz, int rate)
+    {
+        var edge = new CrossoverEdge(CrossoverFilterFamily.LinkwitzRiley, cornerHz, 24);
+        return CrossoverFilter.Response(
+            kind == CrossoverKind.LowPass
+                ? new CrossoverSpec(kind, LowPassEdge: edge)
+                : new CrossoverSpec(kind, HighPassEdge: edge),
+            hz, rate);
+    }
+
+    [Theory]
+    [InlineData(1.0, 1.2, 3.0, 3.0, true)] // wide reference, large drop, still ±½ octave in phase
+    [InlineData(0.99, 1.2, 3.0, 3.0, false)] // below the floor and far from the reference
+    [InlineData(1.2, 0.99, 3.0, 3.0, false)] // the median counts too
+    [InlineData(0.35, 0.45, 0.45, 0.55, true)] // narrow reference: losing 0.1 octave is still allowed
+    [InlineData(0.34, 0.45, 0.45, 0.55, false)]
+    [InlineData(double.NaN, 1.2, 3.0, 3.0, false)]
+    public void PreservesBass_AcceptsTheFloorOrTheAllowedDrop(
+        double margin, double median, double referenceMargin, double referenceMedian, bool expected) =>
+        Assert.Equal(expected, new PlannerOptions().PreservesBass(margin, median, referenceMargin, referenceMedian));
 }

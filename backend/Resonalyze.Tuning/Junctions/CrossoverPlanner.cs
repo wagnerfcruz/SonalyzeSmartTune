@@ -105,14 +105,17 @@ public sealed record PlannerInputs(
 /// <param name="TopN">How many candidates each junction delivers (Req. 15.11).</param>
 /// <param name="ShortlistPerBand">How many bass pairs survive the short list per crossing band (Req. 15.2).</param>
 /// <param name="ShortlistBandOct">The width of one crossing band of the short list, in octaves (Req. 15.2).</param>
-/// <param name="BassFullEvaluations">How many short-listed pairs get the full solver run (Req. 15.2); null reads EVERY
-/// survivor of the short list, which is the design's own bound — the short list, not an extra cap on top of it. A positive
-/// value caps the run for a caller that wants a cheaper plan, and zero disables it: the plan then reports that it could not
-/// certify the bass junction rather than pretending it did.</param>
+/// <param name="BassFullEvaluations">How many short-listed pairs get the full solver run (Req. 15.2). The default,
+/// <see cref="DefaultBassFullEvaluations"/>, keeps the search to a few minutes and spreads it over every crossing band; the
+/// log says how many pairs were left out. Null reads EVERY survivor of the short list and its refinement, which takes
+/// hours, and zero disables the run: the plan then reports that it could not certify the bass junction rather than
+/// pretending it did.</param>
 /// <param name="RefineShortlist">Widen each short-listed pair with the ±1/12-octave refinement before the full run
 /// (Req. 15.1).</param>
 /// <param name="UpperSeparationDb">How far below the other way each driver must sit one octave out (Req. 15.8).</param>
 /// <param name="BassMarginDropOct">How much of the bass Margin an upper candidate may cost (Req. 15.4).</param>
+/// <param name="BassMarginFloorOct">The in-phase width that is enough by itself, whatever the drop (Req. 15.4): one octave is
+/// ±½ octave around the crossing, held at every point and at ±0.10 ms.</param>
 /// <param name="ThdWarnPercent">The THD above which a candidate is demoted (Req. 15.10). Null reads each junction's own
 /// limit (<see cref="JunctionClass.ThdWarnPercent"/>): 10 % for the bass, 3 % for midbass↔mid and 2 % for mid↔tweeter. A
 /// caller that states a number overrides every junction with it.</param>
@@ -125,7 +128,7 @@ public sealed record PlannerOptions(
     int TopN = 3,
     int ShortlistPerBand = 40,
     double ShortlistBandOct = 0.25,
-    int? BassFullEvaluations = null,
+    int? BassFullEvaluations = PlannerOptions.DefaultBassFullEvaluations,
     bool RefineShortlist = true,
     double UpperSeparationDb = 24.0,
     double BassMarginDropOct = 0.1,
@@ -134,8 +137,21 @@ public sealed record PlannerOptions(
     double MidbassWarnHighHz = 250.0,
     double MidbassWarnDb = 3.0,
     double MidbassReferenceLowHz = 260.0,
-    double MidbassReferenceHighHz = 1_000.0)
+    double MidbassReferenceHighHz = 1_000.0,
+    double BassMarginFloorOct = 1.0)
 {
+    /// <summary>About three minutes of search on an 8-core machine. On the synthetic cabin the best of these holds 1.53
+    /// octaves of Margin and the best of the whole short list 1.67: both past the octave <see cref="BassMarginFloorOct"/> takes
+    /// as enough.</summary>
+    public const int DefaultBassFullEvaluations = 48;
+
+    /// <summary>The single bass protection rule (Req. 15.4), shared by the planner and by the final sheet: the junction keeps
+    /// its Margin and median width within the allowed drop, or still holds the floor on both.</summary>
+    public bool PreservesBass(double margin, double median, double referenceMargin, double referenceMedian) =>
+        double.IsFinite(margin) && double.IsFinite(median) &&
+        (Math.Min(margin, median) >= BassMarginFloorOct - 1e-9 ||
+         (referenceMargin - margin <= BassMarginDropOct + 1e-9 && referenceMedian - median <= BassMarginDropOct + 1e-9));
+
     /// <summary>The THD that demotes a candidate of <paramref name="junction"/>: the caller's override when
     /// <see cref="ThdWarnPercent"/> states one, the junction's own limit otherwise (Req. 15.10).</summary>
     public double ThdWarnPercentOf(JunctionClass junction)
@@ -965,6 +981,7 @@ public static class CrossoverPlanner
         }
 
         var banded = new List<Pair>();
+        var placeInBand = new List<int>();
         var bandKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (IGrouping<long, (Pair Pair, double Crossing, double Score)> band in atP5
                      .GroupBy(entry => (long)Math.Floor(Math.Log2(entry.Crossing) / options.ShortlistBandOct))
@@ -983,6 +1000,7 @@ public static class CrossoverPlanner
                 if (bandKeys.Add(KeyOf(pair)))
                 {
                     banded.Add(pair);
+                    placeInBand.Add(taken);
                     taken++;
                 }
             }
@@ -999,7 +1017,15 @@ public static class CrossoverPlanner
             if (crossed.Contains(KeyOf(seed)) && bandKeys.Add(KeyOf(seed)))
             {
                 banded.Add(seed);
+                placeInBand.Add(1);
             }
+        }
+
+        // A budget smaller than the list must not be spent inside the first band alone: every band gives its best pair, then
+        // the seeds and the second best of each, and so on.
+        if (options.BassFullEvaluations is { } cap && cap < banded.Count)
+        {
+            banded = banded.Zip(placeInBand).OrderBy(entry => entry.Second).Select(entry => entry.First).ToList();
         }
 
         // The leaders are refined by ±1/12 octave (Req. 15.1); the refinement widens the short list and never replaces the
@@ -1110,7 +1136,7 @@ public static class CrossoverPlanner
         }
 
         log.Add(budget > 0
-            ? $"Solver completo sobre {evaluated} par(es); {candidates.Count} candidato(s) sem vazamento" +
+            ? $"Solver completo sobre {evaluated} de {shortlisted.Count} par(es); {candidates.Count} candidato(s) sem vazamento" +
               $" ({violatingLeak} acima do limite, {unmeasuredLeak} sem leitura de vazamento, {uncrossed} sem cruzamento)."
             : "Orçamento do solver completo zerado: a junção do grave não foi avaliada.");
 
@@ -1900,6 +1926,7 @@ public static class CrossoverPlanner
 
         var accepted = new List<UpperScored>();
         var keys = new HashSet<string>(StringComparer.Ordinal);
+        var bassCosts = new Dictionary<string, (double DropOct, bool Preserved)>(StringComparer.Ordinal);
         int uncertified = 0;
         foreach ((FilterSetting lowPass, FilterSetting highPass) in proposed)
         {
@@ -1937,8 +1964,8 @@ public static class CrossoverPlanner
                 continue;
             }
 
-            // The bass junction is recomputed with this candidate's own midbass low-pass; a candidate that costs it more
-            // than 0.1 octave of Margin, in the worst case or in the median, is refused (Req. 15.4). A candidate whose cost
+            // The bass junction is recomputed with this candidate's own midbass low-pass and the front re-timed for it; a
+            // candidate that breaks the bass protection rule is refused (Req. 15.4). A candidate whose cost
             // cannot be CERTIFIED — no delivered bass reference, or a re-read that came back not finite — is refused too:
             // emitting it with an uncertified drop would claim a protection nobody checked.
             double drop = double.NaN;
@@ -1950,14 +1977,21 @@ public static class CrossoverPlanner
                     continue;
                 }
 
-                drop = BassMarginDrop(bass.BestRequest!, bass.Best!, lowPass, ports);
+                // The cost depends on the low-pass alone, which many pairs share.
+                if (!bassCosts.TryGetValue(KeyOf(lowPass), out (double DropOct, bool Preserved) cost))
+                {
+                    cost = BassMarginDrop(bass.BestRequest!, bass.Best!, lowPass, ports, options);
+                    bassCosts[KeyOf(lowPass)] = cost;
+                }
+
+                (drop, bool preserved) = cost;
                 if (!double.IsFinite(drop))
                 {
                     uncertified++;
                     continue;
                 }
 
-                if (drop > options.BassMarginDropOct)
+                if (!preserved)
                 {
                     // A decision-log line is user-facing Brazilian Portuguese text, so it is formatted with PtBr and not
                     // with the machine's culture: under en-US it would print a decimal point where the rest of the log
@@ -1977,7 +2011,7 @@ public static class CrossoverPlanner
         {
             warnings.Add(new WizardMessage(
                 BassProtectionUncertifiedCode, WizardMessageSeverity.Warning,
-                $"A proteção de 0,1 oitava da junção do grave não pôde ser conferida em {uncertified} candidato(s): " +
+                $"A proteção da margem do grave não pôde ser conferida em {uncertified} candidato(s): " +
                 "o grave não foi avaliado e a margem ficou indeterminada.", id));
         }
 
@@ -2850,7 +2884,7 @@ public static class CrossoverPlanner
     // and has no meaning outside it.
     internal static double BassMarginDropForTest(
         SubSolveRequest request, SubCandidate before, FilterSetting midbassLowPass, PlannerPorts ports) =>
-        BassMarginDrop(request, before, midbassLowPass, ports);
+        BassMarginDrop(request, before, midbassLowPass, ports, new PlannerOptions()).DropOct;
 
     // One side with the candidate's low-pass dialled. A side that states no filters of its own inherits the request's shared
     // pair — the same fallback the solver applies — so the re-read never dereferences a null.
@@ -2864,12 +2898,12 @@ public static class CrossoverPlanner
             }
         };
 
-    private static double BassMarginDrop(
-        SubSolveRequest request, SubCandidate before, FilterSetting midbassLowPass, PlannerPorts ports)
+    private static (double DropOct, bool Preserved) BassMarginDrop(
+        SubSolveRequest request, SubCandidate before, FilterSetting midbassLowPass, PlannerPorts ports, PlannerOptions options)
     {
         if (!double.IsFinite(before.MarginOct) || !double.IsFinite(before.MedianWidthOct))
         {
-            return double.NaN;
+            return (double.NaN, false);
         }
 
         // The solver's simulation reads only RotationDegrees from the choice and takes the reference from the request, so
@@ -2886,7 +2920,7 @@ public static class CrossoverPlanner
         {
             if (ports.BassEvaluateAllPass is null)
             {
-                return double.NaN;
+                return (double.NaN, false);
             }
 
             var spec = new AllPassSpec(
@@ -2910,31 +2944,75 @@ public static class CrossoverPlanner
                 Right = WithLowPass(request.Right, request.Filters, midbassLowPass)
             };
 
-            // BOTH readings apply the same chain; only the midbass low-pass differs between them. The reference is the delivered
-            // candidate's own Margin and median width — the numbers the ranking used — and the re-read is the same
-            // junction with this candidate's low-pass, at the same shift and the same phase control.
-            JunctionScore after = allPass is { } choice
-                ? ports.BassEvaluateAllPass!(withLowPass, before.FrontShiftTicks, before.SubInvert, before.SubLevelDb, rotation, choice)
-                : ports.BassEvaluate(withLowPass, before.FrontShiftTicks, before.SubInvert, before.SubLevelDb, rotation);
-            if (!double.IsFinite(after.MarginOct) || !double.IsFinite(after.MedianWidthOct))
+            // The reference is the delivered candidate's own Margin and median width — the numbers the ranking used. The
+            // low-pass delays the midbass, and the sheet's own solve re-times the front for it afterwards, so the re-read
+            // does the same: at the delivered shift first, then around the shift that cancels the low-pass's delay at the
+            // crossing. The first shift that keeps the bass junction ends the search; otherwise the smallest drop is reported.
+            DeviceGrid grid = request.Profile.Grid;
+            int maxShift = grid.MaxDelayTicks - Math.Max(0, grid.ToDelayTicks(request.Front.LargestInternalDelayMs));
+            double delayMs = LowPassDelayMs(midbassLowPass, before.CrossingHz, request.Profile);
+            var tried = new HashSet<int>();
+            double best = double.NaN;
+            foreach (double? offsetMs in new double?[] { null, 0.0, 0.1, -0.1, 0.2, -0.2 })
             {
-                return double.NaN;
+                int ticks = offsetMs is { } offset
+                    ? Math.Clamp(before.FrontShiftTicks - (int)Math.Round((delayMs + offset) / grid.DelayStepMs), 0, maxShift)
+                    : before.FrontShiftTicks;
+                if (!tried.Add(ticks))
+                {
+                    continue;
+                }
+
+                JunctionScore after = allPass is { } choice
+                    ? ports.BassEvaluateAllPass!(withLowPass, ticks, before.SubInvert, before.SubLevelDb, rotation, choice)
+                    : ports.BassEvaluate(withLowPass, ticks, before.SubInvert, before.SubLevelDb, rotation);
+                if (!double.IsFinite(after.MarginOct) || !double.IsFinite(after.MedianWidthOct))
+                {
+                    continue;
+                }
+
+                double drop = Math.Max(0.0, Math.Max(
+                    before.MarginOct - after.MarginOct, before.MedianWidthOct - after.MedianWidthOct));
+                if (options.PreservesBass(after.MarginOct, after.MedianWidthOct, before.MarginOct, before.MedianWidthOct))
+                {
+                    return (drop, true);
+                }
+
+                best = double.IsNaN(best) ? drop : Math.Min(best, drop);
             }
 
-            double worstDrop = before.MarginOct - after.MarginOct;
-            double medianDrop = before.MedianWidthOct - after.MedianWidthOct;
-            return Math.Max(0.0, Math.Max(worstDrop, medianDrop));
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            // A shift the grid refuses cannot be re-read: the protection is uncertified.
-            return double.NaN;
+            return (best, false);
         }
         catch (ArgumentException)
         {
-            // An all-pass or rotation the profile does not offer cannot be simulated: the protection is uncertified.
-            return double.NaN;
+            // A shift, an all-pass or a rotation the profile does not offer cannot be simulated: the protection is uncertified.
+            return (double.NaN, false);
         }
+    }
+
+    // The low-pass's phase delay at one frequency, in ms. The phase is accumulated from near DC so a steep filter whose phase
+    // passes 180° before the crossing is not read as an advance.
+    private static double LowPassDelayMs(FilterSetting lowPass, double hz, DeviceProfile profile)
+    {
+        if (!(hz > 0.0) || !double.IsFinite(hz))
+        {
+            return 0.0;
+        }
+
+        Func<double, Complex> response = ChainSimulator.Response(
+            new ChannelChain(LowPass: lowPass), profile.Grid.ProcessorSampleRateHz, null,
+            ChainSimulator.BesselCornerScaleOf(profile));
+        const int Steps = 32;
+        double phase = 0.0;
+        Complex previous = Complex.One;
+        for (int i = 1; i <= Steps; i++)
+        {
+            Complex current = response(hz * i / Steps);
+            phase += (current * Complex.Conjugate(previous)).Phase;
+            previous = current;
+        }
+
+        return -phase / (2.0 * Math.PI * hz) * 1000.0;
     }
 
     // ---------------------------------------------------------------------------------------------------------------

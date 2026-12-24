@@ -213,3 +213,19 @@ it('uma soma com cobertura insuficiente não passa, e é nomeada como dado que f
   expect(complete.passed).toBe(true);
   expect(sumOutcome(complete)).toBe('passed');
 });
+
+it('uma soma recusada aparece com o motivo, e não como pendente nem como atraso', () => {
+  const refused: VerifyDto = {
+    ...report([sum('SubMidbassLeft', [0.2])]),
+    passed: false,
+    refusals: [{
+      measurementId: 'sum-2', key: 'SubMidbassRight', pointId: 'p5',
+      reason: 'UnusableTimeReference', code: 'LOOPBACK', message: 'A captura não tem referência de loopback.'
+    }]
+  };
+
+  expect(verdictLine(refused)).toBe('Não aprovado: 1 soma não pôde ser comparada.');
+  const state = requiredSumStates(refused).find((entry) => entry.kind === 'SubMidbassRight');
+  expect(state?.captured).toBe(true);
+  expect(state?.refusal).toBe('A captura não tem referência de loopback.');
+});

@@ -1,7 +1,20 @@
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
+using Resonalyze.Tuning.Projects;
 
 namespace Resonalyze.Tuning.Envelope;
+
+/// <summary>
+/// Resolved mechanical resonance frequency for a channel across both <see cref="CarSetup"/> and
+/// <see cref="GainStageMap"/>. When both sources state valid positive finite values and disagree,
+/// the conservative (higher) Fs wins and <see cref="Warning"/> describes the divergence.
+/// </summary>
+public sealed record ResolvedDriverFs(
+    double? EffectiveFsHz,
+    double? CarFsHz,
+    double? EnvelopeFsHz,
+    bool SourcesDisagree,
+    string? Warning);
 
 /// <summary>
 /// The mechanical protection of a way (T20): the lowest high-pass a driver may take, from its free-air resonance and the
@@ -20,6 +33,94 @@ public static class DriverProtection
     public const double ShallowMultiple = 4.0;
 
     /// <summary>
+    /// Resolves the effective mechanical resonance frequency for <paramref name="channelId"/> considering both
+    /// <paramref name="car"/> and <paramref name="envelopeMap"/>. Non-finite or non-positive values are ignored.
+    /// When both sources are valid and differ, the higher (conservative) Fs is applied and a warning is reported.
+    /// Never invents an Fs when both sources are unknown.
+    /// </summary>
+    public static ResolvedDriverFs ResolveFs(string channelId, CarSetup? car, GainStageMap? envelopeMap)
+    {
+        ChannelSetup? carChannel = car?.Channels.FirstOrDefault(
+            ch => string.Equals(ch.ChannelId, channelId, StringComparison.Ordinal));
+        return ResolveFs(carChannel, envelopeMap, channelId);
+    }
+
+    /// <summary>
+    /// Resolves the effective mechanical resonance frequency for <paramref name="carChannel"/> and
+    /// <paramref name="envelopeMap"/>.
+    /// </summary>
+    public static ResolvedDriverFs ResolveFs(
+        ChannelSetup? carChannel,
+        GainStageMap? envelopeMap,
+        string? channelId = null)
+    {
+        string? id = carChannel?.ChannelId ?? channelId;
+        double? carFs = ValidFs(carChannel?.FsHz);
+        double? envFs = id is null || envelopeMap is null
+            ? null
+            : ValidFs(envelopeMap.Drivers
+                .FirstOrDefault(d => string.Equals(d.ChannelId, id, StringComparison.Ordinal))
+                ?.FsHz);
+
+        if (carFs is { } c && envFs is { } e)
+        {
+            double effective = Math.Max(c, e);
+            bool disagree = Math.Abs(c - e) > 1e-6;
+            string? warning = disagree
+                ? $"Divergência de Fs no canal '{id}': carro informa {PtBr.Number(c, 1)} Hz e envelope informa " +
+                  $"{PtBr.Number(e, 1)} Hz; aplicado o valor conservador de {PtBr.Number(effective, 1)} Hz."
+                : null;
+            return new ResolvedDriverFs(effective, c, e, disagree, warning);
+        }
+
+        return new ResolvedDriverFs(carFs ?? envFs, carFs, envFs, SourcesDisagree: false, Warning: null);
+    }
+
+    /// <summary>
+    /// Effective Fs per non-subwoofer channel across <paramref name="car"/> and <paramref name="envelopeMap"/>.
+    /// Subwoofers follow <see cref="SubsonicProtection"/> rather than tweeter/midbass Fs multiples.
+    /// </summary>
+    public static IReadOnlyDictionary<string, double> ResolveFsByChannel(CarSetup? car, GainStageMap? envelopeMap)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (car is not null)
+        {
+            foreach (ChannelSetup ch in car.Channels)
+            {
+                if (ch.Role != ChannelRole.Subwoofer)
+                {
+                    ids.Add(ch.ChannelId);
+                }
+            }
+        }
+
+        if (envelopeMap is not null)
+        {
+            foreach (DriverStage driver in envelopeMap.Drivers)
+            {
+                ChannelRole? role = car?.Channels
+                    .FirstOrDefault(ch => string.Equals(ch.ChannelId, driver.ChannelId, StringComparison.Ordinal))
+                    ?.Role;
+                if (role != ChannelRole.Subwoofer)
+                {
+                    ids.Add(driver.ChannelId);
+                }
+            }
+        }
+
+        var result = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (string id in ids)
+        {
+            if (ResolveFs(id, car, envelopeMap).EffectiveFsHz is { } fs)
+            {
+                result[id] = fs;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// The lowest high-pass corner <paramref name="fsHz"/> allows at <paramref name="slopeDbPerOctave"/>, in Hz: 2×Fs at
     /// 24 dB/oct and steeper, 3×Fs at 12 dB/oct, 4×Fs at 6 dB/oct. A slope between two of them takes the shallower
     /// multiple, because the filter is closer to the shallower one. Null when Fs is unknown or not positive — a driver
@@ -27,7 +128,7 @@ public static class DriverProtection
     /// </summary>
     public static double? MinSafeHighPassHz(double? fsHz, int slopeDbPerOctave)
     {
-        if (fsHz is not { } fs || !(fs > 0.0) || !double.IsFinite(fs))
+        if (ValidFs(fsHz) is not { } fs)
         {
             return null;
         }
@@ -47,14 +148,43 @@ public static class DriverProtection
     /// True when <paramref name="highPass"/> sits at or above the floor <paramref name="fsHz"/> allows. A driver whose Fs
     /// is unknown, or a high-pass with no corner, is not refused: the floor only applies where it is known.
     /// </summary>
-    public static bool IsSafeHighPass(FilterSetting? highPass, double? fsHz)
+    public static bool IsSafeHighPass(FilterSetting? highPass, double? fsHz) =>
+        IsSafeHighPass(highPass, fsHz, role: null);
+
+    /// <summary>
+    /// True when <paramref name="highPass"/> satisfies the mechanical protection policy for <paramref name="role"/>.
+    /// Subwoofers follow <see cref="SubsonicProtection"/> rather than tweeter/midbass Fs multiples.
+    /// </summary>
+    public static bool IsSafeHighPass(FilterSetting? highPass, double? fsHz, ChannelRole? role)
     {
+        if (role == ChannelRole.Subwoofer)
+        {
+            return true;
+        }
+
         if (highPass is null || MinSafeHighPassHz(fsHz, highPass.SlopeDbPerOctave) is not { } floor)
         {
             return true;
         }
 
-        return highPass.FrequencyHz >= floor - 1e-9;
+        return double.IsFinite(highPass.FrequencyHz) && highPass.FrequencyHz >= floor - 1e-9;
+    }
+
+    /// <summary>
+    /// Validates <paramref name="highPass"/> against <paramref name="grid"/> and revalidates the post-quantization
+    /// corner against <paramref name="fsHz"/> so quantization can never round a high-pass below the protection floor.
+    /// </summary>
+    public static bool IsSafeQuantizedHighPass(
+        FilterSetting? highPass, DeviceGrid grid, double? fsHz, ChannelRole? role = null)
+    {
+        ArgumentNullException.ThrowIfNull(grid);
+        if (highPass is null)
+        {
+            return true;
+        }
+
+        GridResult<FilterSetting> checkedFilter = grid.CheckFilter(highPass);
+        return checkedFilter.IsAccepted && IsSafeHighPass(checkedFilter.Value, fsHz, role);
     }
 
     /// <summary>
@@ -76,6 +206,9 @@ public static class DriverProtection
 
         return floors;
     }
+
+    private static double? ValidFs(double? fsHz) =>
+        fsHz is { } fs && fs > 0.0 && double.IsFinite(fs) ? fs : null;
 }
 
 /// <summary>

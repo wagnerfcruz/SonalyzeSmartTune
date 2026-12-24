@@ -104,7 +104,7 @@ public static class ChainSimulator
     {
         ArgumentNullException.ThrowIfNull(chain);
         ArgumentNullException.ThrowIfNull(law);
-        if (chain.RotationDegrees is not { } degrees || !(degrees > 0.0) || !(chain.RotationReferenceHz > 0.0))
+        if (chain.RotationDegrees is not { } degrees || !(degrees > 0.0))
         {
             return true;
         }
@@ -121,21 +121,19 @@ public static class ChainSimulator
         double degrees, double referenceHz, int processorSampleRateHz, IPhaseRotationLaw law)
     {
         ArgumentNullException.ThrowIfNull(law);
-        if (!(degrees > 0.0) || !(referenceHz > 0.0))
+        if (degrees == 0) return Complex.One;
+        try
         {
-            return Complex.One;
+            var section = PhaseRotationLaws.ResolveSection(law, degrees, referenceHz, processorSampleRateHz);
+            double hz = referenceHz > 0 ? referenceHz : law is FixedReferenceLaw fixedLaw ? fixedLaw.FixedReferenceHz : 1.0;
+            return section is { } filter
+                ? AllPassFilter.Response(filter, hz, processorSampleRateHz)
+                : law.Response(degrees, referenceHz, hz, processorSampleRateHz);
         }
-
-        // A constant-angle law has no filter but does deliver its angle as a phasor: the simulator must apply that phasor,
-        // not 0° (Req. 12.7).
-        if (law is ConstantLaw)
+        catch (ArgumentException)
         {
-            return law.Response(degrees, referenceHz, referenceHz, processorSampleRateHz);
+            return null;
         }
-
-        return law.Realize(degrees, referenceHz, processorSampleRateHz) is null
-            ? null
-            : law.Response(degrees, referenceHz, referenceHz, processorSampleRateHz);
     }
 
     /// <summary>
@@ -191,24 +189,9 @@ public static class ChainSimulator
                     ? new CrossoverEdge(highPass.Family, ScaledCorner(highPass, scale), highPass.SlopeDbPerOctave)
                     : null);
 
-        AllPassSpec? rotation = null;
-        if (declared.RotationDegrees is { } degrees &&
-            degrees > 0.0 && declared.RotationReferenceHz > 0.0 &&
-            law is not ConstantLaw)
-        {
-            rotation = law.Realize(degrees, declared.RotationReferenceHz, processorSampleRateHz)
-                ?? throw new ArgumentException(
-                    $"A lei de rotação do perfil não consegue realizar {PtBr.Number(degrees, 2)}° em " +
-                    $"{PtBr.Number(declared.RotationReferenceHz, 0)} Hz (Req. 12.7).",
-                    nameof(chain));
-        }
-
-        // A law without a filter (a constant angle) still rotates: it applies its own phasor at every frequency, which the
-        // simulator must reproduce instead of silently falling back to 0° (Req. 12.7).
-        double? rotationDegrees = law is ConstantLaw && declared.RotationDegrees is { } constant &&
-                                  constant > 0.0 && declared.RotationReferenceHz > 0.0
-            ? constant
-            : null;
+        AllPassSpec? rotation = PhaseRotationLaws.ResolveSection(law,
+            declared.RotationDegrees ?? 0, declared.RotationReferenceHz, processorSampleRateHz);
+        double? rotationDegrees = law is ConstantLaw ? declared.RotationDegrees : null;
         double rotationReferenceHz = declared.RotationReferenceHz;
 
         AllPassSpec? allPass = declared.AllPass is { } setting
@@ -307,11 +290,11 @@ public static class ChainSimulator
         }
     }
 
-    /// <summary>True when the chain asks the DSP for a phase rotation: an angle above zero at a positive reference.</summary>
+    /// <summary>True when the chain asks the DSP for a phase rotation: an active angle, even without a channel crossover.</summary>
     public static bool DialsRotation(ChannelChain chain)
     {
         ArgumentNullException.ThrowIfNull(chain);
-        return chain.RotationDegrees is { } degrees && degrees > 0.0 && chain.RotationReferenceHz > 0.0;
+        return chain.RotationDegrees is { } degrees && degrees > 0.0;
     }
 
     /// <summary>

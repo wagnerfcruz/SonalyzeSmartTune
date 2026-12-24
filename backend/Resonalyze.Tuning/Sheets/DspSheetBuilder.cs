@@ -57,7 +57,8 @@ public static class DspSheetBuilder
                 profile.CanProposeAllPass ? row.AllPass : null,
                 row.HighPass,
                 row.LowPass,
-                row.GainDb));
+                row.GainDb,
+                row.PeqBank));
         }
 
         var context = new SheetContext(

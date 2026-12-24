@@ -1,5 +1,8 @@
 using System.Numerics;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning;
+using Resonalyze.Tuning.Fingerprint;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Finetune;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;

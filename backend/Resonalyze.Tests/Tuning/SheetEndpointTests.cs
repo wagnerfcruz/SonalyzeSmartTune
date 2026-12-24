@@ -391,6 +391,24 @@ public sealed class SheetEndpointTests
     }
 
     [Fact]
+    public void ApplyingAndExportingTheSameSolutionSearchesOnce()
+    {
+        int solves = 0;
+        WizardEndpoints.Solver counted = (inputs, documents, intent, preset, ports) =>
+        {
+            solves++;
+            return Canned(inputs, documents, intent, preset, ports);
+        };
+        WizardSessionState state = Session();
+
+        WizardEndpoints.ApplyCandidate(new ApplyCandidateRequest(CandidateId: "1"), state, ports: null, solve: counted);
+        Export(new ExportSheetRequest(), state, counted);
+        Export(new ExportSheetRequest(), state, counted);
+
+        Assert.Equal(1, solves);
+    }
+
+    [Fact]
     public void AnUnknownCandidateIsRefused()
     {
         var result = WizardEndpoints.ApplyCandidate(

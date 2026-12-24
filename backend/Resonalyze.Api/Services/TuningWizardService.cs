@@ -1,4 +1,5 @@
 using Resonalyze.Tuning;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -14,11 +15,12 @@ public static class TuningWizardService
 
     public static WizardSolution Solve(WizardInputs inputs, IReadOnlyList<CaptureDocument> documents,
         PresetIntent intent = PresetIntent.NewTuning, string? presetVersionId = null,
-        PlannerPorts? ports = null, PlannerOptions? options = null, VariantDocument? variant = null)
+        PlannerPorts? ports = null, PlannerOptions? options = null, VariantDocument? variant = null,
+        CancellationToken cancellation = default)
     {
         if (intent == PresetIntent.NewTuning) presetVersionId = null;
         options ??= new();
-        ports ??= PlannerPorts.Default;
+        ports = Cancellable(ports ?? PlannerPorts.Default, cancellation);
         var log = new WizardDecisionLog();
         var warnings = new List<WizardMessage>();
         var presets = new List<Preset>();
@@ -46,6 +48,10 @@ public static class TuningWizardService
             warnings.Add(new(MissingPassengerCode, WizardMessageSeverity.Warning,
                 "O preset Ambos exige pa1 a pa3 em todas as vias participantes. Apenas Motorista está disponível."));
         }
+
+        foreach (var channel in inputs.Project.Car.Channels.Where(c => c.Role != ChannelRole.Subwoofer))
+            if (DriverProtection.ResolveFs(channel, inputs.EnvelopeMap).Warning is { } divergence)
+                warnings.Add(new("FS_SOURCES_DISAGREE", WizardMessageSeverity.Warning, divergence));
 
         IReadOnlyDictionary<string, int>? seed = null;
         var rear = ways.Where(w => w.Role == ChannelRole.Rear).ToArray();
@@ -90,9 +96,9 @@ public static class TuningWizardService
             if (refinement.Warnings.Count > 0) return Result(SolveStatus.Infeasible);
             front = front.Select(w => w with { Config = w.Config! with { DelayMs = refinement.WayOf(w.ChannelId)!.DelayMs } }).ToArray();
 
-            var request = WizardPlannerInputs.BassRequest(inputs, front, sub, planner, plan, options.TopN, options.BassMarginDropOct);
+            var request = WizardPlannerInputs.BassRequest(inputs, front, sub, planner, plan, options.TopN);
             if (request is null) return Fail(CrossoverPlanner.ChainDependencyCode, "Faltam os filtros certificados do grave.");
-            var selection = WizardBassSelection.Select(request, plan, front, sub, measured, points, options, ports);
+            var selection = WizardBassSelection.Select(request, plan, front, sub, measured, points, options, ports, planner.FsHzByChannel);
             if (selection is null)
                 return Fail("FINAL_JUNCTION_UNCERTIFIED", "Nenhum candidato tem cruzamento, vazamento e margem certificados na cadeia final.");
             var sheet = selection.Sheet;
@@ -115,7 +121,7 @@ public static class TuningWizardService
             RearFillReport? fill = null;
             if (rear.Length > 0)
             {
-                fill = WizardSheetBuilder.RearFillFor(sheet, front, rear, inputs.Profile);
+                fill = WizardSheetBuilder.RearFillFor(sheet, front, rear, inputs.Profile, planner.FsHzByChannel);
                 warnings.AddRange(fill.Warnings);
                 if (fill.Channels.Count != rear.Length) return Result(SolveStatus.Infeasible);
                 sheet = WizardSheetBuilder.WithRear(sheet, rear, fill, inputs.Profile.Grid);
@@ -151,6 +157,27 @@ public static class TuningWizardService
                 PredictionGroups = status == SolveStatus.Solved ? WizardSheetEvaluation.Groups(ways) : null
             };
     }
+
+    // Every expensive step of the planner goes through a port, so the caller's cancellation is honoured there.
+    private static PlannerPorts Cancellable(PlannerPorts ports, CancellationToken cancellation) =>
+        !cancellation.CanBeCanceled ? ports : ports with
+        {
+            BassSolve = request =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return ports.BassSolve(request with { Cancellation = cancellation });
+            },
+            BassEvaluate = (request, ticks, invert, level, rotation) =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return ports.BassEvaluate(request, ticks, invert, level, rotation);
+            },
+            UpperTune = (sides, options) =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return ports.UpperTune(sides, options);
+            }
+        };
 
     private static string? MissingJunction(WizardWay[] front, CrossoverPlan plan)
     {

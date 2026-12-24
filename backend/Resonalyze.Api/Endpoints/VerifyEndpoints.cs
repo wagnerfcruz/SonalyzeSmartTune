@@ -76,13 +76,24 @@ public sealed record VerificationContextDto(
     string? AppliedConfigVersionId,
     string? BaseConfigVersionId);
 
+/// <summary>One requested verification sum that could not be compared (N04).</summary>
+public sealed record VerificationRefusalDto(
+    string MeasurementId,
+    string? Key,
+    string? PointId,
+    string Reason,
+    string Code,
+    string Message,
+    IReadOnlyList<string>? MissingChannelIds = null);
+
 /// <summary>The verification's whole answer as the API shows it (Req. 23.1–23.4).</summary>
 public sealed record VerifyDto(
     bool Passed,
     VerificationContextDto Context,
     IReadOnlyList<SumComparisonDto> Sums,
     IReadOnlyList<CauseDto> Causes,
-    IReadOnlyList<AbVariantDto> Ab);
+    IReadOnlyList<AbVariantDto> Ab,
+    IReadOnlyList<VerificationRefusalDto>? Refusals = null);
 
 /// <summary>The A/B alone, with the message a client shows when the project has nothing to compare (Req. 23.4, 25.6).</summary>
 public sealed record AbDto(
@@ -409,7 +420,17 @@ public static class VerificationEndpoints
                     cause.Kind.ToString(), cause.ChannelId, cause.Description,
                     cause.ExplainedFraction, cause.ErrorBeforeDb, cause.ErrorAfterDb))
                 .ToArray()),
-            Array.AsReadOnly(report.Ab.Select(ToAbDto).ToArray()));
+            Array.AsReadOnly(report.Ab.Select(ToAbDto).ToArray()),
+            Array.AsReadOnly(report.UnresolvedSums
+                .Select(refusal => new VerificationRefusalDto(
+                    refusal.MeasurementId,
+                    refusal.Key,
+                    refusal.PointId,
+                    refusal.Reason.ToString(),
+                    refusal.Code,
+                    refusal.Message,
+                    refusal.MissingChannelIds))
+                .ToArray()));
     }
 
     /// <summary>Projects one comparison onto the API's own DTO.</summary>

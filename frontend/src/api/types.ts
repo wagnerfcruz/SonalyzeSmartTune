@@ -173,6 +173,17 @@ export interface VerificationContextDto {
   baseConfigVersionId: string | null;
 }
 
+/** One requested sum the backend refused to compare, with the reason in Portuguese. */
+export interface VerificationRefusalDto {
+  measurementId: string;
+  key: string | null;
+  pointId: string | null;
+  reason: string;
+  code: string;
+  message: string;
+  missingChannelIds?: string[] | null;
+}
+
 /** The verification's whole answer (Req. 23.1–23.4). */
 export interface VerifyDto {
   passed: boolean;
@@ -180,6 +191,8 @@ export interface VerifyDto {
   sums: SumComparisonDto[];
   causes: CauseDto[];
   ab: AbVariantDto[];
+  /** Sums that could not be compared; any of them prevents the approval. */
+  refusals?: VerificationRefusalDto[] | null;
 }
 
 /** The A/B alone, with the messages a client shows when there is nothing to compare (Req. 23.4, 25.6). */

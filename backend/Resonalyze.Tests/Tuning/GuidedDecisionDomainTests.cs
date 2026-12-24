@@ -526,7 +526,7 @@ public sealed class GuidedDecisionDomainTests
             bool isSum = step.Kind == GuidedTrialKind.Sum;
             measured = measured.WithMeasurement(new GuidedMeasurement(
                 step.Id, step.Kind, step.Way, step.Position, "a", 0.0,
-                isSum ? 0.30 : null, isSum ? -0.5 : null));
+                isSum ? (step.Id == sum.Id ? 0.30 : 0.90) : null, isSum ? -0.5 : null));
         }
 
         GuidedDecisionOutcome outcome = GuidedDecisionEvaluator.Evaluate(measured);
@@ -534,8 +534,10 @@ public sealed class GuidedDecisionDomainTests
         Assert.Contains(outcome.Readings, reading =>
             string.Equals(reading.Metric, "widthOct", StringComparison.Ordinal) &&
             Math.Abs(reading.Predicted - 0.30) < 1e-9 && reading.WithinTolerance);
-        Assert.DoesNotContain(outcome.Readings, reading => Math.Abs(reading.Predicted - 0.90) < 1e-9);
-        _ = sum;
+        Assert.Contains(outcome.Readings, reading =>
+            reading.Metric == "widthOct" && Math.Abs(reading.Predicted - 0.90) < 1e-9 && reading.WithinTolerance);
+        Assert.DoesNotContain(outcome.Readings, reading =>
+            reading.Metric == "widthOct" && reading.Engine == GuidedEngine.CSharp && !reading.WithinTolerance);
     }
 
     // Two variants heard at exactly the same loudness are the case the A/B exists for: a preference heard there is

@@ -55,11 +55,8 @@ public sealed class AcousticAuditWave4Tests
     [Fact]
     public void M12_CrossoverCandidateSpace_UsesProfileProcessorSampleRateInsteadOfHardcoded192k()
     {
-        DeviceProfile steg = DeviceProfile.FromPreset("steg-ss-dsp12");
-        DeviceProfile profile48k = steg with
-        {
-            Grid = steg.Grid with { ProcessorSampleRateHz = 48_000 }
-        };
+        DeviceProfile profile48k = DeviceProfile.FromPreset("steg-ss-dsp12",
+            ProfileOverrides.Empty.With(DeviceFactKeys.SampleRateHz, 48_000, FactStatus.UserProvided));
 
         IReadOnlyList<JunctionTuneOptions> groups =
             CrossoverCandidateSpace.TuneOptionGroups(profile48k, 200.0, 500.0);

@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Eq;
+using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using Resonalyze.Tuning.Refinement;
@@ -48,6 +50,15 @@ public static class DspExportCodes
 
     /// <summary>The export record already carries a round-trip verdict.</summary>
     public const string AlreadyVerifiedCode = "DSP_EXPORT_ALREADY_VERIFIED";
+
+    /// <summary>A channel high-pass violates the driver's mechanical protection floor.</summary>
+    public const string DriverProtectionCode = "DSP_EXPORT_DRIVER_PROTECTION";
+
+    /// <summary>A channel whose driver states its Fs has no high-pass, and the caller did not confirm it.</summary>
+    public const string MissingHighPassCode = "DSP_EXPORT_MISSING_HIGH_PASS";
+
+    /// <summary>A channel uses a phase control that the active device profile does not physically support.</summary>
+    public const string UnsupportedControlCode = "DSP_EXPORT_UNSUPPORTED_CONTROL";
 }
 
 /// <summary>A refused export or round-trip operation, with its stable code and the reason in Portuguese.</summary>
@@ -342,6 +353,9 @@ public static class DspExporter
     /// <param name="car">The car, whose channels name the destination outputs and labels.</param>
     /// <param name="format">The format to write.</param>
     /// <param name="revision">The revision the export is bound to; null reads the version's own base revision.</param>
+    /// <param name="envelopeMap">The gain-stage map, whose driver Fs joins the car's; null when there is none.</param>
+    /// <param name="confirmMissingHighPass">The operator confirmed that a way with a known Fs and no high-pass is
+    /// protected outside the DSP. Without it such a way is refused.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="DspExportRefusal">The export cannot be made; the code says why.</exception>
     public static DspExportPackage Export(
@@ -349,7 +363,9 @@ public static class DspExporter
         DeviceProfile profile,
         CarSetup car,
         IEqProfileFormat format,
-        RefinementRevision? revision = null)
+        RefinementRevision? revision = null,
+        GainStageMap? envelopeMap = null,
+        bool confirmMissingHighPass = false)
     {
         ArgumentNullException.ThrowIfNull(version);
         ArgumentNullException.ThrowIfNull(profile);
@@ -372,7 +388,7 @@ public static class DspExporter
         foreach (ChannelConfig channel in Ordered(version.Channels))
         {
             ChannelSetup setup = SetupOf(car, channel.ChannelId);
-            ValidateChannel(channel, profile, setup.ChannelId);
+            ValidateChannel(channel, profile, setup, envelopeMap, confirmMissingHighPass);
             DeclaredPeqBank bank = BankOf(channel);
             ValidateBank(channel, bank, capabilities);
 
@@ -396,7 +412,9 @@ public static class DspExporter
                 SuggestedFileName(version, channel.ChannelId, format),
                 content,
                 Sha256(content),
-                OmittedFields(format, channel, bank, bands, profile)));
+                Array.AsReadOnly(OmittedFields(format, channel, bank, bands, profile)
+                    .Concat(Warnings(channel, bank, setup, profile, envelopeMap))
+                    .ToArray())));
 
             rows.Add(Row(profile, car, channel, setup, bank, preampDb, allPassInFile, format));
         }
@@ -500,13 +518,16 @@ public static class DspExporter
         ArgumentNullException.ThrowIfNull(profile);
 
         var omitted = new List<DspOmittedField>();
+        int gainDecimals = StepDecimals(profile.Grid.Gain.StepDb, minDecimals: 2);
+        int delayDecimals = StepDecimals(profile.Grid.DelayStepMs, minDecimals: 2);
+        int crossoverDecimals = StepDecimals(profile.Grid.CrossoverFrequencyStepHz, minDecimals: 0);
 
         if (!format.CarriesPreamp && channel.GainDb != 0.0)
         {
             omitted.Add(new DspOmittedField(
                 "preamp",
                 $"O formato {format.Name} não carrega preamp: o ganho de saída fica no canal do DSP, não no arquivo.",
-                $"Digite o ganho de saída de {PtBr.Number(channel.GainDb, 2)} dB no canal '{channel.ChannelId}' do " +
+                $"Digite o ganho de saída de {PtBr.Number(channel.GainDb, gainDecimals)} dB no canal '{channel.ChannelId}' do " +
                 "software do DSP."));
         }
 
@@ -516,7 +537,7 @@ public static class DspExporter
             omitted.Add(new DspOmittedField(
                 "delay",
                 "O arquivo de EQ carrega o banco de PEQ e o preamp: o delay é um ajuste do canal, não do arquivo.",
-                $"Digite o delay de {PtBr.Number(profile.Grid.DelayMs(ticks), 2)} ms " +
+                $"Digite o delay de {PtBr.Number(profile.Grid.DelayMs(ticks), delayDecimals)} ms " +
                 $"({PtBr.Number(profile.Grid.DelayCm(ticks), 2)} cm) no canal '{channel.ChannelId}' do software do DSP."));
         }
 
@@ -534,7 +555,7 @@ public static class DspExporter
                 "highPass",
                 "O arquivo de EQ não carrega crossover: o high-pass é um ajuste do canal.",
                 $"Digite o high-pass {FilterFamilies.Display(highPass.Family)} de " +
-                $"{PtBr.Number(highPass.SlopeDbPerOctave, 0)} dB/oct em {PtBr.Number(highPass.FrequencyHz, 0)} Hz no " +
+                $"{PtBr.Number(highPass.SlopeDbPerOctave, 0)} dB/oct em {PtBr.Number(highPass.FrequencyHz, crossoverDecimals)} Hz no " +
                 $"canal '{channel.ChannelId}' do software do DSP."));
         }
 
@@ -544,16 +565,17 @@ public static class DspExporter
                 "lowPass",
                 "O arquivo de EQ não carrega crossover: o low-pass é um ajuste do canal.",
                 $"Digite o low-pass {FilterFamilies.Display(lowPass.Family)} de " +
-                $"{PtBr.Number(lowPass.SlopeDbPerOctave, 0)} dB/oct em {PtBr.Number(lowPass.FrequencyHz, 0)} Hz no " +
+                $"{PtBr.Number(lowPass.SlopeDbPerOctave, 0)} dB/oct em {PtBr.Number(lowPass.FrequencyHz, crossoverDecimals)} Hz no " +
                 $"canal '{channel.ChannelId}' do software do DSP."));
         }
 
         if (channel.RotationDegrees is { } rotation && rotation != 0.0)
         {
+            int rotationDecimals = StepDecimals(profile.RotationStepDegrees.Value, minDecimals: 0);
             omitted.Add(new DspOmittedField(
                 "phaseRotation",
                 "O arquivo de EQ não carrega rotação de fase: é um ajuste do canal.",
-                $"Digite a rotação de fase de {PtBr.Number(rotation, 0)} graus no canal '{channel.ChannelId}' do " +
+                $"Digite a rotação de fase de {PtBr.Number(rotation, rotationDecimals)} graus no canal '{channel.ChannelId}' do " +
                 "software do DSP."));
         }
 
@@ -566,12 +588,15 @@ public static class DspExporter
                                              Math.Abs(band.FrequencyHz - allPass.FrequencyHz) <= 1e-9);
             if (!written)
             {
+                int apDecimals = Math.Abs(allPass.FrequencyHz - Math.Round(allPass.FrequencyHz)) > 1e-4
+                    ? Math.Max(1, crossoverDecimals)
+                    : crossoverDecimals;
                 omitted.Add(new DspOmittedField(
                     "allPass",
                     $"O formato {format.Name} não realiza all-pass de {PtBr.Number(allPass.Order, 0)}ª ordem: o " +
                     "all-pass do canal foi omitido do arquivo.",
                     $"Digite o all-pass de {PtBr.Number(allPass.Order, 0)}ª ordem em " +
-                    $"{PtBr.Number(allPass.FrequencyHz, 0)} Hz" +
+                    $"{PtBr.Number(allPass.FrequencyHz, apDecimals)} Hz" +
                     (allPass.Order == 2 ? $" com Q {PtBr.Number(allPass.Q, 2)}" : string.Empty) +
                     $" no canal '{channel.ChannelId}' do software do DSP."));
             }
@@ -611,6 +636,47 @@ public static class DspExporter
         }
 
         return Array.AsReadOnly(omitted.ToArray());
+    }
+
+    // What the operator must check before playing the channel, listed with the manual fields so it stays on the record.
+    private static IEnumerable<DspOmittedField> Warnings(
+        ChannelConfig channel, DeclaredPeqBank bank, ChannelSetup setup, DeviceProfile profile, GainStageMap? envelopeMap)
+    {
+        // A tweeter is warned about even without a stated Fs: no floor is invented, only the absence is named.
+        if (channel.HighPass is null && setup.Role != ChannelRole.Subwoofer &&
+            (setup.Role == ChannelRole.Tweeter || DriverProtection.ResolveFs(setup, envelopeMap).EffectiveFsHz is not null))
+        {
+            yield return new DspOmittedField(
+                "missingHighPass",
+                $"O canal '{channel.ChannelId}' não tem passa-altas: o alto-falante recebe toda a faixa grave.",
+                "Antes de tocar, confirme que há um filtro externo protegendo o alto-falante ou ajuste um passa-altas no DSP.");
+        }
+
+        double peakDb = ChainPeakDb(channel, bank, profile);
+        if (peakDb > 0.05)
+        {
+            yield return new DspOmittedField(
+                "headroom",
+                $"A equalização e o ganho do canal '{channel.ChannelId}' somam até {PtBr.Number(peakDb, 1)} dB acima do " +
+                "sinal de entrada: uma música gravada no nível máximo pode estourar a saída do DSP.",
+                $"Reduza o nível de entrada ou o ganho do canal em {PtBr.Number(peakDb, 1)} dB, ou confira a folga no DSP.");
+        }
+    }
+
+    // The highest gain the filters, the bank and the output gain reach together. Rotation and all-pass have unit magnitude.
+    private static double ChainPeakDb(ChannelConfig channel, DeclaredPeqBank bank, DeviceProfile profile)
+    {
+        int rate = profile.Grid.ProcessorSampleRateHz;
+        Func<double, System.Numerics.Complex> response = ChainSimulator.Response(
+            new ChannelChain(channel.HighPass, channel.LowPass, bank, GainDb: channel.GainDb),
+            rate, law: null, ChainSimulator.BesselCornerScaleOf(profile));
+        double peak = 0.0;
+        foreach (double hz in EqualizationCurve.LogFrequencyGrid(20.0, Math.Min(20_000.0, 0.49 * rate), 481))
+        {
+            peak = Math.Max(peak, response(hz).Magnitude);
+        }
+
+        return 20.0 * Math.Log10(peak);
     }
 
     /// <summary>The SHA-256 of <paramref name="text"/>, lowercase hexadecimal.</summary>
@@ -703,7 +769,7 @@ public static class DspExporter
 
     private static DeclaredPeqBank BankOf(ChannelConfig channel)
     {
-        if (channel.PeqBank is not { State: PeqDeclarationState.Known } bank)
+        if (channel.PeqBank is not { State: PeqDeclarationState.Known or PeqDeclarationState.ConfirmedEmpty } bank)
         {
             throw new DspExportRefusal(
                 DspExportCodes.UnknownBankCode,
@@ -714,9 +780,12 @@ public static class DspExporter
         return bank;
     }
 
-    // The channel's own parameters against the profile's grid, before a byte is written.
-    private static void ValidateChannel(ChannelConfig channel, DeviceProfile profile, string channelId)
+    // The channel's own parameters against the profile's grid, capabilities and driver mechanical protection (N01/N06).
+    private static void ValidateChannel(
+        ChannelConfig channel, DeviceProfile profile, ChannelSetup setup, GainStageMap? envelopeMap,
+        bool confirmMissingHighPass)
     {
+        string channelId = setup.ChannelId;
         DeviceGrid grid = profile.Grid;
         if (!double.IsFinite(channel.DelayMs) || channel.DelayMs < -1e-9)
         {
@@ -748,19 +817,127 @@ public static class DspExporter
             throw new DspExportRefusal(DspExportCodes.OffGridCode, gain.Message!);
         }
 
-        foreach (FilterSetting? filter in new[] { channel.HighPass, channel.LowPass })
-        {
-            if (filter is null)
-            {
-                continue;
-            }
+        ValidateCrossoverFilter(channel.HighPass, "high-pass", grid, channelId);
+        ValidateCrossoverFilter(channel.LowPass, "low-pass", grid, channelId);
 
-            GridResult<FilterSetting> checkedFilter = grid.CheckFilter(filter);
-            if (!checkedFilter.IsAccepted)
+        ResolvedDriverFs resolvedFs = DriverProtection.ResolveFs(setup, envelopeMap);
+        if (channel.HighPass is null && !confirmMissingHighPass &&
+            setup.Role != ChannelRole.Subwoofer && resolvedFs.EffectiveFsHz is { } unprotectedFs)
+        {
+            throw new DspExportRefusal(
+                DspExportCodes.MissingHighPassCode,
+                $"O canal '{channelId}' não tem passa-altas, e o alto-falante tem Fs de {PtBr.Number(unprotectedFs, 1)} Hz. " +
+                "Ajuste o filtro ou confirme que a proteção é feita fora do DSP.");
+        }
+
+        if (channel.HighPass is { } highPass)
+        {
+            if (!DriverProtection.IsSafeHighPass(highPass, resolvedFs.EffectiveFsHz, setup.Role))
             {
-                throw new DspExportRefusal(DspExportCodes.OffGridCode, checkedFilter.Message!);
+                double floor = DriverProtection.MinSafeHighPassHz(resolvedFs.EffectiveFsHz, highPass.SlopeDbPerOctave)!.Value;
+                throw new DspExportRefusal(
+                    DspExportCodes.DriverProtectionCode,
+                    $"O high-pass de {PtBr.Number(highPass.FrequencyHz, 1)} Hz ({highPass.SlopeDbPerOctave} dB/oct) " +
+                    $"do canal '{channelId}' viola o piso de proteção mecânica de {PtBr.Number(floor, 1)} Hz " +
+                    $"(Fs = {PtBr.Number(resolvedFs.EffectiveFsHz!.Value, 1)} Hz).");
             }
         }
+
+        if (channel.RotationDegrees is { } rotation && Math.Abs(rotation) > 1e-9)
+        {
+            if (!profile.PhaseRotation.Value)
+            {
+                throw new DspExportRefusal(
+                    DspExportCodes.UnsupportedControlCode,
+                    $"O canal '{channelId}' solicita rotação de fase ({PtBr.Number(rotation, 1)}°), mas o perfil " +
+                    $"'{profile.DisplayName}' não oferece controle físico de rotação de fase.");
+            }
+
+            if (!double.IsFinite(rotation) || rotation < 0.0 || rotation >= 360.0)
+            {
+                throw new DspExportRefusal(
+                    DspExportCodes.OffGridCode,
+                    $"A rotação de fase de {PtBr.Number(rotation, 2)}° do canal '{channelId}' está fora da faixa [0°, 360°).");
+            }
+
+            double step = profile.RotationStepDegrees.Value;
+            if (double.IsFinite(step) && step > 0.0)
+            {
+                double quantizedRotation = Math.Round(rotation / step, MidpointRounding.AwayFromZero) * step;
+                if (Math.Abs(rotation - quantizedRotation) > 1e-4)
+                {
+                    throw new DspExportRefusal(
+                        DspExportCodes.OffGridCode,
+                        $"A rotação de fase de {PtBr.Number(rotation, 2)}° do canal '{channelId}' está fora da grade de " +
+                        $"{PtBr.Number(step, 2)}° do perfil.");
+                }
+            }
+        }
+
+        if (channel.AllPass is { } allPass)
+        {
+            if (!profile.AllPass.Value)
+            {
+                throw new DspExportRefusal(
+                    DspExportCodes.UnsupportedControlCode,
+                    $"O canal '{channelId}' solicita filtro all-pass, mas o perfil '{profile.DisplayName}' não oferece " +
+                    "controle físico de all-pass.");
+            }
+
+            if ((allPass.Order != 1 && allPass.Order != 2) ||
+                !double.IsFinite(allPass.FrequencyHz) || allPass.FrequencyHz <= 0.0 || allPass.FrequencyHz >= grid.NyquistHz ||
+                (allPass.Order == 2 && (!double.IsFinite(allPass.Q) || allPass.Q <= 0.0)))
+            {
+                throw new DspExportRefusal(
+                    DspExportCodes.OffGridCode,
+                    $"O all-pass do canal '{channelId}' tem parâmetros fora da faixa realizável do perfil.");
+            }
+        }
+    }
+
+    private static void ValidateCrossoverFilter(FilterSetting? filter, string label, DeviceGrid grid, string channelId)
+    {
+        if (filter is null)
+        {
+            return;
+        }
+
+        GridResult<FilterSetting> checkedFilter = grid.CheckFilter(filter);
+        if (!checkedFilter.IsAccepted)
+        {
+            throw new DspExportRefusal(DspExportCodes.OffGridCode, checkedFilter.Message!);
+        }
+
+        double quantizedHz = checkedFilter.Value.FrequencyHz;
+        if (Math.Abs(filter.FrequencyHz - quantizedHz) > 1e-4)
+        {
+            int decimals = StepDecimals(grid.CrossoverFrequencyStepHz, minDecimals: 1);
+            throw new DspExportRefusal(
+                DspExportCodes.OffGridCode,
+                $"O {label} de {PtBr.Number(filter.FrequencyHz, decimals)} Hz do canal '{channelId}' está fora da grade " +
+                $"de {PtBr.Number(grid.CrossoverFrequencyStepHz, decimals)} Hz do perfil (o passo mais próximo seria " +
+                $"{PtBr.Number(quantizedHz, decimals)} Hz).");
+        }
+    }
+
+    private static int StepDecimals(double step, int minDecimals)
+    {
+        if (!double.IsFinite(step) || step <= 0.0)
+        {
+            return minDecimals;
+        }
+
+        for (int d = minDecimals; d < 4; d++)
+        {
+            double scaled = step * Math.Pow(10.0, d);
+            if (Math.Abs(scaled - Math.Round(scaled)) < 1e-6)
+            {
+                return d;
+            }
+        }
+
+        // A step no short decimal represents, such as one sample at 48 kHz (1/48 ms), keeps the most digits.
+        return 4;
     }
 
     // The bank's slots against what the processor realizes: its slot count, its shapes, its band gain range and its

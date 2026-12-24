@@ -160,6 +160,35 @@ public sealed class CrossoverPlannerEndpointTests
         }
     }
 
+    [Fact]
+    public void TheCrossoverRouteEnforcesTheFsTheCarDeclares()
+    {
+        ProjectDocument project = Project(includeSubwoofer: true);
+        var state = State(project with
+        {
+            Car = project.Car with
+            {
+                Channels = project.Car.Channels
+                    .Select(c => c.Role == ChannelRole.Midbass ? c with { FsHz = 50.0 } : c).ToArray()
+            }
+        });
+        var highPasses = new List<FilterSetting>();
+        var ports = PlannerPorts.Default with
+        {
+            BassSolve = request =>
+            {
+                highPasses.Add(request.Filters.MidbassHighPass!);
+                return new SubSolveResult([], [], null!, string.Empty);
+            }
+        };
+
+        WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 1, BassPairs: 10_000), state, ports);
+
+        // 24 dB/oct may not start below twice the resonance: 100 Hz for this driver.
+        Assert.NotEmpty(highPasses);
+        Assert.DoesNotContain(highPasses, hp => hp.SlopeDbPerOctave == 24 && hp.FrequencyHz < 100.0);
+    }
+
     [Theory]
     [InlineData(20.04, 2000)]
     [InlineData(21.00, null)]
@@ -185,22 +214,28 @@ public sealed class CrossoverPlannerEndpointTests
     }
 
     [Fact]
-    public void TheEndpoint_RefusesTheMidbassMidJunction_WhenTheLowPassCostsMoreThanPointOneOctave()
+    public void TheEndpoint_NamesTheRefusedMidbassMidJunction_InsteadOfOmittingItInSilence()
     {
-        // Req. 15.4, the NEGATIVE side of the bass protection, through the HTTP route and on the REAL engines. This fixture's
-        // bass junction resolves around 47 Hz (before = 2.344 oct of Margin), and the midbass↔midrange low-pass it would dial
-        // sits near 200 Hz: measured on the solver's own EvaluateAt, that low-pass takes the bass Margin down by 1.28 oct,
-        // an order of magnitude past the 0.1-octave limit. The junction is therefore refused — and the contract for a refused
-        // PLAN (as opposed to lost captures) is a 200 whose MidbassMid entry is EMPTY with a typed warning, never a silent
-        // omission: the caller must learn which junction gave way and why.
-        WizardSessionState state = BaselineProject();
+        // Req. 15.2, 15.8: a refused junction is a 200 with a typed warning, never a silent omission. The refusal here is
+        // plain arithmetic: a device with only 12 dB/oct filters cannot put the ways 24 dB apart one octave out. Even the
+        // widest pair the junction allows (150/600 Hz) leaves about 19 dB at 600 Hz.
+        WizardSessionState state = State(Project(includeSubwoofer: true) with
+        {
+            Profile = ProjectMapper.ToProfileState(DeviceProfile.FromPreset(
+                "steg-ss-dsp12",
+                ProfileOverrides.Empty
+                    .With(DeviceFactKeys.FilterGrid,
+                        new[] { new FilterFamilySlopes(CrossoverFilterFamily.LinkwitzRiley, [12]) },
+                        FactStatus.UserProvided)
+                    .With(DeviceFactKeys.MaxDelayMs, 0.1, FactStatus.UserProvided)))
+        });
 
         var result = WizardEndpoints.Crossovers(new CrossoversRequest(TopN: 3, BassPairs: 1), state);
 
         var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
         CrossoversDto value = success.Value!;
 
-        // The bass junction itself still resolves: the protection refuses the UPPER junction, not the bass one.
+        // The bass junction itself still resolves: only the UPPER junction is refused.
         Assert.Contains(value.Junctions, entry => entry.Junction == CrossoverPlanner.SubMidbass);
 
         // The midbass↔midrange junction contributes no candidates, and the caller is TOLD so: the plan omits the junction
@@ -357,7 +392,7 @@ public sealed class CrossoverPlannerEndpointTests
 
         var problem = Assert.IsType<ProblemHttpResult>(result.Result);
         Assert.Equal(StatusCodes.Status400BadRequest, problem.StatusCode);
-        Assert.Contains("0,1 oitava", System.Text.Json.JsonSerializer.Serialize(problem.ProblemDetails),
+        Assert.Contains("margem do grave", System.Text.Json.JsonSerializer.Serialize(problem.ProblemDetails),
             StringComparison.OrdinalIgnoreCase);
     }
 
@@ -401,13 +436,12 @@ public sealed class CrossoverPlannerEndpointTests
         var success = Assert.IsType<JsonHttpResult<CrossoversDto>>(result.Result);
         CrossoversDto value = success.Value!;
 
-        // The window MECHANISM is what this test reads, and it is independent of whether the junction is published: with the
-        // midbass↔midrange refused by the 0.1-octave protection, the plan withholds the mid↔tweeter junction rather than
-        // scoring it against a chain the sheet cannot run (the ChainDependencyCode warning below), so publication is NOT
-        // asserted here. The publication path is covered by the junction-level tests on a fixture whose front chain resolves.
-        Assert.DoesNotContain(value.Junctions, entry =>
-            entry.Junction == CrossoverPlanner.MidrangeTweeter && entry.Top.Count > 0);
-        Assert.Contains(value.Warnings, warning =>
+        // With the front re-timed for the midbass low-pass (Req. 15.4) the midbass↔midrange junction resolves on this fixture,
+        // so the chain below the tweeter is known and the mid↔tweeter junction must be published, inside its own class.
+        JunctionCandidatesDto tweeter = Assert.Single(
+            value.Junctions, entry => entry.Junction == CrossoverPlanner.MidrangeTweeter);
+        Assert.True(Assert.Single(tweeter.Top).CrossingHz > 640.0);
+        Assert.DoesNotContain(value.Warnings, warning =>
             warning.Code == CrossoverPlanner.ChainDependencyCode);
 
         // The mechanism, read directly: a tweeter's spectrum on the mid↔tweeter grid still carries 20 kHz, while the same

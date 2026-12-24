@@ -321,7 +321,15 @@ public static class MmmRoundBuilder
             for (int subIndex = 0; subIndex < subAveragesDb.Count; subIndex++)
             {
                 IReadOnlyList<double?> subAverage = subAveragesDb[subIndex];
-                if (subAverage[band] is not { } level || !double.IsFinite(level))
+                if (subAverage[band] is not { } level)
+                {
+                    continue;
+                }
+
+                // −∞ marks a valid sub-average whose linear power measured exactly zero (distinct from null/NaN,
+                // which means unmeasured). It enters the linear-mean denominator without polluting dB dispersion.
+                bool isZeroPower = double.IsNegativeInfinity(level);
+                if (!isZeroPower && !double.IsFinite(level))
                 {
                     continue;
                 }
@@ -336,9 +344,14 @@ public static class MmmRoundBuilder
                     }
                 }
 
+                totalWeight += weight;
+                if (isZeroPower)
+                {
+                    continue;
+                }
+
                 double corrected = level + correction + anchorDb;
                 weightedPower += weight * Math.Pow(10.0, corrected / 10.0);
-                totalWeight += weight;
                 sum += corrected;
                 sumOfSquares += corrected * corrected;
                 lowest = Math.Min(lowest, corrected);
@@ -346,7 +359,7 @@ public static class MmmRoundBuilder
                 measured++;
             }
 
-            if (measured == 0 || totalWeight == 0)
+            if (totalWeight == 0)
             {
                 continue;
             }

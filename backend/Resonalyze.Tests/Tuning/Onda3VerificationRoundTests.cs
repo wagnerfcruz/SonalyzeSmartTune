@@ -48,6 +48,9 @@ public sealed class Onda3VerificationRoundTests
         VerificationRoundDto first = StartRound(state, applied);
         Assert.True(first.Created);
         Assert.Equal(applied, first.ConfigVersionId);
+        // The exported version keeps the EQ the engine knew: without it no sum of this version could be predicted.
+        Assert.All(state.GetSnapshot().ConfigVersions.Single(version => version.Id == applied).Channels,
+            channel => Assert.Equal(PeqDeclarationState.ConfirmedEmpty, channel.PeqBank?.State));
         VerificationRoundDto again = StartRound(state, applied);
         Assert.False(again.Created);
         Assert.Equal(first.Round.Id, again.Round.Id);
@@ -80,7 +83,7 @@ public sealed class Onda3VerificationRoundTests
         // Every sum was compared: the plants came from r0 and the sums from r1, so no band is unreadable and the report is
         // the whole system's. The verdict itself is the measured car's — this fixture's captures are not the sheet's — but
         // the COMPARISON is complete, which is what a verification with no plant could not produce.
-        Assert.Equal(4, dto.Sums.Count);
+        Assert.True(dto.Sums.Count == 4, Describe(dto));
         Assert.All(dto.Sums, sum => Assert.True(sum.CoverageComplete, Describe(dto)));
         Assert.All(dto.Sums, sum => Assert.Empty(sum.UnreadableBands));
         Assert.All(dto.Sums, sum => Assert.All(sum.Bands, band => Assert.NotNull(band.RmsErrorDb)));
@@ -370,7 +373,7 @@ public sealed class Onda3VerificationRoundTests
         SampleRate = round.SampleRateHz,
         SweepLength = round.SampleRateHz,
         SweepCount = 1,
-        SweepLevelDbfs = 0.0,
+        SweepLevelDbfs = -12.0,
         LowFrequencyHz = 20.0,
         HighFrequencyHz = 20_000.0,
         Name = $"soma {kind}",
@@ -400,7 +403,8 @@ public sealed class Onda3VerificationRoundTests
     private static string Describe(VerifyDto dto) =>
         string.Join(" | ", dto.Sums.Select(sum =>
             $"{sum.Kind}: passed={sum.Passed} coverage={sum.CoverageComplete} " +
-            $"bands=[{string.Join(", ", sum.Bands.Select(band => $"{band.Junction}:{band.RmsErrorDb?.ToString("0.00") ?? "null"}"))}]"));
+            $"bands=[{string.Join(", ", sum.Bands.Select(band => $"{band.Junction}:{band.RmsErrorDb?.ToString("0.00") ?? "null"}"))}]")) +
+        string.Join(" | ", (dto.Refusals ?? []).Select(refusal => $" {refusal.Key}: {refusal.Code} {refusal.Message}"));
 
     private static int PeakOf(double[] samples)
     {
@@ -458,13 +462,13 @@ public sealed class Onda3VerificationRoundTests
             PresetKind.Driver,
             Array.AsReadOnly(new[]
             {
-                new SheetRow("sub", "Sub", 0.0, 0.0, true, null, null, null, null, -3.0),
+                new SheetRow("sub", "Sub", 0.0, 0.0, true, null, null, null, null, -3.0, DeclaredPeqBank.ConfirmedEmpty),
                 new SheetRow("mb-l", "MB L", 1.38, 47.36, false, null, null,
-                    new FilterSetting(CrossoverFilterFamily.Butterworth, 24, 80), null, -1.5),
+                    new FilterSetting(CrossoverFilterFamily.Butterworth, 24, 80), null, -1.5, DeclaredPeqBank.ConfirmedEmpty),
                 new SheetRow("mb-r", "MB R", 1.38, 47.36, false, null, null,
-                    new FilterSetting(CrossoverFilterFamily.Butterworth, 24, 80), null, -1.5),
+                    new FilterSetting(CrossoverFilterFamily.Butterworth, 24, 80), null, -1.5, DeclaredPeqBank.ConfirmedEmpty),
                 new SheetRow("tw-l", "TW L", 2.05, 70.36, false, null, null,
-                    new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 3_150), null, -2.0)
+                    new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 3_150), null, -2.0, DeclaredPeqBank.ConfirmedEmpty)
             }),
             [new JunctionReport("sub-midbass", "Sub ↔ midbass", score, 80.0, 3, PowerSumDb: null)],
             null);

@@ -74,48 +74,24 @@ public sealed class ReauditAcceptanceTests
         Complex b = late[at70].Value!.Value;
         Assert.InRange(Math.Abs(RelativePhaseDegrees(a, b)), 126.0 - 8.0, 126.0 + 8.0);
 
-        // The reference is computed independently, on the SAME grid and with the SAME 1/6-octave vector average, from
-        // the ANALYTIC phasors of the two impulses — e^(−j2πf·t) for a unit impulse at t — instead of from the reader's
-        // own windowed transform. Use the injected amplitude to check both absolute components of the sum.
+        // Removing and restoring a pure delay around the vector average leaves the exact
+        // phasor at the centre frequency. Compare to the two physical arrivals directly.
         double[] grid = JunctionReader.GridOf(junction);
         double tauEarly = peak / (double)Rate;
         double tauLate = (peak + delaySamples) / (double)Rate;
-        var rawEarly = new Complex[grid.Length];
-        var rawLate = new Complex[grid.Length];
-        for (int i = 0; i < grid.Length; i++)
-        {
-            rawEarly[i] = Complex.FromPolarCoordinates(1.0, -Math.Tau * grid[i] * tauEarly);
-            rawLate[i] = Complex.FromPolarCoordinates(1.0, -Math.Tau * grid[i] * tauLate);
-        }
-
-        // ±8 grid points is the 1/6-octave window at 96 points per octave. The window of an edge point is clipped by the
-        // grid, so the comparison takes only the points whose window is whole.
-        const int halfWindowPoints = 8;
         int compared = 0;
         double worstError = 0.0;
         double worstAt = 0.0;
-        for (int i = halfWindowPoints; i < early.Count - halfWindowPoints; i++)
+        for (int i = 0; i < early.Count; i++)
         {
             if (early[i].Value is not { } first || late[i].Value is not { } second)
             {
                 continue;
             }
 
-            Complex sum = first + second;
-            Complex avgEarly = Complex.Zero;
-            Complex avgLate = Complex.Zero;
-            for (int j = i - halfWindowPoints; j <= i + halfWindowPoints; j++)
-            {
-                avgEarly += rawEarly[j];
-                avgLate += rawLate[j];
-            }
-
-            const int windowLength = 2 * halfWindowPoints + 1;
-            avgEarly /= windowLength;
-            avgLate /= windowLength;
-
-            Complex actual = sum;
-            Complex expected = amplitude * (avgEarly + avgLate);
+            Complex actual = first + second;
+            Complex expected = amplitude * (Complex.Exp(-Complex.ImaginaryOne * Math.Tau * grid[i] * tauEarly)
+                + Complex.Exp(-Complex.ImaginaryOne * Math.Tau * grid[i] * tauLate));
             double error = Math.Max(
                 Math.Abs(actual.Real - expected.Real), Math.Abs(actual.Imaginary - expected.Imaginary));
             if (error > worstError)

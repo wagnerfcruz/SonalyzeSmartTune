@@ -1,4 +1,5 @@
 using Resonalyze.Dsp;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
@@ -74,26 +75,17 @@ public static class WizardPlannerInputs
             MidbassChannelIds: leftMidbass is null || rightMidbass is null
                 ? null
                 : Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }),
-            // The car's own Fs per channel (T20): the planner refuses a high-pass below the floor each driver's resonance
-            // allows. A channel that states none is left out, so it has no floor to enforce.
-            FsHzByChannel: FsOf(inputs.Project),
+            // Effective Fs per non-subwoofer channel (T20/N01), resolved centrally from CarSetup and GainStageMap.
+            FsHzByChannel: FsOf(inputs.Project, inputs.EnvelopeMap),
             // The subwoofer's subsonic high-pass (T20): the filter the car declares on the sub enters the bass junction's
             // simulation, because its phase rotation moves the crossing. Null when the sub declares none.
             Subsonic: subWay?.Config?.HighPass);
     }
 
-    // Each channel's Fs, in Hz, from the car setup: only the channels that state a positive, finite one.
-    private static IReadOnlyDictionary<string, double>? FsOf(ProjectSnapshot project)
+    /// <summary>Effective Fs per non-subwoofer channel, resolved from CarSetup and the optional GainStageMap.</summary>
+    public static IReadOnlyDictionary<string, double>? FsOf(ProjectSnapshot project, GainStageMap? envelopeMap = null)
     {
-        var fs = new Dictionary<string, double>(StringComparer.Ordinal);
-        foreach (ChannelSetup channel in project.Car.Channels)
-        {
-            if (channel.FsHz is { } value && value > 0.0 && double.IsFinite(value))
-            {
-                fs[channel.ChannelId] = value;
-            }
-        }
-
+        IReadOnlyDictionary<string, double> fs = DriverProtection.ResolveFsByChannel(project.Car, envelopeMap);
         return fs.Count == 0 ? null : fs;
     }
 
@@ -127,7 +119,7 @@ public static class WizardPlannerInputs
         IReadOnlyList<WizardWay> front,
         WizardWay subWay,
         PlannerInputs plannerInputs,
-        CrossoverPlan crossovers, int topN = 3, double maxMarginDropOct = 0.1)
+        CrossoverPlan crossovers, int topN = 3)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(front);
@@ -144,8 +136,7 @@ public static class WizardPlannerInputs
         var bass = crossovers.Junctions.FirstOrDefault(j => j.Junction == CrossoverPlanner.SubMidbass)?.Top.FirstOrDefault();
         if (bass?.Bass is null || !CertifiedBass(bass.Bass)) return null;
         var upper = crossovers.Junctions.FirstOrDefault(j => j.Junction == CrossoverPlanner.MidbassMidrange)?.Top.FirstOrDefault();
-        if (plannerInputs.MidbassMid is not null && (upper is null || !double.IsFinite(upper.BassMarginDropOct) ||
-            upper.BassMarginDropOct > maxMarginDropOct)) return null;
+        if (plannerInputs.MidbassMid is not null && (upper is null || !double.IsFinite(upper.BassMarginDropOct))) return null;
 
         var filters = new SubFilters(subWay.Config?.HighPass, bass.LowerLowPass, bass.UpperHighPass,
             upper?.LowerLowPass, inputs.Profile.Grid.Gain.MaxDb);

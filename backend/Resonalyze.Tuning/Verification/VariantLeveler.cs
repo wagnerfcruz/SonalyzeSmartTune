@@ -124,6 +124,12 @@ public static class VariantLeveler
         IReadOnlyList<ChannelPlant> plants,
         string point)
     {
+        // A variant whose EQ or filters are unknown has no level to match by.
+        if (!variant.Channels.All(SumPredictor.IsChainDeclared))
+        {
+            return null;
+        }
+
         DeviceProfile profile = inputs.Profile;
         var chains = new Dictionary<string, ChannelChain>(StringComparer.Ordinal);
         foreach (ChannelConfig config in variant.Channels)

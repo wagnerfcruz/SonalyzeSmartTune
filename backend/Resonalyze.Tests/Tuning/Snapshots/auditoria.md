@@ -24,12 +24,12 @@ Status: reprovado
 
 | Item | Valor | Detalhe | Ação |
 | --- | --- | --- | --- |
-| Subwoofer e midbass — perda de soma | -9.86 dB | Pior caso nas duas laterais e em todos os pontos, no cruzamento de 85 Hz. | — |
-| Subwoofer e midbass — vale | -8.27 dB | Vale mediano contra o limite de -3,5 dB. | Ajuste o atraso e o cruzamento da junção até o vale voltar acima do limite. |
-| Midbass e midrange — perda de soma | -6.41 dB | Pior caso nas duas laterais e em todos os pontos, no cruzamento de 395 Hz. | — |
-| Midbass e midrange — vale | 0.31 dB | Vale mediano contra o limite de -3,5 dB. | — |
-| Midrange e tweeter — perda de soma | -2.95 dB | Pior caso nas duas laterais e em todos os pontos, no cruzamento de 2956 Hz. | — |
-| Midrange e tweeter — vale | -36.40 dB | Vale mediano contra o limite de -3,5 dB. | Ajuste o atraso e o cruzamento da junção até o vale voltar acima do limite. |
+| Subwoofer e midbass — perda de soma | -10.01 dB | Pior caso nas duas laterais e em todos os pontos, no cruzamento de 85 Hz. | — |
+| Subwoofer e midbass — vale | -8.26 dB | Vale mediano contra o limite de -3,5 dB. | Ajuste o atraso e o cruzamento da junção até o vale voltar acima do limite. |
+| Midbass e midrange — perda de soma | -6.29 dB | Pior caso nas duas laterais e em todos os pontos, no cruzamento de 392 Hz. | — |
+| Midbass e midrange — vale | -2.21 dB | Vale mediano contra o limite de -3,5 dB. | — |
+| Midrange e tweeter — perda de soma | -5.18 dB | Pior caso nas duas laterais e em todos os pontos, no cruzamento de 2977 Hz. | — |
+| Midrange e tweeter — vale | -0.77 dB | Vale mediano contra o limite de -3,5 dB. | — |
 
 ## Polaridade por junção
 
@@ -98,5 +98,5 @@ Status: aprovado
 
 | Item | Valor | Detalhe | Ação |
 | --- | --- | --- | --- |
-| MB L | -1.02 dB | O midbass não cai abaixo da própria média em nenhuma banda de terça de oitava entre 130 e 250 Hz. | — |
-| MB R | -1.02 dB | O midbass não cai abaixo da própria média em nenhuma banda de terça de oitava entre 130 e 250 Hz. | — |
+| MB L | -0.95 dB | O midbass não cai abaixo da própria média em nenhuma banda de terça de oitava entre 130 e 250 Hz. | — |
+| MB R | -0.95 dB | O midbass não cai abaixo da própria média em nenhuma banda de terça de oitava entre 130 e 250 Hz. | — |

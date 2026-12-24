@@ -6,6 +6,7 @@ using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Level;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
+using Resonalyze.Tuning.Wizard;
 using Resonalyze.Tuning.Quality;
 
 namespace Resonalyze.Api.Endpoints;
@@ -124,7 +125,7 @@ public static partial class WizardEndpoints
         {
             return ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Orçamento inválido", CrossoversNoBassEvaluationCode,
-                "A junção do grave precisa de ao menos uma avaliação completa: com zero pares a proteção de 0,1 oitava " +
+                "A junção do grave precisa de ao menos uma avaliação completa: com zero pares a proteção da margem do grave " +
                 "não pode ser conferida.");
         }
 
@@ -288,13 +289,14 @@ public static partial class WizardEndpoints
             FrontLargestInternalDelayMs: LargestInternalDelayMs(
                 project, project.ConfigVersionOfRound(roundId)?.Id, sub.ChannelId),
             SubChannelIds: Array.AsReadOnly(new[] { sub.ChannelId }),
-            MidbassChannelIds: Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }));
+            MidbassChannelIds: Array.AsReadOnly(new[] { leftMidbass.ChannelId, rightMidbass.ChannelId }),
+            FsHzByChannel: WizardPlannerInputs.FsOf(project, snapshot.EnvelopeMap));
 
-        // Without an explicit budget the planner reads EVERY survivor of its short list, which is the design's own bound
-        // (Req. 15.2); a caller that wants a cheaper plan passes BassPairs, and zero is refused above.
+        // Without an explicit budget the planner uses its own default; a caller that wants a cheaper or a wider plan passes
+        // BassPairs, and zero is refused above.
         var options = new PlannerOptions(
             TopN: request.TopN is { } top && top > 0 ? top : 3,
-            BassFullEvaluations: request.BassPairs is { } pairs ? pairs : null);
+            BassFullEvaluations: request.BassPairs ?? PlannerOptions.DefaultBassFullEvaluations);
         CrossoverPlan plan = CrossoverPlanner.Plan(inputs, profile, options, ports);
         if (targetProblem is not null)
         {

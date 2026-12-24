@@ -245,7 +245,7 @@ public sealed class MmmStreamingAccumulator
         {
             for (int band = 0; band < grid.Length; band++)
             {
-                if (double.IsFinite(frameBands[band]))
+                if (double.IsFinite(frameBands[band]) && frameBands[band] >= 0.0)
                 {
                     power[band] += frameBands[band];
                     count[band]++;
@@ -290,7 +290,7 @@ public sealed class MmmStreamingAccumulator
         {
             for (int band = 0; band < grid.Length; band++)
             {
-                if (double.IsFinite(frameBands[band]))
+                if (double.IsFinite(frameBands[band]) && frameBands[band] >= 0.0)
                 {
                     count[band]++;
                 }
@@ -558,12 +558,13 @@ public sealed class MmmStreamingAccumulator
                 power += framePower[bin];
             }
 
-            if (power > 0.0)
+            if (double.IsFinite(power) && power >= 0.0)
             {
                 frameBands[band] = power;
 
                 // Running mean, not a sum divided at the end: identical windows then preserve the RMS exactly, because
-                // mean + (p − mean)/n is p to the last bit whenever p equals the mean so far.
+                // mean + (p − mean)/n is p to the last bit whenever p equals the mean so far. Valid zero-power
+                // readings still enter the denominator so the linear power average is unbiased.
                 int count = ++bandSamples[band];
                 bandPower[band] += (power - bandPower[band]) / count;
             }

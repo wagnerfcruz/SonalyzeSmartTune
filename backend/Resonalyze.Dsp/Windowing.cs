@@ -148,24 +148,16 @@ namespace Resonalyze.Dsp
                 right *= 2.0 / total;
             }
 
-            int nLeft = (int)Math.Round(left * (window - 1.0) * 0.5);
-            int nRight = right > 0
-                ? (int)Math.Round((window - 1.0) * (1.0 - right * 0.5))
-                : window;
-
-            for (int i = 0; i < nLeft; i++)
+            double fadeIn = left * (window - 1) * 0.5;
+            double fadeOut = right * (window - 1) * 0.5;
+            for (int i = 0; i < window; i++)
             {
-                windowFunction[i] = 0.5 * (1 + Math.Cos(Math.PI * (2.0 * i / (left * (window - 1.0)) - 1.0)));
-            }
-
-            for (int i = nLeft; i < Math.Min(nRight, window); i++)
-            {
-                windowFunction[i] = 1.0;
-            }
-
-            for (int i = Math.Max(nLeft, nRight); i < window; i++)
-            {
-                windowFunction[i] = 0.5 * (1 + Math.Cos(Math.PI * (2.0 * i / (right * (window - 1.0)) - 2.0 / right + 1.0)));
+                int fromEnd = window - 1 - i;
+                windowFunction[i] = i < fadeIn
+                    ? 0.5 * (1 - Math.Cos(Math.PI * i / fadeIn))
+                    : fromEnd < fadeOut
+                        ? 0.5 * (1 - Math.Cos(Math.PI * fromEnd / fadeOut))
+                        : 1.0;
             }
 
             return windowFunction;

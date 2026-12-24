@@ -1,3 +1,4 @@
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -7,7 +8,7 @@ namespace Resonalyze.Tuning.Wizard;
 public static class WizardSheetBuilder
 {
     public static IReadOnlyList<SheetRow>? Build(DeviceGrid grid, IReadOnlyList<WizardWay> front,
-        WizardWay sub, SubCandidate candidate)
+        WizardWay sub, SubCandidate candidate, IReadOnlyDictionary<string, double>? fsHzByChannel)
     {
         var rows = new List<SheetRow>();
         foreach (var way in front)
@@ -16,6 +17,7 @@ public static class WizardSheetBuilder
             int ticks = grid.ToDelayTicks(config.DelayMs) + candidate.FrontShiftTicks;
             double gain = config.GainDb + candidate.FrontGainDb;
             if (!grid.CheckDelayTicks(ticks).IsAccepted || !DialableGain(grid, gain)) return null;
+            if (!DriverProtection.IsSafeHighPass(config.HighPass, FsOf(fsHzByChannel, way), way.Role)) return null;
             rows.Add(Row(way, grid, ticks, config with { GainDb = grid.QuantizeGainDb(gain) }));
         }
         var subConfig = sub.Config! with
@@ -31,7 +33,7 @@ public static class WizardSheetBuilder
     }
 
     public static RearFillReport RearFillFor(IReadOnlyList<SheetRow> sheet, IReadOnlyList<WizardWay> front,
-        IReadOnlyList<WizardWay> rears, DeviceProfile profile)
+        IReadOnlyList<WizardWay> rears, DeviceProfile profile, IReadOnlyDictionary<string, double>? fsHzByChannel)
     {
         var arrivals = (from way in front where way.Role != ChannelRole.Subwoofer
                         join row in sheet on way.ChannelId equals row.ChannelId
@@ -40,7 +42,7 @@ public static class WizardSheetBuilder
             return new([], [new("REAR_ARRIVAL_UNAVAILABLE", WizardMessageSeverity.Warning,
                 "A chegada acústica em p5 não pôde ser confirmada para o preenchimento traseiro.")]);
         return RearFillPlanner.Plan(arrivals.Min(a => a.Arrival), arrivals.Max(a => a.GainDb),
-            rears.Select(r => new RearArrival(r.ChannelId, r.ArrivalAt("p5"))).ToArray(), profile);
+            rears.Select(r => new RearArrival(r.ChannelId, r.ArrivalAt("p5"), FsOf(fsHzByChannel, r))).ToArray(), profile);
     }
 
     public static IReadOnlyList<SheetRow> WithRear(IReadOnlyList<SheetRow> sheet, IReadOnlyList<WizardWay> rears,
@@ -55,6 +57,9 @@ public static class WizardSheetBuilder
         }
         return rows.OrderBy(r => r.ChannelId, StringComparer.Ordinal).ToArray();
     }
+
+    private static double? FsOf(IReadOnlyDictionary<string, double>? fsHzByChannel, WizardWay way) =>
+        fsHzByChannel is not null && fsHzByChannel.TryGetValue(way.ChannelId, out double fs) ? fs : null;
 
     private static bool DialableGain(DeviceGrid grid, double gain) =>
         double.IsFinite(gain) && Math.Abs(gain - grid.QuantizeGainDb(gain)) < 1e-8;

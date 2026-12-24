@@ -1,5 +1,6 @@
 using System.Numerics;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 
@@ -168,7 +169,8 @@ public static class ChainDeembedder
         }
 
         CrossoverSpec spec = SpecOf(chain, besselCornerScale);
-        AllPassSpec? rotation = ResolveRotation(chain, processorSampleRateHz, rotationLaw);
+        AllPassSpec? rotation = PhaseRotationLaws.ResolveSection(
+            rotationLaw ?? HelixLaw.Instance, chain.RotationDegrees ?? 0, chain.RotationReferenceHz, processorSampleRateHz);
         AllPassSpec? allPass = chain.AllPass is { } setting
             ? new AllPassSpec(setting.Order == 1 ? AllPassType.FirstOrder : AllPassType.SecondOrder,
                 setting.FrequencyHz, setting.Order == 1 ? 1.0 : setting.Q)
@@ -196,11 +198,8 @@ public static class ChainDeembedder
             {
                 value *= CrossoverFilter.Response(spec, hz, processorSampleRateHz);
             }
-            if (rotationLaw is { } law && chain.RotationDegrees is { } rotatedDegrees &&
-                rotatedDegrees > 0.0 && chain.RotationReferenceHz > 0.0)
+            if (rotationLaw is ConstantLaw law && chain.RotationDegrees is { } rotatedDegrees && rotatedDegrees > 0)
             {
-                // The verified law is the one the division uses, so a constant-angle law applies its phasor exactly as the
-                // synthesis does, and an all-pass law realizes the same filter on both sides (Req. 11.12, 12.7).
                 value *= law.Response(rotatedDegrees, chain.RotationReferenceHz, hz, processorSampleRateHz);
             }
             else if (rotation is { } rotationSpec)
@@ -376,26 +375,5 @@ public static class ChainDeembedder
             (null, { } onlyHigh) => new CrossoverSpec(CrossoverKind.HighPass, HighPassEdge: onlyHigh),
             _ => new CrossoverSpec(CrossoverKind.BandPass, LowPassEdge: lowPass, HighPassEdge: highPass)
         };
-    }
-
-    private static AllPassSpec? ResolveRotation(
-        DeclaredChain chain,
-        int processorSampleRateHz,
-        Resonalyze.Tuning.Fingerprint.IPhaseRotationLaw? rotationLaw)
-    {
-        if (chain.RotationDegrees is not { } degrees || !(degrees > 0.0) || !(chain.RotationReferenceHz > 0.0))
-        {
-            return null;
-        }
-
-        // With a verified law, the rotation is whatever that law realizes; without one, the app's own model of the control
-        // (the Helix law) stands in, which is all a chain with no rotation can be divided by (Req. 12.7).
-        if (rotationLaw is { } law)
-        {
-            return law.Realize(degrees, chain.RotationReferenceHz, processorSampleRateHz);
-        }
-
-        var rotation = new PhaseRotationSpec(degrees, chain.RotationReferenceHz);
-        return rotation.IsTransparent ? null : PhaseRotationControl.Realize(rotation, processorSampleRateHz);
     }
 }

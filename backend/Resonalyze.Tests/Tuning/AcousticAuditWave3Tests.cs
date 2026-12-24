@@ -1,5 +1,6 @@
 using System.Numerics;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning;
 using Resonalyze.Tuning.Eq;
 using Resonalyze.Tuning.Finetune;
 using Resonalyze.Tuning.Fingerprint;
@@ -18,28 +19,18 @@ namespace Resonalyze.Tests.Tuning;
 /// </summary>
 public sealed class AcousticAuditWave3Tests
 {
-    private static DeviceProfile VerifiedConstantRotationProfile()
-    {
-        DeviceProfile steg = DeviceProfile.FromPreset("steg-ss-dsp12");
-        return steg with
-        {
-            PhaseRotation = new DeviceFact<bool>(true, FactStatus.Verified),
-            RotationLaw = new DeviceFact<RotationLawFact?>(
-                new RotationLawFact(RotationLawKind.Constant, 1, 1.0, RotationReference.ChannelCrossover, null),
-                FactStatus.Verified)
-        };
-    }
+    private static DeviceProfile VerifiedConstantRotationProfile() =>
+        WithVerifiedRotation(ConstantLaw.Instance.Fact);
 
-    private static DeviceProfile VerifiedHelixRotationProfile()
+    private static DeviceProfile VerifiedHelixRotationProfile() =>
+        WithVerifiedRotation(new AllPassAtReferenceLaw(2, 1.0).Fact);
+
+    private static DeviceProfile WithVerifiedRotation(RotationLawFact law)
     {
-        DeviceProfile steg = DeviceProfile.FromPreset("steg-ss-dsp12");
-        return steg with
-        {
-            PhaseRotation = new DeviceFact<bool>(true, FactStatus.Verified),
-            RotationLaw = new DeviceFact<RotationLawFact?>(
-                new RotationLawFact(RotationLawKind.AllPassAtReference, 2, 1.0, RotationReference.ChannelCrossover, null),
-                FactStatus.Verified)
-        };
+        var exact = new FitError(0, 0, 0, 0);
+        return DeviceProfile.FromPreset("steg-ss-dsp12", ProfileOverrides.Empty
+            .With(DeviceFactKeys.PhaseRotation, true, FactStatus.Verified, exact)
+            .With(DeviceFactKeys.RotationLaw, law, FactStatus.Verified, exact));
     }
 
     [Fact]

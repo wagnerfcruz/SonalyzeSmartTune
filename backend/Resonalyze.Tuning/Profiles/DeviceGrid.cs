@@ -105,7 +105,8 @@ public sealed class DeviceGrid
 
     public int ProcessorSampleRateHz { get; }
 
-    private double NyquistHz => ProcessorSampleRateHz / 2.0;
+    /// <summary>The processor's own Nyquist, in Hz: the highest frequency a filter of this device can be dialled at.</summary>
+    public double NyquistHz => ProcessorSampleRateHz / 2.0;
 
     /// <summary>The tick nearest to <paramref name="ms"/>, ties away from zero (1.379 ms → 138 ticks of 0.01 ms). Not
     /// limited to [0, <see cref="MaxDelayTicks"/>]: <see cref="CheckDelayTicks"/> says whether the device can take it.</summary>

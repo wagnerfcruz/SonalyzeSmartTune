@@ -61,7 +61,8 @@ public static class SheetExporter
                 row.LowPass,
                 row.RotationDegrees,
                 row.AllPass,
-                FiltersDeclared: true);
+                FiltersDeclared: true,
+                PeqBank: row.PeqBank);
         }
 
         var draft = new ConfigVersion(

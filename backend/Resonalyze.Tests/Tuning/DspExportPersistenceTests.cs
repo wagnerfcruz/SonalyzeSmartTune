@@ -46,11 +46,11 @@ public sealed class DspExportPersistenceTests
         new(channelId, delayMs, false, gainDb, null, null, null, null, FiltersDeclared: true,
             PeqBank: channelId == "mb-left" ? Bank() : DeclaredPeqBank.Known(Array.Empty<DeclaredPeqSlot>()));
 
-    private static ConfigVersion Version() =>
+    private static ConfigVersion Version(double delayMs = 1.38) =>
         new("v0", 0, ConfigKind.Manual, Now, "preset", null,
-            Array.AsReadOnly(new[] { Channel("mb-left", delayMs: 1.38, gainDb: -3.0), Channel("tw-left") }));
+            Array.AsReadOnly(new[] { Channel("mb-left", delayMs: delayMs, gainDb: -3.0), Channel("tw-left") }));
 
-    private static ProjectDocument Project() => new(
+    private static ProjectDocument Project(double delayMs = 1.38) => new(
         ProjectDocument.CurrentFormatVersion,
         "projeto-t25",
         "Projeto T25",
@@ -59,7 +59,7 @@ public sealed class DspExportPersistenceTests
         Car(),
         new ProfileState(Steg.PresetId, new Dictionary<string, FactState>(StringComparer.Ordinal), null),
         Target: null,
-        ConfigVersions: Array.AsReadOnly(new[] { Version() }),
+        ConfigVersions: Array.AsReadOnly(new[] { Version(delayMs) }),
         Rounds: Array.AsReadOnly(new[] { new RoundDocument("r1", "v0", 48_000, CaptureSource.Native, Now) }),
         Captures: Array.Empty<CaptureDocument>(),
         Variants: Array.Empty<VariantDocument>());
@@ -70,10 +70,10 @@ public sealed class DspExportPersistenceTests
     private static DspExportRecord Record(string id = "exp-1") =>
         DspExportRecord.From(id, Package(Version()), Now);
 
-    private static WizardSessionState State()
+    private static WizardSessionState State(double delayMs = 1.38)
     {
         var state = new WizardSessionState(new InMemoryCaptureSession());
-        Assert.True(state.LoadDocument(Project()).IsLoaded);
+        Assert.True(state.LoadDocument(Project(delayMs)).IsLoaded);
         return state;
     }
 
@@ -363,7 +363,7 @@ public sealed class DspExportPersistenceTests
     }
 
     [Fact]
-    public void TheRoundTripRouteAttestsAFaithfulFileAndPersistsTheVerdict()
+    public void TheRoundTripRouteRejectsAnOmittedDelayAndPersistsTheVerdict()
     {
         WizardSessionState state = State();
         DspExportDto exported = Assert.IsType<JsonHttpResult<DspExportDto>>(
@@ -378,18 +378,16 @@ public sealed class DspExportPersistenceTests
 
         Assert.Equal(StatusCodes.Status200OK, result.StatusCode);
 
-        // The export has two channels and only one was read back: the aggregate is still pending, and the channel that
-        // was conferred carries its own verdict.
-        Assert.Equal("Pending", result.Value!.RoundTripVerdict);
+        // The PEQ file cannot attest the 1.38 ms manual delay.
+        Assert.Equal("Divergent", result.Value!.RoundTripVerdict);
         DspExportFileDto conferred = result.Value.Files.Single(file => file.ChannelId == "mb-left");
-        Assert.Equal("Equivalent", conferred.RoundTripVerdict);
-        Assert.Empty(conferred.Divergences);
-        Assert.Contains("medição de controle", conferred.RoundTripNote!, StringComparison.Ordinal);
+        Assert.Equal("Divergent", conferred.RoundTripVerdict);
+        Assert.Equal(DspDivergenceCodes.ChannelControlOmitted, Assert.Single(conferred.Divergences).Code);
         Assert.NotNull(conferred.VerifiedUtc);
         Assert.Equal("Pending", result.Value.Files.Single(file => file.ChannelId == "tw-left").RoundTripVerdict);
 
         DspExportRecord stored = Assert.Single(state.GetSnapshot().Exports);
-        Assert.Equal(DspRoundTripVerdict.Pending, stored.RoundTripVerdict);
+        Assert.Equal(DspRoundTripVerdict.Divergent, stored.RoundTripVerdict);
         Assert.NotNull(stored.VerifiedUtc);
     }
 
@@ -527,7 +525,7 @@ public sealed class DspExportPersistenceTests
     [Fact]
     public void TheRoundTripRouteConfersEachChannelAndDerivesTheAggregate()
     {
-        WizardSessionState state = State();
+        WizardSessionState state = State(delayMs: 0.0);
         DspExportDto exported = Assert.IsType<JsonHttpResult<DspExportDto>>(
             DspExportEndpoints.Export(new DspExportRequest(FormatId: "equalizer-apo", ExportId: "exp-1"), state).Result)
             .Value!;

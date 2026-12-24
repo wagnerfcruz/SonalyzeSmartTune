@@ -117,7 +117,9 @@ public static partial class WizardEndpoints
     public static IEndpointRouteBuilder MapSolveEndpoints(this IEndpointRouteBuilder endpoints)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
-        endpoints.MapPost("/api/wizard/solve", (SolveRequest? request, WizardSessionState state) => Solve(request, state));
+        endpoints.MapPost("/api/wizard/solve",
+            (SolveRequest? request, WizardSessionState state, CancellationToken cancellation) =>
+                Solve(request, state, ports: null, cancellation));
         return endpoints;
     }
 
@@ -127,7 +129,7 @@ public static partial class WizardEndpoints
 
     /// <summary>The same handler with the engines replaced, so a test does not pay the whole solver search.</summary>
     public static Results<JsonHttpResult<SolveDto>, ProblemHttpResult> Solve(
-        SolveRequest? request, WizardSessionState state, PlannerPorts? ports)
+        SolveRequest? request, WizardSessionState state, PlannerPorts? ports, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(state);
         request ??= new SolveRequest();
@@ -165,7 +167,7 @@ public static partial class WizardEndpoints
         {
             return ApiProblems.Create(
                 StatusCodes.Status400BadRequest, "Orçamento inválido", SolveNoBassEvaluationCode,
-                "A junção do grave precisa de ao menos uma avaliação completa: sem pares a proteção de 0,1 oitava " +
+                "A junção do grave precisa de ao menos uma avaliação completa: sem pares a proteção da margem do grave " +
                 "não pode ser conferida.");
         }
 
@@ -200,14 +202,20 @@ public static partial class WizardEndpoints
             snapshot.Car.ListeningPosition,
             request.IncludeRearFill,
             snapshot.Target,
-            request.SubAdjustDb);
+            request.SubAdjustDb,
+            snapshot.EnvelopeMap);
 
         var options = new PlannerOptions(
             TopN: request.TopN ?? 3,
-            BassFullEvaluations: request.BassPairs);
+            BassFullEvaluations: request.BassPairs ?? PlannerOptions.DefaultBassFullEvaluations);
 
-        WizardSolution solution = TuningWizardService.Solve(
-            inputs, documents, request.Intent, request.PresetConfigVersionId, ports, options, variant);
+        WizardSolution solution = state.Solves.GetOrSolve(
+            snapshot,
+            new SolveQuestion(roundId, request.Intent, request.PresetConfigVersionId, request.IncludeRearFill,
+                request.SubAdjustDb, variant?.Id, ports),
+            options,
+            used => TuningWizardService.Solve(
+                inputs, documents, request.Intent, request.PresetConfigVersionId, ports, used, variant, cancellation));
 
         return TypedResults.Json(ToSolveDto(solution), JsonOptions, statusCode: StatusCodes.Status200OK);
     }

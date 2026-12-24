@@ -206,7 +206,7 @@ public sealed class Phase2SecondAuditWave1Tests
         // R1 attempts to commit: must be rejected with HTTP 409 ENVELOPE_MAP_STALE.
         var problem = Assert.IsType<ProblemHttpResult>(EnvelopeEndpoints.PostTrial(trialR1, state).Result);
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
-        Assert.Equal(EnvelopeEndpoints.StaleMapCode, problem.ProblemDetails.Extensions["code"]?.ToString());
+        Assert.Equal(EnvelopeEndpoints.StaleMapCode, problem.ProblemDetails.Extensions[ApiProblems.CodeKey]?.ToString());
 
         // Map B's envelope must never absorb R1's +6 dB trial.
         Assert.Empty(state.GetSnapshot().EnvelopeTrials!);
@@ -232,7 +232,7 @@ public sealed class Phase2SecondAuditWave1Tests
         StepTestTrialRequest staleTrial = TrialRequest("mb-left", maxGainCeilingDb: 6.0, mapRevision: revSession1);
         var problem = Assert.IsType<ProblemHttpResult>(EnvelopeEndpoints.PostTrial(staleTrial, state).Result);
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
-        Assert.Equal(EnvelopeEndpoints.StaleMapCode, problem.ProblemDetails.Extensions["code"]?.ToString());
+        Assert.Equal(EnvelopeEndpoints.StaleMapCode, problem.ProblemDetails.Extensions[ApiProblems.CodeKey]?.ToString());
         Assert.Empty(state.GetSnapshot().EnvelopeTrials!);
 
         // Independent recreated WizardSessionState instance with identical map must also produce a distinct revision.
@@ -245,7 +245,7 @@ public sealed class Phase2SecondAuditWave1Tests
         var crossInstanceProblem = Assert.IsType<ProblemHttpResult>(
             EnvelopeEndpoints.PostTrial(staleTrial, recreatedState).Result);
         Assert.Equal(StatusCodes.Status409Conflict, crossInstanceProblem.StatusCode);
-        Assert.Equal(EnvelopeEndpoints.StaleMapCode, crossInstanceProblem.ProblemDetails.Extensions["code"]?.ToString());
+        Assert.Equal(EnvelopeEndpoints.StaleMapCode, crossInstanceProblem.ProblemDetails.Extensions[ApiProblems.CodeKey]?.ToString());
         Assert.Empty(recreatedState.GetSnapshot().EnvelopeTrials!);
     }
 
@@ -269,7 +269,7 @@ public sealed class Phase2SecondAuditWave1Tests
         StepTestTrialRequest omittedRev = TrialRequest("mb-left", maxGainCeilingDb: 6.0, mapRevision: missingRevision);
         var problem = Assert.IsType<ProblemHttpResult>(EnvelopeEndpoints.PostTrial(omittedRev, state).Result);
         Assert.Equal(StatusCodes.Status409Conflict, problem.StatusCode);
-        Assert.Equal(EnvelopeEndpoints.StaleMapCode, problem.ProblemDetails.Extensions["code"]?.ToString());
+        Assert.Equal(EnvelopeEndpoints.StaleMapCode, problem.ProblemDetails.Extensions[ApiProblems.CodeKey]?.ToString());
         Assert.Empty(state.GetSnapshot().EnvelopeTrials!);
 
         // Valid revision succeeds with 200 and survives save + reload.
@@ -325,6 +325,28 @@ public sealed class Phase2SecondAuditWave1Tests
     // =========================================================================
     // C03 — T23: Atomic application of memory B
     // =========================================================================
+
+    [Fact]
+    public void AVersionSavedAfterTheRefinementIsNotReplacedInSilence()
+    {
+        (WizardSessionState state, RefinementDelta delta, _) = CreateRefinementState();
+        ConfigVersion first = state.GetSnapshot().ConfigVersions[0];
+        state.AppendConfigVersion(first with
+        {
+            Id = "v1",
+            Sequence = 1,
+            CreatedUtc = Now.AddMinutes(5),
+            Channels = first.Channels.Select(channel => channel with { GainDb = -5.0 }).ToArray()
+        });
+
+        RefinementRefusal refusal = Assert.Throws<RefinementRefusal>(() =>
+            state.ApplyRefinementDelta("ref-1", delta, "rev-b1", null, Now.AddMinutes(6)));
+
+        Assert.Equal(RefinementCodes.StaleBaseCode, refusal.Code);
+        ConfigVersion newest = state.GetSnapshot().ConfigVersions[^1];
+        Assert.Equal(2, state.GetSnapshot().ConfigVersions.Count);
+        Assert.All(newest.Channels, channel => Assert.Equal(-5.0, channel.GainDb));
+    }
 
     [Fact]
     public void C03_ReapplyingStaleDeltaLeavesNoOrphanConfigVersion()

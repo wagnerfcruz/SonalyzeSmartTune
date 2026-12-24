@@ -46,6 +46,9 @@ public static class ProductEqEngine
     private const double SkirtToleranceDb = 0.05;
     private const double NumericalCeilingToleranceDb = 1e-6;
 
+    /// <summary>How far below its own strongest octave a channel is still considered to be playing, in dB.</summary>
+    private const double UsefulBandDb = 20.0;
+
     /// <summary>The widest deviation a band may leave at its own centre, in dB, for the slot to be worth keeping.</summary>
     private const double KeepImprovementDb = 0.1;
 
@@ -104,7 +107,8 @@ public static class ProductEqEngine
                 nameof(request));
         }
 
-        double levelOffset = options.AlignLevel ? LevelOffset(measured, target, valid) : 0.0;
+        double bandLevel = KeepUsefulBand(measured, target, valid, grid);
+        double levelOffset = options.AlignLevel ? bandLevel : 0.0;
         var aligned = new double[grid.Count];
         for (int i = 0; i < grid.Count; i++)
         {
@@ -1112,20 +1116,57 @@ public static class ProductEqEngine
         return valid;
     }
 
-    private static double LevelOffset(double[] measured, double[] target, bool[] valid)
+    // The channel plays only part of the grid. Its stopband and noise floor are neither its level nor something to shape:
+    // averaged in, they pull the level down and the fit then digs the band the driver really plays. The band is one
+    // contiguous range read on the one-octave trend, so a dip INSIDE it stays in and is still seen by the boost mask.
+    // Returns the level over the band and clears the points outside it.
+    private static double KeepUsefulBand(double[] measured, double[] target, bool[] valid, IReadOnlyList<double> grid)
     {
-        double sum = 0.0;
-        int count = 0;
-        for (int i = 0; i < valid.Length; i++)
+        var deviation = new double[measured.Length];
+        for (int i = 0; i < deviation.Length; i++)
         {
-            if (valid[i])
+            deviation[i] = valid[i] ? measured[i] - target[i] : double.NaN;
+        }
+
+        double[] trend = Trend(deviation, grid, valid, octaves: 1.0);
+        double top = double.NegativeInfinity;
+        foreach (double value in trend)
+        {
+            if (value > top)
             {
-                sum += measured[i] - target[i];
-                count++;
+                top = value;
             }
         }
 
-        return count > 0 ? sum / count : 0.0;
+        int first = Array.FindIndex(trend, value => value >= top - UsefulBandDb);
+        int last = Array.FindLastIndex(trend, value => value >= top - UsefulBandDb);
+        var inside = new List<double>(last - first + 1);
+        bool bandLimited = false;
+        for (int i = 0; i < valid.Length; i++)
+        {
+            if (!valid[i])
+            {
+                continue;
+            }
+
+            if (i < first || i > last)
+            {
+                valid[i] = false;
+                bandLimited = true;
+                continue;
+            }
+
+            inside.Add(deviation[i]);
+        }
+
+        // The skirts still inside the range pull a mean down; the median holds the level of the passband.
+        if (!bandLimited)
+        {
+            return inside.Average();
+        }
+
+        inside.Sort();
+        return inside[inside.Count / 2];
     }
 
     private static double RmsDeviation(double[] values, double[] target, bool[] valid)

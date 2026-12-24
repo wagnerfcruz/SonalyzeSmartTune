@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Endpoints;
 using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
+using Resonalyze.Tuning;
 using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Eq;
 using Resonalyze.Tuning.Export;
@@ -214,7 +215,7 @@ public sealed class Phase23HardeningTests
                     0.0,
                     Invert: true,
                     0.0,
-                    HighPass: new FilterSetting(FilterFamily.LinkwitzRiley, 24.0, 80.0),
+                    HighPass: new FilterSetting(CrossoverFilterFamily.LinkwitzRiley, 24, 80.0),
                     LowPass: null,
                     RotationDegrees: null,
                     AllPass: null,

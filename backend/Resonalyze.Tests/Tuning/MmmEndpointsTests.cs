@@ -430,4 +430,123 @@ public sealed class MmmEndpointsTests
         Assert.Contains("\"spreadDb\":", json);
         Assert.Contains("\"confidenceMask\":", json);
     }
+
+    // AUDITORIA T21: valid zero-power readings (not dropouts, below Nyquist) must stay in the linear-mean denominator
+    // for both the accumulator and all-zero sub-averages, without ever serializing NaN or ±Infinity.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void T21_ZeroPowerAcceptedWindow_EntersLinearMeanDenominator_WithoutNonFiniteJson(int framesPerSubAverage)
+    {
+        var samples = new float[4096];
+        samples[1024] = 1.0f;
+        samples[2048] = 1.0f;
+
+        var options = new MmmStreamingOptions(
+            SampleRate,
+            frameLengthSamples: 2048,
+            overlapFraction: 0.0,
+            window: WindowType.Hann,
+            silenceFloor: 0.0,
+            silenceDropoutSamples: 2048);
+
+        var accumulator = new MmmStreamingAccumulator(options);
+        accumulator.Push(samples);
+        accumulator.Complete();
+
+        Assert.Equal(2, accumulator.AcceptedFrames);
+        Assert.Equal(0, accumulator.ExcludedFrames);
+        Assert.Empty(accumulator.Dropouts);
+
+        IReadOnlyList<double> grid = SpatialAverage.BuildGrid();
+        Assert.Equal(20.0, grid[0], 6);
+
+        double[] bandLevels = accumulator.BandLevelsDb();
+        Assert.InRange(bandLevels[0], -61.9648 - 0.001, -61.9648 + 0.001);
+
+        IReadOnlyList<int[]> counts = accumulator.SubAverageCounts(framesPerSubAverage);
+        int totalBandCount = 0;
+        foreach (int[] groupCounts in counts)
+        {
+            totalBandCount += groupCounts[0];
+        }
+
+        Assert.Equal(2, totalBandCount);
+
+        WizardSessionState state = StateWithRound(out string roundId);
+        var request = new MmmObserveRequest(
+            Id: $"mmm-t21-{framesPerSubAverage}",
+            RoundId: roundId,
+            ChannelId: "sub",
+            Region: "banco dianteiro",
+            SamplesFloat32Base64: Float32Base64.Encode(samples),
+            SampleRateHz: SampleRate,
+            WindowLengthSamples: 2048,
+            OverlapFraction: 0.0,
+            SilenceFloor: 0.0,
+            SilenceDropoutSamples: 2048,
+            BaseSplDb: null,
+            BaseOrigin: MmmBaseOrigin.Unknown,
+            Unit: MmmRoundBuilder.SplUnit,
+            FramesPerSubAverage: framesPerSubAverage);
+
+        var result = MmmEndpoints.Observe(request, state);
+        MmmObservationDto dto = Assert.IsType<JsonHttpResult<MmmObservationDto>>(result.Result).Value!;
+
+        Assert.Equal(2, dto.AcceptedFrames);
+        Assert.Equal(0, dto.ExcludedFrames);
+        Assert.Equal(20.0, dto.MeanDb[0][0]!.Value, 6);
+        Assert.NotNull(dto.MeanDb[0][1]);
+        Assert.InRange(dto.MeanDb[0][1]!.Value, -61.9648 - 0.001, -61.9648 + 0.001);
+
+        string json = JsonSerializer.Serialize(dto, MmmEndpoints.JsonOptions);
+        Assert.DoesNotContain("NaN", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Infinity", json, StringComparison.OrdinalIgnoreCase);
+        using (JsonDocument doc = JsonDocument.Parse(json))
+        {
+            Assert.Equal(JsonValueKind.Object, doc.RootElement.ValueKind);
+        }
+
+        ProjectDocument project = state.BuildProjectDocument("mmm-projeto");
+        string projectJson = ProjectSerializer.Serialize(project);
+        Assert.DoesNotContain("NaN", projectJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Infinity", projectJson, StringComparison.OrdinalIgnoreCase);
+        Assert.True(ProjectSerializer.Deserialize(projectJson).IsLoaded);
+    }
+
+    [Fact]
+    public void T21_AllZeroAcceptedWindow_AndAboveNyquistBands_SerializeAsNullWithoutInfinity()
+    {
+        // A single accepted window with an impulse at sample 0 (where Hann[0] == 0) measures exact zero power in every
+        // band below Nyquist; bands at or above Nyquist remain unmeasured. Neither may serialize NaN or ±Infinity.
+        var samples = new float[2048];
+        samples[0] = 1.0f;
+
+        WizardSessionState state = StateWithRound(out string roundId);
+        var request = new MmmObserveRequest(
+            Id: "mmm-t21-all-zero",
+            RoundId: roundId,
+            ChannelId: "sub",
+            Region: "banco dianteiro",
+            SamplesFloat32Base64: Float32Base64.Encode(samples),
+            SampleRateHz: 16_000,
+            WindowLengthSamples: 2048,
+            OverlapFraction: 0.0,
+            SilenceFloor: 0.0,
+            SilenceDropoutSamples: 2048,
+            BaseSplDb: null,
+            BaseOrigin: MmmBaseOrigin.Unknown,
+            Unit: MmmRoundBuilder.SplUnit,
+            FramesPerSubAverage: 1);
+
+        var result = MmmEndpoints.Observe(request, state);
+        MmmObservationDto dto = Assert.IsType<JsonHttpResult<MmmObservationDto>>(result.Result).Value!;
+
+        Assert.Equal(1, dto.AcceptedFrames);
+        Assert.All(dto.MeanDb, pair => Assert.Null(pair[1]));
+
+        string json = JsonSerializer.Serialize(dto, MmmEndpoints.JsonOptions);
+        Assert.DoesNotContain("NaN", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Infinity", json, StringComparison.OrdinalIgnoreCase);
+    }
 }

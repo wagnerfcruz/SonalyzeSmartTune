@@ -293,7 +293,7 @@ public static class LevelReader
             return (LevelCodes.PeqUnknown, "o banco PEQ não foi declarado");
         }
 
-        if (rotationDegrees is { } degrees && degrees > 0.0 && rotationReferenceHz > 0.0)
+        if (rotationDegrees is { } degrees && degrees > 0.0)
         {
             if (law is null)
             {

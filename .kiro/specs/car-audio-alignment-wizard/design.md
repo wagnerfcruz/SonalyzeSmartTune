@@ -436,7 +436,7 @@ public static class CrossoverCandidateSpace
 - **Junções superiores:** `CrossoverAutoSetup.ResolveJunctionWindow` define a janela; `CrossoverJunctionTuner.Tune` gera o conjunto (Best + RunnersUp); o planejador filtra (vazamento de −24 dB a uma oitava nos dois sentidos; THD > 10 % na banda rebaixa) e reclassifica pela Margem da Largura_30 (midbass↔mid) ou pela soma de potência (mid↔tweeter).
 - **Simetria:** mesmo filtro em L e R; pontuação do candidato = pior lado (minimax).
 - **Diferença L−R:** delay_L − delay_R = −(chegada_L − chegada_R) ± 0,10 ms, com chegadas da mediana de p1/p5/p9 nas bandas de leitura por papel (midbass 200–800 Hz, mid e tweeter 1–4 kHz, gate de 5 ms).
-- **Regra da junção do grave:** cada candidato superior recalcula a junção do grave com o novo passa-baixas do midbass (`SubIntegrationSolver.EvaluateAt` no candidato vigente) e é rejeitado se a Margem de pior caso ou a mediana caírem mais de 0,1 oitava.
+- **Regra da junção do grave:** cada candidato superior recalcula a junção do grave com o novo passa-baixas do midbass (`SubIntegrationSolver.EvaluateAt` no candidato vigente, com o deslocamento da frente reajustado para o atraso do filtro) e é rejeitado se a Margem de pior caso ou a mediana caírem mais de 0,1 oitava, salvo quando as duas continuarem em pelo menos 1,0 oitava.
 - **Aviso de 130–250 Hz:** compara o midbass filtrado (mediana dos pontos) com a Curva_Alvo nivelada em bandas de 1/3 de oitava.
 - **Saída:** top-3 por junção com a soma prevista (grade de exibição).
 
@@ -854,7 +854,7 @@ As propriedades abaixo saíram da análise prévia dos critérios de aceitação
 
 ### Property 29: Candidatos de crossover válidos
 
-*Para qualquer* entrada sintética de junção e Perfil_DSP, todo candidato do Planejador_de_Crossover usa família, inclinação e frequência da Grade_do_Dispositivo; todo candidato sub↔midbass aceito respeita os limites de Vazamento_do_Sub nas frequências escaladas por max(1, fx/65); todo candidato superior aceito tem cada driver pelo menos 24 dB abaixo do outro a uma oitava do cruzamento; e nenhum candidato superior aceito reduz a Margem da junção do grave, no pior caso ou na mediana, em mais de 0,1 oitava.
+*Para qualquer* entrada sintética de junção e Perfil_DSP, todo candidato do Planejador_de_Crossover usa família, inclinação e frequência da Grade_do_Dispositivo; todo candidato sub↔midbass aceito respeita os limites de Vazamento_do_Sub nas frequências escaladas por max(1, fx/65); todo candidato superior aceito tem cada driver pelo menos 24 dB abaixo do outro a uma oitava do cruzamento; e nenhum candidato superior aceito reduz a Margem da junção do grave, no pior caso ou na mediana, em mais de 0,1 oitava, salvo quando as duas continuam em pelo menos 1,0 oitava.
 
 **Validates: Requirements 15.1, 15.4, 15.7, 15.8, 15.13**
 

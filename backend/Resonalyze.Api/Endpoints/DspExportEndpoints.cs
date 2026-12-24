@@ -22,12 +22,15 @@ namespace Resonalyze.Api.Endpoints;
 /// <param name="Slot">The memory to export: "A" for the base, "B" for the accepted delta. Null reads the session's
 /// current memory, or A when no session is named.</param>
 /// <param name="ExportId">The export's id; drawn when null.</param>
+/// <param name="ConfirmMissingHighPass">Confirms that a way with a known Fs and no high-pass is protected outside the
+/// DSP; without it the export of such a way answers 409.</param>
 public sealed record DspExportRequest(
     string? ConfigVersionId = null,
     string? FormatId = null,
     string? RefinementSessionId = null,
     string? Slot = null,
-    string? ExportId = null);
+    string? ExportId = null,
+    bool ConfirmMissingHighPass = false);
 
 /// <summary>
 /// Request body for <c>POST /api/export/{exportId}/verify-roundtrip</c> (T25.3): the file the operator saved or the
@@ -274,12 +277,16 @@ public static class DspExportEndpoints
         DspExportPackage package;
         try
         {
-            package = DspExporter.Export(version, snapshot.Profile, snapshot.Car, format, revision);
+            package = DspExporter.Export(version, snapshot.Profile, snapshot.Car, format, revision, snapshot.EnvelopeMap,
+                request.ConfirmMissingHighPass);
         }
         catch (DspExportRefusal refusal)
         {
             return ApiProblems.Create(
-                StatusCodes.Status422UnprocessableEntity, "Exportação recusada", refusal.Code, refusal.Message);
+                refusal.Code == DspExportCodes.MissingHighPassCode
+                    ? StatusCodes.Status409Conflict
+                    : StatusCodes.Status422UnprocessableEntity,
+                "Exportação recusada", refusal.Code, refusal.Message);
         }
 
         string id = string.IsNullOrWhiteSpace(request.ExportId)

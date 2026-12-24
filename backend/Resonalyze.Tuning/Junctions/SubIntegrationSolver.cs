@@ -220,7 +220,8 @@ public sealed record JunctionScore(
     bool MeetsDipLimit,
     double RobustNullDb,
     double CrossingHz,
-    IReadOnlyList<CurveValue> PredictedSumDb);
+    IReadOnlyList<CurveValue> PredictedSumDb,
+    double PowerSumDb = double.NaN);
 
 /// <summary>What the solver is asked (Req. 14.1–14.10).</summary>
 /// <param name="Left">The left side's points.</param>
@@ -248,7 +249,11 @@ public sealed record SubSolveRequest(
     int TopN = 3,
     ArrivalReading? SubArrival = null,
     string? SubsonicWarning = null,
-    IReadOnlyList<double>? TargetFrequenciesHz = null);
+    IReadOnlyList<double>? TargetFrequenciesHz = null)
+{
+    /// <summary>Stops the search when the caller no longer wants the answer.</summary>
+    public CancellationToken Cancellation { get; init; }
+}
 
 /// <summary>The subwoofer junction's solution (Req. 14.11).</summary>
 /// <param name="Top">The distinct candidates, best first, at most the request's <paramref name="TopN"/>.</param>
@@ -337,6 +342,9 @@ public static class SubIntegrationSolver
         // only around the leaders, because it multiplies the search by the number of verified settings.
         var evaluations = new List<Evaluation>();
         var evaluated = new HashSet<string>(StringComparer.Ordinal);
+        // The search moves only the delay inside one frontier, so each chain's filters are read once and reused.
+        var filterResponses = new FilterResponses();
+        var pending = new List<(int Shift, double Level, bool Invert, RotationChoice? Rotation, AllPassChoice? AllPass)>();
         foreach (double level in levels)
         {
             foreach (bool invert in new[] { false, true })
@@ -345,6 +353,8 @@ public static class SubIntegrationSolver
                 {
                     Add(shift, level, invert, rotation: null, allPass: null);
                 }
+
+                Flush();
 
                 // The fine pass: 0.01 ms in ±100 ticks around the three best coarse local maxima of this frontier.
                 var frontier = new List<Evaluation>();
@@ -399,6 +409,8 @@ public static class SubIntegrationSolver
                         Add(shift, level, invert, rotation: null, allPass: null);
                     }
                 }
+
+                Flush();
             }
         }
 
@@ -410,7 +422,22 @@ public static class SubIntegrationSolver
                 return;
             }
 
-            evaluations.Add(EvaluateCore(request, junction, shift, level, invert, rotation, allPass));
+            pending.Add((shift, level, invert, rotation, allPass));
+        }
+
+        // Each evaluation is a pure function of its own candidate and lands at its own index, so the outcome is the
+        // sequential one whatever order the threads finish in.
+        void Flush()
+        {
+            var batch = new Evaluation[pending.Count];
+            Parallel.For(0, batch.Length, new ParallelOptions { CancellationToken = request.Cancellation }, i =>
+            {
+                var (shift, level, invert, rotation, allPass) = pending[i];
+                batch[i] = EvaluateCore(request, junction, shift, level, invert, rotation, allPass,
+                    search: filterResponses);
+            });
+            evaluations.AddRange(batch);
+            pending.Clear();
         }
 
         // A rotation or an all-pass enters only when the profile's lane is verified (Req. 12.7, 14.10).
@@ -440,6 +467,8 @@ public static class SubIntegrationSolver
                     Add(seed.ShiftTicks, seed.Level, seed.Invert, rotation: null, choice);
                 }
             }
+
+            Flush();
         }
         else if (request.Profile.PhaseRotation.Value)
         {
@@ -699,7 +728,10 @@ public static class SubIntegrationSolver
         var top = new List<SubCandidate>(chosen.Count);
         for (int i = 0; i < chosen.Count; i++)
         {
-            Evaluation evaluation = chosen[i];
+            // The search read only what the ranking needs; a delivered candidate gets its full reading.
+            Evaluation searched = chosen[i];
+            Evaluation evaluation = EvaluateCore(request, junction, searched.ShiftTicks, searched.Level, searched.Invert,
+                searched.Rotation, searched.AllPass) with { MarginOct = searched.MarginOct };
             var labels = new List<CycleSkip>();
 
             // The labels compare the candidate against the candidates ALREADY SELECTED above it in the delivered list — the
@@ -898,10 +930,12 @@ public static class SubIntegrationSolver
         }
         int low = Math.Max(0, frontShiftTicks - reachTicks);
         int high = Math.Min(maxShiftTicks, frontShiftTicks + reachTicks);
+        var filterResponses = new FilterResponses();
         for (int shift = low; shift <= high; shift++)
         {
+            // Only the width of a neighbour is read.
             neighbourhood.Add(EvaluateCore(
-                request, junction, shift, subLevelDb, subInvert, rotation, allPass, displayPointId));
+                request, junction, shift, subLevelDb, subInvert, rotation, allPass, search: filterResponses));
         }
 
         Evaluation centre = EvaluateCore(
@@ -915,17 +949,62 @@ public static class SubIntegrationSolver
             }
         }
 
-        return new JunctionScore(
-            margin,
-            centre.WorstWidthOct,
-            centre.MedianWidthOct,
-            centre.WorstLossDb,
-            centre.MedianLossDb,
-            centre.MedianDipDb,
-            centre.MeetsDipLimit,
-            centre.RobustNullDb,
-            centre.CrossingHz,
-            centre.PredictedSumDb);
+        return ScoreOf(centre, margin);
+    }
+
+    private static JunctionScore ScoreOf(Evaluation centre, double margin) => new(
+        margin,
+        centre.WorstWidthOct,
+        centre.MedianWidthOct,
+        centre.WorstLossDb,
+        centre.MedianLossDb,
+        centre.MedianDipDb,
+        centre.MeetsDipLimit,
+        centre.RobustNullDb,
+        centre.CrossingHz,
+        centre.PredictedSumDb,
+        centre.PowerSumDb);
+
+    /// <summary>
+    /// Scores many delays of one request with everything else neutral (N05). The shifts are RELATIVE, so they may be
+    /// negative and no device ceiling applies here: the caller checks the delays it will dial. Each tick is evaluated once
+    /// and shared by the Margins that need it.
+    /// </summary>
+    /// <param name="request">The junction's request.</param>
+    /// <param name="shifts">The relative delays of the upper way, in device ticks.</param>
+    /// <param name="neighbourStep">The spacing of the neighbours a Margin reads, in ticks; 1 is exact.</param>
+    internal static IReadOnlyList<JunctionScore> ScoreDelays(
+        SubSolveRequest request, IReadOnlyList<int> shifts, int neighbourStep)
+    {
+        JunctionClass junction = request.JunctionClass ?? JunctionClass.Bass;
+        int reach = Math.Max(1, CrossoverPlanner.ReachTicks(junction.ReachMs, request.Profile.Grid.DelayStepMs));
+        var evaluated = new Dictionary<int, Evaluation>();
+        var scores = new JunctionScore[shifts.Count];
+        for (int i = 0; i < scores.Length; i++)
+        {
+            Evaluation centre = At(shifts[i]);
+            double margin = centre.WorstWidthOct;
+            for (int offset = neighbourStep; offset <= reach; offset += neighbourStep)
+            {
+                margin = Math.Min(margin, Math.Min(
+                    At(shifts[i] - offset).WorstWidthOct, At(shifts[i] + offset).WorstWidthOct));
+            }
+
+            scores[i] = ScoreOf(centre, margin);
+        }
+
+        return scores;
+
+        Evaluation At(int shift)
+        {
+            if (!evaluated.TryGetValue(shift, out Evaluation? found))
+            {
+                found = EvaluateCore(request, junction, shift, 0.0, false, null, null);
+                evaluated[shift] = found;
+            }
+
+            return found;
+        }
     }
 
     /// <summary>
@@ -1110,7 +1189,7 @@ public static class SubIntegrationSolver
 
     private static SimulatedSide[] SimulateSides(
         SubSolveRequest request, JunctionClass junction, double shiftMs, double subGainDb, double frontGainDb,
-        bool invert, RotationChoice? rotation, AllPassChoice? allPass)
+        bool invert, RotationChoice? rotation, AllPassChoice? allPass, FilterResponses? search = null)
     {
         int processorRate = request.Profile.Grid.ProcessorSampleRateHz;
         IPhaseRotationLaw law = ChainSimulator.LawFor(request.Profile);
@@ -1129,8 +1208,8 @@ public static class SubIntegrationSolver
             var simulated = new List<SimulatedPoint>(side.Points.Count);
             foreach (JunctionPoint point in side.Points)
             {
-                PointSpectrum sub = ChainSimulator.Simulate(point.Sub.Spectrum, subChain, processorRate, law, besselScale);
-                PointSpectrum mid = ChainSimulator.Simulate(point.Midbass.Spectrum, midbassChain, processorRate, law, besselScale);
+                PointSpectrum sub = Simulate(point.Sub.Spectrum, subChain);
+                PointSpectrum mid = Simulate(point.Midbass.Spectrum, midbassChain);
                 simulated.Add(new SimulatedPoint(point.PointId, sub, mid));
             }
 
@@ -1138,6 +1217,52 @@ public static class SubIntegrationSolver
         }
 
         return sides;
+
+        // With a cache, the same product as ChainSimulator.Simulate in the same order (the delay is its last factor), so
+        // the values are the same to the last bit.
+        PointSpectrum Simulate(PointSpectrum plant, ChannelChain chain)
+        {
+            if (search is null)
+            {
+                return ChainSimulator.Simulate(plant, chain, processorRate, law, besselScale);
+            }
+
+            Complex[] filters = search.GetOrAdd((chain with { DelayMs = 0.0 }, plant.FrequenciesHz), key =>
+            {
+                Func<double, Complex> response = ChainSimulator.Response(key.Chain, processorRate, law, besselScale);
+                var values = new Complex[key.FrequenciesHz.Count];
+                for (int i = 0; i < values.Length; i++)
+                {
+                    values[i] = response(key.FrequenciesHz[i]);
+                }
+
+                return values;
+            });
+            var simulated = new Complex?[plant.Count];
+            for (int i = 0; i < simulated.Length; i++)
+            {
+                if (plant.Values[i] is not { } value)
+                {
+                    continue;
+                }
+
+                Complex response = filters[i];
+                if (chain.DelayMs != 0.0)
+                {
+                    response *= Complex.FromPolarCoordinates(1.0, -Math.Tau * plant.FrequenciesHz[i] * chain.DelayMs / 1000.0);
+                }
+
+                simulated[i] = value * response;
+            }
+
+            return new PointSpectrum(plant.FrequenciesHz, Array.AsReadOnly(simulated), plant.SampleRateHz);
+        }
+    }
+
+    // Each chain's filter response without its delay, per frequency grid.
+    private sealed class FilterResponses
+        : System.Collections.Concurrent.ConcurrentDictionary<(ChannelChain Chain, IReadOnlyList<double> FrequenciesHz), Complex[]>
+    {
     }
 
     private static Evaluation EvaluateCore(
@@ -1148,12 +1273,17 @@ public static class SubIntegrationSolver
         bool invert,
         RotationChoice? rotation,
         AllPassChoice? allPass,
-        string? displayPointId = null)
+        string? displayPointId = null,
+        FilterResponses? search = null)
     {
+        // During the search only what the ranking compares is read; the robust null, the group delay, the leak and the
+        // plotted sum are the delivered candidates' and are left empty here.
+        bool rankingOnly = search is not null;
         DeviceGrid grid = request.Profile.Grid;
         double shiftMs = grid.DelayMs(shiftTicks);
         (double subGainDb, double frontGainDb) = RealizableGains(level, request.Filters.SubLevelHighDb, grid);
-        SimulatedSide[] sides = SimulateSides(request, junction, shiftMs, subGainDb, frontGainDb, invert, rotation, allPass);
+        SimulatedSide[] sides = SimulateSides(
+            request, junction, shiftMs, subGainDb, frontGainDb, invert, rotation, allPass, search);
 
         var widths = new List<double>(request.Left.Points.Count + request.Right.Points.Count);
         var losses = new List<double>(widths.Capacity);
@@ -1204,7 +1334,7 @@ public static class SubIntegrationSolver
                     TargetOn(sum, request.TargetDb, request.TargetFrequenciesHz), junction);
 
                 // The robust null is measured for every point, on the same pair the width and the loss read (Req. 13.10).
-                double robust = JunctionMetrics.RobustWorstNullDb(
+                double robust = rankingOnly ? double.NaN : JunctionMetrics.RobustWorstNullDb(
                     nullableA, nullableB, point.Sub.FrequenciesHz, (junction.CrossingWindow.Lo, junction.CrossingWindow.Hi));
 
                 widths.Add(width);
@@ -1216,6 +1346,11 @@ public static class SubIntegrationSolver
                 // The curve the caller PLOTS is the point it asked for: with p1 selected and p5 carrying the worst width,
                 // the view must show p1's sum, or the user reads one seat's curve under another seat's name. The metrics
                 // below stay worst-case over every point, which is what the ranking and the sheet's limits read.
+                if (rankingOnly)
+                {
+                    continue;
+                }
+
                 if (displayPointId is { } wanted)
                 {
                     if (string.Equals(point.PointId, wanted, StringComparison.Ordinal))
@@ -1231,7 +1366,7 @@ public static class SubIntegrationSolver
             }
         }
 
-        if (predicted.Count == 0)
+        if (predicted.Count == 0 && !rankingOnly)
         {
             // Even a crossingless candidate gets a sum so the fine-tune view can plot something — and it is the requested
             // point's sum when the caller named one, for the same reason the crossing case is: the curve must belong to
@@ -1275,6 +1410,12 @@ public static class SubIntegrationSolver
         var sideGroupDelay = new ResidualGroupDelay[2];
         for (int s = 0; s < 2; s++)
         {
+            if (rankingOnly)
+            {
+                sideGroupDelay[s] = ResidualGroupDelay.Unavailable(string.Empty);
+                continue;
+            }
+
             var pairs = new List<(Complex[] Lower, Complex[] Upper)>(sides[s].Points.Count);
             foreach (SimulatedPoint point in sides[s].Points)
             {
@@ -1294,7 +1435,7 @@ public static class SubIntegrationSolver
             powerSum = JunctionMetrics.WorstGroupPowerSumDb(EarGroups(sides), frequencies, 0.0, crossingHz);
         }
 
-        LeakReading? leak = junction.PowerSum
+        LeakReading? leak = junction.PowerSum || rankingOnly
             ? null
             : ReadLeak(sides, junction, crossingHz);
 

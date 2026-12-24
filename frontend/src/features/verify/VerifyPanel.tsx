@@ -83,6 +83,9 @@ export function VerifyPanel({
       ) : (
         <>
           <p className="verify-verdict">{verdictLine(report)}</p>
+          {(report.refusals ?? []).map((refusal) => (
+            <div key={refusal.measurementId} className="verify-problem">{refusal.message}</div>
+          ))}
 
           <div className="verify-sums">
             {report.sums.map((sum) => (
@@ -119,7 +122,9 @@ function RequiredSums({ report }: { report: VerifyDto | null }) {
           return (
             <li key={state.kind} className="verify-required-row">
               <span className="verify-required-name">{state.label}</span>
-              {state.outcome === null ? (
+              {state.refusal !== null ? (
+                <Badge tone="fail" title="Esta soma não pôde ser comparada.">capturada · recusada</Badge>
+              ) : state.outcome === null ? (
                 <Badge tone="neutral" title="Ainda não capturada nesta rodada.">pendente</Badge>
               ) : state.outcome === 'passed' ? (
                 <Badge tone="ok" title="Dentro de 1 dB em todas as bandas e sem deslocamento de chegada.">
@@ -137,7 +142,7 @@ function RequiredSums({ report }: { report: VerifyDto | null }) {
                 <Badge tone="neutral" title="Nenhuma banda pôde ser lida.">capturada · sem leitura</Badge>
               )}
               <span className="field-hint">
-                {sum === null
+                {state.refusal !== null ? state.refusal : sum === null
                   ? `Capture a soma ${state.label} nesta rodada.`
                   : state.outcome === 'arrival'
                     ? 'As magnitudes batem, mas as somas chegam em outro instante: refaça a captura nesta rodada.'

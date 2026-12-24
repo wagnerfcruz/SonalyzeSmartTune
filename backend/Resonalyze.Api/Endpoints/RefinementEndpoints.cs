@@ -101,7 +101,8 @@ public sealed record RefinementCandidateDto(
     bool Recommended,
     bool Preserved,
     string Reason,
-    string Summary);
+    string Summary,
+    PostEqReport? PostEq = null);
 
 /// <summary>The evaluation of the four candidates over A (T23.2).</summary>
 public sealed record RefinementEvaluationDto(
@@ -785,7 +786,8 @@ public static class RefinementEndpoints
             candidate.Recommended,
             candidate.Preserved,
             candidate.Reason,
-            candidate.Delta.Summary);
+            candidate.Delta.Summary,
+            candidate.PostEq);
     }
 
     /// <summary>The candidate's readings as the API shows them (T23.2).</summary>
@@ -846,7 +848,8 @@ public static class RefinementEndpoints
                 record.Recommended,
                 record.Preserved,
                 record.Reason,
-                string.Empty);
+                string.Empty,
+                record.PostEq);
         }
 
         return new RefinementSessionDto(

@@ -199,17 +199,6 @@ public static class PhaseControlPolicy
         ArgumentNullException.ThrowIfNull(chain);
         ArgumentNullException.ThrowIfNull(law);
 
-        Complex[] response = Resonalyze.Tuning.Quality.ChainDeembedder.ChainResponse(
-            frequencies, chain with { RotationDegrees = null }, processorSampleRateHz);
-
-        if (chain.RotationDegrees is { } degrees && degrees > 0.0 && chain.RotationReferenceHz > 0.0)
-        {
-            for (int i = 0; i < response.Length; i++)
-            {
-                response[i] *= law.Response(degrees, chain.RotationReferenceHz, frequencies[i], processorSampleRateHz);
-            }
-        }
-
-        return response;
+        return ChainDeembedder.ChainResponse(frequencies, chain, processorSampleRateHz, rotationLaw: law);
     }
 }

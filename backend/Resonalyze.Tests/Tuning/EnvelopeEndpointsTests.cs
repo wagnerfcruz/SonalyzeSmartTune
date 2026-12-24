@@ -68,8 +68,8 @@ public class EnvelopeEndpointsTests
         Assert.False(bass.FsHzByChannel.ContainsKey("tweeter-l"));
 
         // The floor is read at the steepest slope the profile offers: 2×Fs on the STEG's 48 dB/oct grid.
-        Assert.Equal(2, bass.MinSafeHighPassHzByChannel.Count);
-        Assert.Equal(56.0, bass.MinSafeHighPassHzByChannel["sub"]);
+        // The subwoofer follows its subsonic policy and has no Fs floor.
+        Assert.Single(bass.MinSafeHighPassHzByChannel);
         Assert.Equal(140.0, bass.MinSafeHighPassHzByChannel["midbass-l"]);
     }
 
@@ -199,14 +199,14 @@ public class EnvelopeEndpointsTests
             state.SetCarSetup(new CarSetup(
                 ListeningPosition.Driver,
                 SteeringSide.Lhd,
-                new[] { new ChannelSetup("sub", "Sub", 1, ChannelRole.Subwoofer, ChannelSide.Mono, null, FsHz: 28.0) }));
+                new[] { new ChannelSetup("mb", "Midbass", 1, ChannelRole.Midbass, ChannelSide.Left, null, FsHz: 28.0) }));
 
             IReadOnlyList<JunctionSafeLimitsDto> junctions = EnvelopeEndpoints.ToJunctionLimits(state.GetSnapshot());
             string json = JsonSerializer.Serialize(junctions, ProjectEndpoints.JsonOptions);
 
             // The 40–200 Hz window and the 56 Hz floor reach the UI with an invariant decimal point.
             Assert.Contains("200", json, StringComparison.Ordinal);
-            Assert.Contains("\"sub\":56", json, StringComparison.Ordinal);
+            Assert.Contains("\"mb\":56", json, StringComparison.Ordinal);
             Assert.Contains("\"thdWarnPercent\":10", json, StringComparison.Ordinal);
             Assert.DoesNotContain("56,", json, StringComparison.Ordinal);
         }

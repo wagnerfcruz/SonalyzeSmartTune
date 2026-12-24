@@ -147,6 +147,27 @@ public sealed record EnvelopeTrialCommitResult(
     string? MapRevision,
     string? Message = null);
 
+/// <summary>Outcome status of atomically recording a channel's declared PEQ bank (N02).</summary>
+public enum PeqBankEditStatus
+{
+    Updated = 0,
+    NoConfigVersion = 1,
+    UnknownChannel = 2,
+    VersionConflict = 3,
+    EnvelopeConflict = 4,
+    ValidationRejected = 5
+}
+
+/// <summary>Atomic commit result for editing a channel's declared PEQ bank without mutating historical versions (N02).</summary>
+public sealed record PeqBankEditOutcome(
+    PeqBankEditStatus Status,
+    ConfigVersion? Version,
+    string? CurrentConfigVersionId,
+    string? CurrentEnvelopeMapRevision,
+    string? ErrorTitle = null,
+    string? ErrorCode = null,
+    string? ErrorDetail = null);
+
 /// <summary>
 /// In-memory singleton holding the active wizard project state (profile, car topology, listening position, target curve,
 /// configuration versions, measurement rounds and variants) alongside the session captures (Req. 3.1, 3.2, 4.1, 4.2, 4.8).
@@ -194,6 +215,9 @@ public sealed class WizardSessionState
         ArgumentNullException.ThrowIfNull(captureSession);
         this.captureSession = captureSession;
     }
+
+    /// <summary>The last solution of the open project, reused while its inputs do not change.</summary>
+    public SolveMemo Solves { get; } = new();
 
     /// <summary>Returns a consistent snapshot of the open project, state and session captures.</summary>
     public WizardSessionSnapshot GetSnapshot()
@@ -411,17 +435,32 @@ public sealed class WizardSessionState
     }
 
     /// <summary>
-    /// Records one channel's declared PEQ bank on the project's CURRENT configuration version (T22.4). The bank replaces
-    /// the one that version carried for that channel and every other member of the version is kept, so a manual edit is a
-    /// change to the configuration under test and not a new version: the versions are append-only and an edit is a
-    /// correction of the one being dialled. A project with no configuration version yet has nothing to edit and the call
-    /// is refused.
+    /// Records one channel's declared PEQ bank by appending a new immutable configuration version (N02), preserving
+    /// every prior version and its round/variant/export links as well as all other channels and parameters.
     /// </summary>
     /// <param name="channelId">The channel whose bank is recorded.</param>
     /// <param name="bank">The bank to record.</param>
-    /// <returns>The version as it now reads, or null when the project has no current version or no such channel.</returns>
+    /// <returns>The newly published version, or null when the project has no current version or no such channel.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     public ConfigVersion? SetChannelPeqBank(string channelId, DeclaredPeqBank bank)
+    {
+        PeqBankEditOutcome outcome = UpdateChannelPeqBank(channelId, bank);
+        return outcome.Status == PeqBankEditStatus.Updated ? outcome.Version : null;
+    }
+
+    /// <summary>
+    /// Atomically validates base version, envelope revision and optional domain rules under the session gate, then
+    /// publishes a new immutable <see cref="ConfigVersion"/> with <paramref name="bank"/> on <paramref name="channelId"/>
+    /// (N02). Historical versions — especially any referenced by measured rounds — are never mutated, and refusals or
+    /// exceptions never leave orphan versions behind.
+    /// </summary>
+    public PeqBankEditOutcome UpdateChannelPeqBank(
+        string channelId,
+        DeclaredPeqBank bank,
+        string? expectedConfigVersionId = null,
+        string? expectedEnvelopeMapRevision = null,
+        Func<WizardSessionSnapshot, (string Title, string Code, string Detail)?>? validateUnderLock = null,
+        DateTimeOffset? nowUtc = null)
     {
         ArgumentNullException.ThrowIfNull(bank);
         ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
@@ -429,12 +468,45 @@ public sealed class WizardSessionState
         gate.Wait();
         try
         {
+            string? currentEnvRev = CurrentEnvelopeMapRevisionCore();
             if (configVersions.Count == 0)
             {
-                return null;
+                return new PeqBankEditOutcome(
+                    PeqBankEditStatus.NoConfigVersion,
+                    Version: null,
+                    CurrentConfigVersionId: null,
+                    CurrentEnvelopeMapRevision: currentEnvRev,
+                    ErrorTitle: "Sem configuração para editar",
+                    ErrorDetail: "O projeto ainda não tem uma versão de configuração; crie a configuração inicial antes de editar o PEQ.");
             }
 
             ConfigVersion current = configVersions[^1];
+
+            if (!string.IsNullOrWhiteSpace(expectedConfigVersionId) &&
+                !string.Equals(expectedConfigVersionId.Trim(), current.Id, StringComparison.Ordinal))
+            {
+                return new PeqBankEditOutcome(
+                    PeqBankEditStatus.VersionConflict,
+                    Version: null,
+                    CurrentConfigVersionId: current.Id,
+                    CurrentEnvelopeMapRevision: currentEnvRev,
+                    ErrorTitle: "Conflito de versão de configuração",
+                    ErrorDetail: $"A versão esperada '{expectedConfigVersionId.Trim()}' não é mais a atual ('{current.Id}'). " +
+                        "Atualize a sessão antes de editar o banco PEQ.");
+            }
+
+            if (expectedEnvelopeMapRevision is not null &&
+                !string.Equals(expectedEnvelopeMapRevision.Trim(), currentEnvRev ?? string.Empty, StringComparison.Ordinal))
+            {
+                return new PeqBankEditOutcome(
+                    PeqBankEditStatus.EnvelopeConflict,
+                    Version: null,
+                    CurrentConfigVersionId: current.Id,
+                    CurrentEnvelopeMapRevision: currentEnvRev,
+                    ErrorTitle: "Envelope operacional alterado",
+                    ErrorDetail: "O mapa de estágios de ganho mudou desde a leitura anterior. Recarregue o envelope antes de salvar o PEQ.");
+            }
+
             int index = -1;
             for (int i = 0; i < current.Channels.Count; i++)
             {
@@ -447,7 +519,30 @@ public sealed class WizardSessionState
 
             if (index < 0)
             {
-                return null;
+                return new PeqBankEditOutcome(
+                    PeqBankEditStatus.UnknownChannel,
+                    Version: null,
+                    CurrentConfigVersionId: current.Id,
+                    CurrentEnvelopeMapRevision: currentEnvRev,
+                    ErrorTitle: "Canal ausente na configuração",
+                    ErrorDetail: $"A versão atual '{current.Id}' não tem o canal '{channelId}'.");
+            }
+
+            if (validateUnderLock is not null)
+            {
+                WizardSessionSnapshot liveSnapshot = SnapshotCore();
+                (string Title, string Code, string Detail)? validationProblem = validateUnderLock(liveSnapshot);
+                if (validationProblem is { } problem)
+                {
+                    return new PeqBankEditOutcome(
+                        PeqBankEditStatus.ValidationRejected,
+                        Version: null,
+                        CurrentConfigVersionId: current.Id,
+                        CurrentEnvelopeMapRevision: currentEnvRev,
+                        ErrorTitle: problem.Title,
+                        ErrorCode: problem.Code,
+                        ErrorDetail: problem.Detail);
+                }
             }
 
             var channels = new ChannelConfig[current.Channels.Count];
@@ -456,15 +551,26 @@ public sealed class WizardSessionState
                 channels[i] = i == index ? current.Channels[i] with { PeqBank = bank } : current.Channels[i];
             }
 
-            var updated = current with { Channels = Array.AsReadOnly(channels) };
-            var versions = new ConfigVersion[configVersions.Count];
-            for (int i = 0; i < versions.Length; i++)
-            {
-                versions[i] = i == versions.Length - 1 ? updated : configVersions[i];
-            }
+            DateTimeOffset stamp = nowUtc ?? DateTimeOffset.UtcNow;
+            var draft = new ConfigVersion(
+                Id: ConfigVersion.IdFor(configVersions.Count),
+                Sequence: configVersions.Count,
+                Kind: ConfigKind.Manual,
+                CreatedUtc: stamp,
+                Note: $"Edição manual de PEQ ({channelId}) a partir de {current.Id}",
+                SourceSolutionId: current.SourceSolutionId,
+                Channels: Array.AsReadOnly(channels));
 
-            configVersions = Array.AsReadOnly(versions);
-            return updated;
+            // Stage the append before publishing so any refusal or exception leaves configVersions intact.
+            IReadOnlyList<ConfigVersion> nextVersions = StageAppendConfigVersionCore(draft);
+            configVersions = nextVersions;
+            ConfigVersion published = configVersions[^1];
+
+            return new PeqBankEditOutcome(
+                PeqBankEditStatus.Updated,
+                Version: published,
+                CurrentConfigVersionId: published.Id,
+                CurrentEnvelopeMapRevision: currentEnvRev);
         }
         finally
         {
@@ -1006,6 +1112,21 @@ public sealed class WizardSessionState
             DateTimeOffset stamp = nowUtc ?? DateTimeOffset.UtcNow;
             IReadOnlyList<ChannelConfig> currentChannels = CurrentRefinementChannels(session);
 
+            // A version saved after the session was computed is the user's own newer word: applying a delta measured on the
+            // older one would replace it silently. The session's own memories (A, B and the delta itself) are no conflict.
+            if (configVersions.Count > 0 && configVersions[^1] is { } newest && newest.CreatedUtc > session.CreatedUtc)
+            {
+                string saved = RefinementFingerprint.Of(newest.Channels);
+                if (saved != RefinementFingerprint.Of(currentChannels) && saved != delta.Fingerprint &&
+                    (session.Applied is null || saved != RefinementFingerprint.Of(session.Applied.Channels)))
+                {
+                    throw new RefinementRefusal(
+                        RefinementCodes.StaleBaseCode,
+                        $"A versão '{newest.Id}' foi salva depois deste refinamento e seria substituída por ele. " +
+                        "Calcule o refinamento de novo a partir dela.");
+                }
+            }
+
             // Stage the candidate version without mutating session state until every validation and Accept succeeds.
             IReadOnlyList<ConfigVersion>? nextConfigVersions = null;
             string versionId;
@@ -1034,7 +1155,7 @@ public sealed class WizardSessionState
                 {
                     throw new RefinementRefusal(
                         RefinementCodes.StaleBaseCode,
-                        $"A versão '{existing.Id}' não diala as configurações do delta '{delta.DeltaId}': " +
+                        $"A versão '{existing.Id}' não usa as configurações do delta '{delta.DeltaId}': " +
                         "aplicar o delta sobre ela descreveria uma configuração que ninguém mediu.");
                 }
 

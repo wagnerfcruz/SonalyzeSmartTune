@@ -347,7 +347,7 @@ Princípio de projeto: a ferramenta descreve e o ouvido decide. O motor sempre m
 1. THE Planejador_de_Crossover SHALL propor crossovers somente com famílias, inclinações e frequências da Grade_do_Dispositivo.
 2. THE Planejador_de_Crossover SHALL resolver as Juncoes na ordem sub↔midbass, midbass↔midrange e midrange↔tweeter.
 3. THE Planejador_de_Crossover SHALL incluir na busca da Juncao sub↔midbass as sementes Bessel de 24 dB/oct (passa-baixas do sub entre 45 e 50 Hz com passa-altas do midbass entre 65 e 75 Hz) e Linkwitz-Riley de 24 dB/oct entre 60 e 80 Hz.
-4. WHEN um candidato de Juncao superior é avaliado, THE Planejador_de_Crossover SHALL rejeitar o candidato que reduzir a Margem da Juncao sub↔midbass, no pior caso ou na mediana, em mais de 0,1 oitava.
+4. WHEN um candidato de Juncao superior é avaliado, THE Planejador_de_Crossover SHALL reler a Juncao sub↔midbass com o passa-baixas do candidato e o deslocamento da frente reajustado para ele, e rejeitar o candidato que reduzir a Margem ou a Largura_30 mediana em mais de 0,1 oitava, salvo quando as duas continuarem em pelo menos 1,0 oitava.
 5. THE Planejador_de_Crossover SHALL usar por padrão o mesmo crossover nos lados esquerdo e direito e escolher a frequência pelo critério minimax (o melhor resultado para o pior dos dois lados).
 6. THE Planejador_de_Crossover SHALL manter a diferença de delay entre esquerdo e direito de cada par igual ao oposto da diferença de chegada bruta, com tolerância de ±0,10 ms.
 7. THE Planejador_de_Crossover SHALL rejeitar candidatos sub↔midbass cujo Vazamento_do_Sub fique acima de −24 dB em 100 Hz ou acima de −30 dB entre 125 e 200 Hz, multiplicando essas frequências por (Cruzamento_Acustico / 65 Hz) quando o cruzamento passar de 65 Hz.

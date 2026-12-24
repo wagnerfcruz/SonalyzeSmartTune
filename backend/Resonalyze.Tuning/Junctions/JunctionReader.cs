@@ -417,19 +417,11 @@ public static class JunctionReader
     {
         ArgumentNullException.ThrowIfNull(first);
         ArgumentNullException.ThrowIfNull(second);
-        if (first.Count != second.Count)
-        {
-            throw new ArgumentException("The two readings must be on the same grid.", nameof(second));
-        }
-
-        for (int i = 0; i < first.Count; i++)
-        {
-            double tolerance = Math.Max(1e-6, 1e-4 * Math.Max(Math.Abs(first.FrequenciesHz[i]), Math.Abs(second.FrequenciesHz[i])));
-            if (Math.Abs(first.FrequenciesHz[i] - second.FrequenciesHz[i]) > tolerance)
-            {
-                throw new ArgumentException("The two readings must be on the same grid.", nameof(second));
-            }
-        }
+        ComplexGridEquivalence.EnsureEquivalent(
+            first.FrequenciesHz,
+            second.FrequenciesHz,
+            nameof(second),
+            "The two readings must be on the same grid.");
 
         var values = new Complex?[first.Count];
         for (int i = 0; i < first.Count; i++)
@@ -522,18 +514,25 @@ public static class JunctionReader
         return averaged;
     }
 
-    // Refines a bulk delay hint (seconds) using the median adjacent-bin phase slope over the lowest valid bins
-    // (where Δf is smallest, keeping the aliasing threshold 1/(2·Δf) well above automotive delays).
+    // The lowest bins may be deep in the stopband. Estimate delay across adjacent bins within
+    // 20 dB of the peak, without bridging notches. This gate affects only the delay estimate.
     private static double EstimateBulkDelaySeconds(
         IReadOnlyList<double> frequenciesHz, IReadOnlyList<Complex?> raw, double hintSeconds)
     {
         double hint = double.IsFinite(hintSeconds) ? hintSeconds : 0.0;
-        var residuals = new List<double>(32);
+        double peak = 0;
+        foreach (Complex? bin in raw)
+        {
+            if (bin is { } sample && double.IsFinite(sample.Magnitude))
+                peak = Math.Max(peak, sample.Magnitude);
+        }
+        double threshold = peak * 0.1;
+        var residuals = new List<double>();
         int prevIndex = -1;
         Complex prevDerot = Complex.Zero;
-        for (int i = 0; i < frequenciesHz.Count && i < raw.Count && residuals.Count < 32; i++)
+        for (int i = 0; i < frequenciesHz.Count && i < raw.Count; i++)
         {
-            if (raw[i] is not { } value || !(value.Magnitude > 0.0))
+            if (raw[i] is not { } value || !(value.Magnitude > threshold))
             {
                 continue;
             }
@@ -541,7 +540,7 @@ public static class JunctionReader
             Complex derot = hint == 0.0
                 ? value
                 : value * Complex.FromPolarCoordinates(1.0, Math.Tau * frequenciesHz[i] * hint);
-            if (prevIndex >= 0)
+            if (prevIndex >= 0 && i == prevIndex + 1)
             {
                 double df = frequenciesHz[i] - frequenciesHz[prevIndex];
                 if (df > 0.0)

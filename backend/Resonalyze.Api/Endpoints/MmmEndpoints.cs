@@ -247,7 +247,11 @@ public static class MmmEndpoints
             var row = new double?[subAverage.Length];
             for (int band = 0; band < subAverage.Length; band++)
             {
-                row[band] = double.IsFinite(subAverage[band]) ? subAverage[band] : null;
+                // Preserve −∞ (valid zero-power sub-average) for MmmRoundBuilder's linear-power denominator,
+                // while mapping NaN (unmeasured / above Nyquist) and +∞ to null.
+                row[band] = double.IsFinite(subAverage[band]) || double.IsNegativeInfinity(subAverage[band])
+                    ? subAverage[band]
+                    : null;
             }
 
             subAveragesNullable.Add(row);

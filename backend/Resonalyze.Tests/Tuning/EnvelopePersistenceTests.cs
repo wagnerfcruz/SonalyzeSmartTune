@@ -242,7 +242,8 @@ public class EnvelopePersistenceTests
             new[] { "midbass-l", "sub" },
             bass.FsHzByChannel.Keys.Order(StringComparer.Ordinal));
         Assert.False(bass.FsHzByChannel.ContainsKey("tweeter-l"));
-        Assert.Equal(2, bass.MinSafeHighPassHzByChannel.Count);
+        // The subwoofer follows its subsonic policy and has no Fs floor.
+        Assert.Equal(new[] { "midbass-l" }, bass.MinSafeHighPassHzByChannel.Keys);
 
         JunctionSafeLimitsDto top = Assert.Single(junctions, junction => junction.Junction == "midrange-tweeter");
         Assert.Equal(new[] { "tweeter-l" }, top.FsHzByChannel.Keys);

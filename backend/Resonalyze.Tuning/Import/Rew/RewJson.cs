@@ -139,7 +139,7 @@ public static class RewJson
     /// <param name="value">The member that carries the array.</param>
     public static double[]? Array(JsonElement value)
     {
-        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { Length: > 0 } base64)
+        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } base64)
         {
             return null;
         }

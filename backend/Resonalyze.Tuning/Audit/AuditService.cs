@@ -160,7 +160,7 @@ public static class AuditService
             refusals: null);
         var inputs = new WizardInputs(
             snapshot, round.Id, round.ConfigVersionId, profile, project.Car.ListeningPosition, IncludeRearFill: true,
-            Target: project.Target);
+            Target: project.Target, EnvelopeMap: project.EnvelopeMap);
         WizardWay? sub = ways.FirstOrDefault(way => way.Role == ChannelRole.Subwoofer);
         IReadOnlyList<WizardWay> front = Array.AsReadOnly(
             ways.Where(way => way.Role is not (ChannelRole.Subwoofer or ChannelRole.Rear)).ToArray());
@@ -189,7 +189,7 @@ public static class AuditService
 
         var inputs = new WizardInputs(
             snapshot, round.Id, round.ConfigVersionId, profile, project.Car.ListeningPosition, IncludeRearFill: true,
-            Target: project.Target);
+            Target: project.Target, EnvelopeMap: project.EnvelopeMap);
 
         WizardWay? sub = ways.FirstOrDefault(way => way.Role == ChannelRole.Subwoofer);
         IReadOnlyList<WizardWay> front = Array.AsReadOnly(

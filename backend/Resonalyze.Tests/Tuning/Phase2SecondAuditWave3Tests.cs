@@ -243,8 +243,8 @@ public sealed class Phase2SecondAuditWave3Tests
         string urlWithRootPath = Url("https", "provider.invalid", 443, "/");
         string urlWithOpaquePrefixSegment = Url("https", "provider.invalid", 443, $"/v1/{opaqueToken32}/chat/completions");
         string urlWithOpaqueSuffixSegment = Url("https", "provider.invalid", 443, $"/v1/chat/completions/{opaqueToken32}");
-        string urlWithPercentEncoding = Url("https", "provider.invalid", 443, "/v1/%63hat/completions");
-        string urlWithDotSegment = Url("https", "provider.invalid", 443, "/v1/x/../chat/completions");
+        string urlWithPercentEncoding = "https://provider.invalid/v1/%63hat/completions";
+        string urlWithDotSegment = "https://provider.invalid/v1/x/../chat/completions";
         string urlWithDisallowedPathSegment = Url("https", "provider.invalid", 443, $"/v1/token/{marker}");
         string urlWithAssignmentInPath = Url("https", "provider.invalid", 443, $"/v1/chat/key={marker}");
 

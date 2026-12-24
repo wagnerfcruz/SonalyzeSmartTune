@@ -119,17 +119,14 @@ public sealed class ElectricalResponse
                 "A grade e os valores da resposta elétrica precisam ter o mesmo tamanho.", nameof(values));
         }
 
+        ComplexGridEquivalence.ValidateGrid(frequenciesHz, nameof(frequenciesHz), requireStrictlyAscending: true);
+
         var grid = new double[frequenciesHz.Count];
         var copy = new Complex[values.Count];
         for (int i = 0; i < grid.Length; i++)
         {
             grid[i] = frequenciesHz[i];
             copy[i] = values[i];
-            if (i > 0 && !(grid[i] > grid[i - 1]))
-            {
-                throw new ArgumentException(
-                    "A grade da resposta elétrica precisa estar em ordem crescente.", nameof(frequenciesHz));
-            }
         }
 
         return new ElectricalResponse(grid, copy);
@@ -145,21 +142,11 @@ public sealed class ElectricalResponse
     public ElectricalResponse RelativeTo(ElectricalResponse baseline)
     {
         ArgumentNullException.ThrowIfNull(baseline);
-        if (baseline.Count != Count)
-        {
-            throw new ArgumentException(
-                "As duas respostas elétricas precisam estar na mesma grade de frequências.", nameof(baseline));
-        }
-
-        for (int i = 0; i < Count; i++)
-        {
-            double tolerance = Math.Max(1e-6, 1e-4 * Math.Max(Math.Abs(frequencies[i]), Math.Abs(baseline.frequencies[i])));
-            if (Math.Abs(frequencies[i] - baseline.frequencies[i]) > tolerance)
-            {
-                throw new ArgumentException(
-                    "As duas respostas elétricas precisam estar na mesma grade de frequências.", nameof(baseline));
-            }
-        }
+        ComplexGridEquivalence.EnsureEquivalent(
+            frequencies,
+            baseline.frequencies,
+            nameof(baseline),
+            "As duas respostas elétricas precisam estar na mesma grade de frequências.");
 
         double peak = 0.0;
         for (int i = 0; i < baseline.Count; i++)

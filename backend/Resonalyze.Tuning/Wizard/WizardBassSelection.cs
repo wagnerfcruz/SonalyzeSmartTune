@@ -8,7 +8,8 @@ public sealed record WizardBassSelection(IReadOnlyList<SubCandidate> Candidates,
     IReadOnlyList<JunctionReport> ReportsForPreset)
 {
     public static WizardBassSelection? Select(SubSolveRequest request, CrossoverPlan plan, IReadOnlyList<WizardWay> front,
-        WizardWay sub, IReadOnlyList<WizardWay> measured, IReadOnlyList<string> points, PlannerOptions options, PlannerPorts ports)
+        WizardWay sub, IReadOnlyList<WizardWay> measured, IReadOnlyList<string> points, PlannerOptions options, PlannerPorts ports,
+        IReadOnlyDictionary<string, double>? fsHzByChannel)
     {
         var bassJunction = plan.Junctions.First(j => j.Junction == CrossoverPlanner.SubMidbass);
         var baseline = bassJunction.Top[0];
@@ -16,18 +17,18 @@ public sealed record WizardBassSelection(IReadOnlyList<SubCandidate> Candidates,
         var candidates = ports.BassSolve(request).Top.Where(WizardPlannerInputs.CertifiedBass)
             .Where(c => c.FrontShiftTicks >= 0 && c.FrontShiftTicks <= request.Profile.Grid.MaxDelayTicks -
                 request.Profile.Grid.ToDelayTicks(request.Front.LargestInternalDelayMs))
-            .Where(c => PreservesMargin(c.MarginOct, c.MedianWidthOct, baseline, options)).ToArray();
+            .Where(c => options.PreservesBass(c.MarginOct, c.MedianWidthOct, baseline.WorstMarginOct, baseline.MedianWidthOct)).ToArray();
         var applicable = new List<SubCandidate>();
         IReadOnlyList<SheetRow>? sheet = null;
         IReadOnlyList<JunctionReport>? reports = null;
         foreach (var candidate in candidates)
         {
-            var rows = WizardSheetBuilder.Build(request.Profile.Grid, front, sub, candidate);
+            var rows = WizardSheetBuilder.Build(request.Profile.Grid, front, sub, candidate, fsHzByChannel);
             if (rows is null) continue;
             var readings = Reports(plan, rows, measured, points, request.Profile, candidate.FrontShiftTicks);
             if (readings is null) continue;
             var bass = readings.First(r => r.Junction == CrossoverPlanner.SubMidbass).Score;
-            if (!PreservesMargin(bass.MarginOct, bass.MedianWidthOct, baseline, options)) continue;
+            if (!options.PreservesBass(bass.MarginOct, bass.MedianWidthOct, baseline.WorstMarginOct, baseline.MedianWidthOct)) continue;
             if (plan.Junctions.Any(j => j.Junction == CrossoverPlanner.MidbassMidrange))
             {
                 // Isolate the cost of the midbass LP on this very candidate, including its phase controls.
@@ -35,8 +36,8 @@ public sealed record WizardBassSelection(IReadOnlyList<SubCandidate> Candidates,
                     ? row with { LowPass = lp } : row).ToArray();
                 var before = WizardSheetEvaluation.Read(bassJunction, priorRows, measured, points, request.Profile,
                     candidate.FrontShiftTicks)?.Score;
-                if (before is null || before.MarginOct - bass.MarginOct > options.BassMarginDropOct + 1e-9 ||
-                    before.MedianWidthOct - bass.MedianWidthOct > options.BassMarginDropOct + 1e-9) continue;
+                if (before is null ||
+                    !options.PreservesBass(bass.MarginOct, bass.MedianWidthOct, before.MarginOct, before.MedianWidthOct)) continue;
             }
             applicable.Add(candidate);
             sheet ??= rows;
@@ -44,10 +45,6 @@ public sealed record WizardBassSelection(IReadOnlyList<SubCandidate> Candidates,
         }
         return sheet is null || reports is null ? null : new(applicable, sheet, reports);
     }
-
-    private static bool PreservesMargin(double margin, double median, CrossoverCandidate reference, PlannerOptions options) =>
-        reference.WorstMarginOct - margin <= options.BassMarginDropOct + 1e-9 &&
-        reference.MedianWidthOct - median <= options.BassMarginDropOct + 1e-9;
 
     public static IReadOnlyList<JunctionReport>? Reports(CrossoverPlan plan, IReadOnlyList<SheetRow> sheet,
         IReadOnlyList<WizardWay> measured, IReadOnlyList<string> points, DeviceProfile profile, int frontShiftTicks)

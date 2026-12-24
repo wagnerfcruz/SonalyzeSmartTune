@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Numerics;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning.Envelope;
+using Resonalyze.Tuning.Fingerprint;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -18,13 +20,16 @@ namespace Resonalyze.Tuning.Eq;
 /// <param name="LowestMovedHz">The lowest frequency the cascade moves by more than the threshold, in Hz.</param>
 /// <param name="HighestMovedHz">The highest, in Hz.</param>
 /// <param name="WorstMoveDb">The largest move the cascade makes inside the window, in dB.</param>
+/// <param name="WorstPhaseDeg">The largest move of the phase between the two ways, in degrees; 0 when only the magnitude was
+/// read.</param>
 public sealed record ProductEqJunctionImpact(
     JunctionClass Junction,
     string LowerChannelId,
     string UpperChannelId,
     double LowestMovedHz,
     double HighestMovedHz,
-    double WorstMoveDb);
+    double WorstMoveDb,
+    double WorstPhaseDeg = 0.0);
 
 /// <summary>What a junction's re-run decided (T22.3).</summary>
 /// <param name="Junction">The junction's class.</param>
@@ -65,8 +70,15 @@ public sealed record JunctionAlignment(
     bool MeetsDipLimit,
     double CrossingHz,
     double? RotationDegrees = null,
-    AllPassSetting? AllPass = null)
+    AllPassSetting? AllPass = null,
+    double? WorstLossDb = null,
+    double? PowerSumDb = null)
 {
+    /// <summary>A delay alone, with its score: the polarity, level and phase controls are already in the plants.</summary>
+    public static JunctionAlignment Of(int shiftTicks, JunctionScore score) => new(
+        shiftTicks, false, 0.0, score.MarginOct, score.WorstWidthOct, score.MedianLossDb, score.MeetsDipLimit,
+        score.CrossingHz, WorstLossDb: score.WorstLossDb, PowerSumDb: score.PowerSumDb);
+
     /// <summary>The alignment of a candidate the solver ranked.</summary>
     public static JunctionAlignment Of(SubCandidate candidate) => new(
         candidate.FrontShiftTicks,
@@ -78,7 +90,9 @@ public sealed record JunctionAlignment(
         candidate.MeetsDipLimit,
         candidate.CrossingHz,
         candidate.RotationDegrees,
-        candidate.AllPass);
+        candidate.AllPass,
+        candidate.WorstLossDb,
+        candidate.PowerSumDb);
 
     /// <summary>True when the two alignments dial the same delay, polarity, level and phase controls: the same
     /// configuration, whatever its score under a different EQ.</summary>
@@ -128,6 +142,60 @@ public static class ProductEqRealignment
 {
     /// <summary>The move a cascade must make inside a junction's window for the junction to count as touched, in dB.</summary>
     public const double TouchThresholdDb = 0.1;
+
+    /// <summary>The move of the phase BETWEEN the ways that touches a junction, in degrees. 5° costs 0.01 dB of sum when the
+    /// ways are aligned, and far more when they are already apart.</summary>
+    public const double TouchThresholdDeg = 5.0;
+
+    /// <summary>
+    /// The impact of a change known as a complex ratio per way (N05): the junction is touched when either way's magnitude or
+    /// the phase between them moves. Magnitude alone misses an all-pass, and the skirts of a filter whose corner sits
+    /// outside the window. Null when the change does not reach the junction.
+    /// </summary>
+    /// <param name="ways">The junction and its two channels.</param>
+    /// <param name="lowerChange">The lower way's new response over its old one.</param>
+    /// <param name="upperChange">The upper way's new response over its old one.</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static ProductEqJunctionImpact? Impact(
+        JunctionWays ways, Func<double, Complex> lowerChange, Func<double, Complex> upperChange)
+    {
+        ArgumentNullException.ThrowIfNull(ways);
+        ArgumentNullException.ThrowIfNull(lowerChange);
+        ArgumentNullException.ThrowIfNull(upperChange);
+
+        double lowest = double.PositiveInfinity;
+        double highest = double.NegativeInfinity;
+        double worstDb = 0.0;
+        double worstDeg = 0.0;
+        foreach (double hz in JunctionReader.GridOf(ways.Junction))
+        {
+            if (hz < ways.Junction.CrossingWindow.Lo || hz > ways.Junction.CrossingWindow.Hi)
+            {
+                continue;
+            }
+
+            Complex lower = lowerChange(hz);
+            Complex upper = upperChange(hz);
+            double moveDb = Math.Max(
+                Math.Abs(20.0 * Math.Log10(lower.Magnitude)), Math.Abs(20.0 * Math.Log10(upper.Magnitude)));
+            double moveDeg = Math.Abs((upper * Complex.Conjugate(lower)).Phase) * 180.0 / Math.PI;
+            if (!double.IsFinite(moveDb) || !double.IsFinite(moveDeg) ||
+                (moveDb <= TouchThresholdDb && moveDeg <= TouchThresholdDeg))
+            {
+                continue;
+            }
+
+            lowest = Math.Min(lowest, hz);
+            highest = Math.Max(highest, hz);
+            worstDb = Math.Max(worstDb, moveDb);
+            worstDeg = Math.Max(worstDeg, moveDeg);
+        }
+
+        return double.IsFinite(lowest)
+            ? new ProductEqJunctionImpact(
+                ways.Junction, ways.LowerChannelId, ways.UpperChannelId, lowest, highest, worstDb, worstDeg)
+            : null;
+    }
 
     /// <summary>
     /// The junctions <paramref name="cascade"/> touches (T22.3): every junction whose reading window the change moves by
@@ -226,7 +294,9 @@ public static class ProductEqRealignment
             previousScore.MeetsDipLimit,
             previousScore.CrossingHz,
             previous.RotationDegrees,
-            previous.AllPass);
+            previous.AllPass,
+            previousScore.WorstLossDb,
+            previousScore.PowerSumDb);
 
         // The search itself, on the candidate's own filters and gains.
         SubSolveResult solved = SubIntegrationSolver.Solve(request);
@@ -242,12 +312,38 @@ public static class ProductEqRealignment
                 "A busca de delay não encontrou nenhum candidato sob o novo EQ, então o alinhamento anterior foi mantido.");
         }
 
-        JunctionAlignment best = JunctionAlignment.Of(solved.Top[0]);
+        return Choose(junction, previous, previousUnderNewEq, JunctionAlignment.Of(solved.Top[0]));
+    }
+
+    /// <summary>
+    /// Decides between the previous alignment and <paramref name="best"/>, both scored on the SAME new chain (T22.3, N05).
+    /// The previous one stays on a tie, and whenever the new one is not measurably better or costs the worst point.
+    /// </summary>
+    /// <param name="junction">The junction's class.</param>
+    /// <param name="previous">The alignment the user already had.</param>
+    /// <param name="previousUnderNewEq">That alignment scored under the new filters.</param>
+    /// <param name="best">The best alignment the search found under the new filters.</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static ProductEqJunctionRealignment Choose(
+        JunctionClass junction, JunctionAlignment previous, JunctionAlignment previousUnderNewEq, JunctionAlignment best)
+    {
+        ArgumentNullException.ThrowIfNull(junction);
+        ArgumentNullException.ThrowIfNull(previous);
+        ArgumentNullException.ThrowIfNull(previousUnderNewEq);
+        ArgumentNullException.ThrowIfNull(best);
+
+        double marginGain = best.MarginOct - previousUnderNewEq.MarginOct;
+        double lossGain = best.MedianLossDb - previousUnderNewEq.MedianLossDb;
+
+        // NaN below 1 kHz, where the power sum is not read: every comparison with it is then false.
+        double powerGain = (best.PowerSumDb ?? double.NaN) - (previousUnderNewEq.PowerSumDb ?? double.NaN);
+        double worstLossGain = (best.WorstLossDb ?? double.NaN) - (previousUnderNewEq.WorstLossDb ?? double.NaN);
 
         // The repeatability the design already states: two candidates within the near-tie margin and the near-tie loss are
         // the same alignment for the purpose of the decision (Req. 13.5).
-        bool withinMargin = Math.Abs(best.MarginOct - previousUnderNewEq.MarginOct) <= JunctionConstants.NearTieMarginOct;
-        bool withinLoss = Math.Abs(best.MedianLossDb - previousUnderNewEq.MedianLossDb) <= JunctionConstants.NearTieLossDb;
+        bool withinMargin = Math.Abs(marginGain) <= JunctionConstants.NearTieMarginOct;
+        bool withinLoss = Math.Abs(lossGain) <= JunctionConstants.NearTieLossDb &&
+                          !(Math.Abs(powerGain) > JunctionConstants.NearTieLossDb);
 
         if (best.SameConfigurationAs(previous))
         {
@@ -269,7 +365,7 @@ public static class ProductEqRealignment
                 TieBreak: true,
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"O novo alinhamento fica dentro da repetibilidade (Margem a {PtBr.Number(Math.Abs(best.MarginOct - previousUnderNewEq.MarginOct), 3)} oct e perda a {PtBr.Number(Math.Abs(best.MedianLossDb - previousUnderNewEq.MedianLossDb), 2)} dB do anterior), então os valores anteriores foram preservados."));
+                    $"O novo alinhamento fica dentro da repetibilidade (Margem a {PtBr.Number(Math.Abs(marginGain), 3)} oct e perda a {PtBr.Number(Math.Abs(lossGain), 2)} dB do anterior), então os valores anteriores foram preservados."));
         }
 
         // A candidate that fails the dip limit while the previous one passes is not an improvement, whatever its margin.
@@ -283,6 +379,24 @@ public static class ProductEqRealignment
                 KeptPrevious: true,
                 TieBreak: false,
                 "O novo alinhamento estoura o limite do Vale, então o alinhamento anterior foi mantido.");
+        }
+
+        bool improves = marginGain > JunctionConstants.NearTieMarginOct ||
+                        lossGain > JunctionConstants.NearTieLossDb ||
+                        powerGain > JunctionConstants.NearTieLossDb ||
+                        (best.MeetsDipLimit && !previousUnderNewEq.MeetsDipLimit);
+        if (!improves || worstLossGain < -JunctionConstants.NearTieLossDb)
+        {
+            return new ProductEqJunctionRealignment(
+                junction,
+                previous,
+                previousUnderNewEq,
+                best,
+                KeptPrevious: true,
+                TieBreak: false,
+                improves
+                    ? "O novo alinhamento piora a soma no pior ponto, então o alinhamento anterior foi mantido."
+                    : "Nenhum delay testado melhora a junção sob o novo EQ, então o alinhamento anterior foi mantido.");
         }
 
         return new ProductEqJunctionRealignment(

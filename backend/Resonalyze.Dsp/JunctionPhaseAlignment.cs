@@ -181,8 +181,9 @@ public static class JunctionPhaseAlignment
         }
 
         (List<double> frequencies, List<double> phases, List<double> weights) = bins;
-        (double slope, double intercept, double rmsRad) =
-            FitWeightedLine(frequencies, phases, weights);
+        var fit = FitWeightedLine(frequencies, phases, weights, (double)sampleRate / lowerSpectrum.Length);
+        if (fit is null) return null;
+        (double slope, double intercept, double rmsRad) = fit.Value;
         double fitDelayMs = -slope / Math.Tau * 1000.0;
 
         (double phaseAtCrossover, double phaseConsistency) = PhaseAtCrossover(
@@ -350,9 +351,7 @@ public static class JunctionPhaseAlignment
         var phases = new List<double>();
         var weights = new List<double>();
         double previousPhase = 0.0;
-        double previousHz = 0.0;
-        double runningSlope = 0.0;
-        bool hasSlope = false;
+        int previousBin = -2;
         for (int i = firstBin; i <= lastBin; i++)
         {
             double lowerMag = lowerSpectrum[i].Magnitude;
@@ -363,7 +362,7 @@ public static class JunctionPhaseAlignment
             }
 
             double weight = lowerMag * upperMag;
-            if (!double.IsFinite(weight) || weight < gate)
+            if (!double.IsFinite(weight) || weight <= 0 || weight < gate)
             {
                 continue;
             }
@@ -376,23 +375,14 @@ public static class JunctionPhaseAlignment
             }
 
             double hz = i * binWidth;
-            if (frequencies.Count > 0)
-            {
-                double predicted = hasSlope ? previousPhase + runningSlope * (hz - previousHz) : previousPhase;
-                phase -= Math.Tau * Math.Round((phase - predicted) / Math.Tau);
-                double df = hz - previousHz;
-                if (df > 0.0)
-                {
-                    double instSlope = (phase - previousPhase) / df;
-                    runningSlope = hasSlope ? 0.8 * runningSlope + 0.2 * instSlope : instSlope;
-                    hasSlope = true;
-                }
-            }
+            // Across a rejected band the number of whole cycles is unknown.
+            if (i == previousBin + 1)
+                phase -= Math.Tau * Math.Round((phase - previousPhase) / Math.Tau);
             previousPhase = phase;
-            previousHz = hz;
+            previousBin = i;
             frequencies.Add(hz);
             phases.Add(phase);
-            weights.Add(weight);
+            weights.Add(weight / maxWeight);
         }
 
         return frequencies.Count < MinimumFitBins
@@ -466,49 +456,47 @@ public static class JunctionPhaseAlignment
         return denominator > 0.0 ? numerator / denominator : 0.0;
     }
 
-    private static (double Slope, double Intercept, double RmsRad) FitWeightedLine(
-        List<double> frequencies,
-        List<double> phases,
-        List<double> weights)
+    private static (double Slope, double Intercept, double RmsRad)? FitWeightedLine(
+        List<double> frequencies, List<double> phases, List<double> weights, double binWidth)
     {
-        double sw = 0.0, swx = 0.0, swy = 0.0;
+        // Fit a common slope with one intercept per contiguous run. A singleton has no delay information.
+        double sxx = 0, sxy = 0;
+        for (int start = 0; start < frequencies.Count;)
+        {
+            int end = start + 1;
+            while (end < frequencies.Count && frequencies[end] - frequencies[end - 1] < 1.5 * binWidth)
+                end++;
+
+            double sw = 0, meanX = 0, meanY = 0;
+            for (int k = start; k < end; k++)
+            {
+                double w = weights[k];
+                double dx = frequencies[k] - meanX;
+                double dy = phases[k] - meanY;
+                sw += w;
+                meanX += w / sw * dx;
+                meanY += w / sw * dy;
+                sxx += w * dx * (frequencies[k] - meanX);
+                sxy += w * dx * (phases[k] - meanY);
+            }
+            start = end;
+        }
+        if (!(sxx > 0)) return null;
+        double slope = sxy / sxx;
+
+        // The phase remaining after removing the common slope is defined modulo one turn.
+        Complex resultant = Complex.Zero;
+        for (int k = 0; k < frequencies.Count; k++)
+            resultant += Complex.FromPolarCoordinates(weights[k], phases[k] - slope * frequencies[k]);
+        double intercept = resultant.Phase;
+        double residual = 0, total = 0;
         for (int k = 0; k < frequencies.Count; k++)
         {
-            double w = weights[k];
-            sw += w;
-            swx += w * frequencies[k];
-            swy += w * phases[k];
-        }
-
-        if (!(sw > 0.0))
-        {
-            return (0.0, 0.0, 0.0);
-        }
-
-        // Center x and y around their weighted means to avoid catastrophic cancellation at high crossover frequencies.
-        double meanX = swx / sw;
-        double meanY = swy / sw;
-        double sxx = 0.0, sxy = 0.0;
-        for (int k = 0; k < frequencies.Count; k++)
-        {
-            double w = weights[k];
-            double dx = frequencies[k] - meanX;
-            double dy = phases[k] - meanY;
-            sxx += w * dx * dx;
-            sxy += w * dx * dy;
-        }
-
-        double slope = sxx > 1e-12 ? sxy / sxx : 0.0;
-        double intercept = meanY - slope * meanX;
-
-        double residual = 0.0;
-        for (int k = 0; k < frequencies.Count; k++)
-        {
-            double r = phases[k] - (intercept + slope * frequencies[k]);
+            double r = Math.IEEERemainder(phases[k] - intercept - slope * frequencies[k], Math.Tau);
             residual += weights[k] * r * r;
+            total += weights[k];
         }
-
-        return (slope, intercept, Math.Sqrt(residual / sw));
+        return (slope, intercept, Math.Sqrt(residual / total));
     }
 
     // Parabolic refinement, then an exact re-evaluation so the score is real, not interpolated.

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
 using Resonalyze.Tuning;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
 using HttpJsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
@@ -217,6 +218,19 @@ public static class ProjectEndpoints
                 validationError);
         }
 
+        // Only a proposed solution is held to the driver's floor: the other kinds record what the DSP already plays, and
+        // refusing them would leave the project describing a car that was never measured. The export refuses them all.
+        WizardSessionSnapshot snapshot = state.GetSnapshot();
+        if (request!.Kind == ConfigKind.Solution &&
+            request.Channels!.FirstOrDefault(channel => !HighPassIsSafe(channel, snapshot)) is { } unsafeChannel)
+        {
+            return ApiProblems.Create(
+                StatusCodes.Status400BadRequest,
+                "Versão de configuração inválida",
+                InvalidConfigVersionCode,
+                $"O passa-altas do canal '{unsafeChannel.ChannelId}' está abaixo do piso de proteção mecânica do alto-falante.");
+        }
+
         var draft = new ConfigVersion(
             Id: string.Empty,
             Sequence: 0,
@@ -229,6 +243,12 @@ public static class ProjectEndpoints
         ConfigVersion appended = state.AppendConfigVersion(draft);
         return TypedResults.Json(appended, JsonOptions, statusCode: StatusCodes.Status200OK);
     }
+
+    private static bool HighPassIsSafe(ChannelConfig channel, WizardSessionSnapshot snapshot) =>
+        DriverProtection.IsSafeHighPass(
+            channel.HighPass,
+            DriverProtection.ResolveFs(channel.ChannelId, snapshot.Car, snapshot.EnvelopeMap).EffectiveFsHz,
+            snapshot.Car.Channels.FirstOrDefault(c => string.Equals(c.ChannelId, channel.ChannelId, StringComparison.Ordinal))?.Role);
 
     /// <summary>Builds the API DTO from an immutable <see cref="WizardSessionSnapshot"/>.</summary>
     public static CurrentProjectDto ToCurrentDto(WizardSessionSnapshot snapshot)

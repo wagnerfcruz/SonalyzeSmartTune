@@ -438,7 +438,7 @@ public sealed class HttpCopilotProvider : ICopilotProvider
                 PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
             };
-            options.MakeReadOnly();
+            options.MakeReadOnly(populateMissingResolver: true);
             return options;
         }
     }

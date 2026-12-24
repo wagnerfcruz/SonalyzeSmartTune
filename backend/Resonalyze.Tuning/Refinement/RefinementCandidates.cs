@@ -22,6 +22,7 @@ namespace Resonalyze.Tuning.Refinement;
 /// <param name="Preserved">True when A is preserved instead of this candidate: the gain sat inside the repeatability, or
 /// the candidate could not be built.</param>
 /// <param name="Reason">Why the candidate is or is not recommended, in Portuguese.</param>
+/// <param name="PostEq">The alignment check made after the filters were final (N05); null when they did not change.</param>
 public sealed record RefinementCandidate(
     RefinementDeltaKind Kind,
     RefinementDelta Delta,
@@ -29,7 +30,8 @@ public sealed record RefinementCandidate(
     RefinementComparison Comparison,
     bool Recommended,
     bool Preserved,
-    string Reason);
+    string Reason,
+    PostEqReport? PostEq = null);
 
 /// <summary>
 /// The whole evaluation of T23.2: A's readings, the four candidates, and which one the flow recommends — or A itself,
@@ -137,19 +139,39 @@ public static class RefinementCandidateBuilder
         candidates.Add(CandidateOf(RefinementDeltaKind.Retime, "delta-retime", retimed, baseChannels, baseMetrics, plants, context,
             "Re-alinhamento de delay, polaridade e nível da junção do grave, sem alterar EQ nem crossovers."));
 
+        // One reading serves both EQ candidates: the plants are the car's, not a candidate's.
+        var ways = new Lazy<IReadOnlyList<WizardWay>>(() => ReadWays(baseChannels, context,
+            ChannelRole.Subwoofer, ChannelRole.Midbass, ChannelRole.Midrange, ChannelRole.Tweeter) ?? []);
+
         IReadOnlyList<ChannelConfig>? minimal = retimed is null ? null : AddEq(
             retimed, baseChannels, plants, context, slotsPerChannel: MinimalSlotsPerChannel,
             maxChannels: int.MaxValue, changeLimit: MinimalChangeLimit);
+        PostEqReport? minimalCheck = null;
+        if (minimal is not null)
+        {
+            (minimal, minimalCheck) = PostEqRealignment.Apply(
+                retimed!, minimal, context.Car, context.Profile, () => ways.Value,
+                channels => RefinementDelta.ChangesBetween(baseChannels, channels).Count <= MinimalChangeLimit);
+        }
+
         candidates.Add(CandidateOf(RefinementDeltaKind.Minimal, "delta-minimal", minimal, baseChannels, baseMetrics, plants, context,
             "Ajuste contido: o re-alinhamento do grave com até " +
             MinimalSlotsPerChannel.ToString(CultureInfo.InvariantCulture) + " banda(s) de EQ por canal, respeitando o " +
-            "limite de " + MinimalChangeLimit.ToString(CultureInfo.InvariantCulture) + " mudanças."));
+            "limite de " + MinimalChangeLimit.ToString(CultureInfo.InvariantCulture) + " mudanças.") with { PostEq = minimalCheck });
 
-        IReadOnlyList<ChannelConfig>? structural = Structural(baseChannels, plants, context);
+        IReadOnlyList<ChannelConfig> aligned = retimed ?? baseChannels;
+        IReadOnlyList<ChannelConfig>? structural = Structural(aligned, baseChannels, plants, context);
+        PostEqReport? structuralCheck = null;
+        if (structural is not null)
+        {
+            (structural, structuralCheck) = PostEqRealignment.Apply(
+                aligned, structural, context.Car, context.Profile, () => ways.Value);
+        }
+
         candidates.Add(CandidateOf(RefinementDeltaKind.Structural, "delta-structural", structural, baseChannels, baseMetrics,
             plants, context,
             "Alternativa estrutural: crossover do grave reposicionado na grade do perfil, EQ amplo e re-alinhamento, " +
-            "dentro do envelope operacional."));
+            "dentro do envelope operacional.") with { PostEq = structuralCheck });
 
         return Decide(baseMetrics, candidates);
     }
@@ -304,11 +326,11 @@ public static class RefinementCandidateBuilder
     /// channel responses under that chain.
     /// </summary>
     private static IReadOnlyList<ChannelConfig>? Structural(
+        IReadOnlyList<ChannelConfig> retimed,
         IReadOnlyList<ChannelConfig> baseChannels,
         IReadOnlyList<ChannelPlant> plants,
         RefinementCandidateContext context)
     {
-        IReadOnlyList<ChannelConfig> retimed = Retime(baseChannels, plants, context) ?? baseChannels;
         IReadOnlyList<ChannelConfig> withCrossovers = MoveCrossovers(retimed, baseChannels, context);
 
         IReadOnlyList<ChannelConfig>? withEq = AddEq(
@@ -396,9 +418,16 @@ public static class RefinementCandidateBuilder
         }
 
         FilterSetting candidate = highPass with { FrequencyHz = cornerHz };
-        return context.Profile.Grid.CheckFilter(candidate).IsAccepted &&
-               HighPassAllowed(candidate, channel.ChannelId, context.EnvelopeMap)
-            ? channel with { HighPass = candidate }
+        GridResult<FilterSetting> checkedFilter = context.Profile.Grid.CheckFilter(candidate);
+        if (!checkedFilter.IsAccepted)
+        {
+            return channel;
+        }
+
+        // Revalidate mechanical protection on the post-quantization filter using both CarSetup and GainStageMap.
+        FilterSetting quantized = checkedFilter.Value;
+        return HighPassAllowed(quantized, channel.ChannelId, context.Car, context.EnvelopeMap)
+            ? channel with { HighPass = quantized }
             : channel;
     }
 
@@ -411,14 +440,20 @@ public static class RefinementCandidateBuilder
     /// <param name="channelId">The channel it belongs to.</param>
     /// <param name="map">The chain's gain stage map; null when the user did not declare it.</param>
     /// <exception cref="ArgumentNullException"><paramref name="candidate"/> is null.</exception>
-    public static bool HighPassAllowed(FilterSetting candidate, string channelId, GainStageMap? map)
+    public static bool HighPassAllowed(FilterSetting candidate, string channelId, GainStageMap? map) =>
+        HighPassAllowed(candidate, channelId, car: null, map);
+
+    /// <summary>
+    /// Mechanical protection check combining both <see cref="CarSetup"/> and <see cref="GainStageMap"/> via
+    /// <see cref="DriverProtection.ResolveFs(string, CarSetup?, GainStageMap?)"/>, respecting subwoofer policy.
+    /// </summary>
+    public static bool HighPassAllowed(FilterSetting candidate, string channelId, CarSetup? car, GainStageMap? map)
     {
         ArgumentNullException.ThrowIfNull(candidate);
 
-        double? fsHz = map?.Drivers
-            .FirstOrDefault(driver => string.Equals(driver.ChannelId, channelId, StringComparison.Ordinal))
-            ?.FsHz;
-        return DriverProtection.IsSafeHighPass(candidate, fsHz);
+        ChannelRole? role = car is null ? null : RoleOf(car, channelId);
+        ResolvedDriverFs resolved = DriverProtection.ResolveFs(channelId, car, map);
+        return DriverProtection.IsSafeHighPass(candidate, resolved.EffectiveFsHz, role);
     }
 
     // The product EQ's proposal for one channel, fitted against the channel's PREDICTED magnitude under its own chain — so
@@ -478,9 +513,9 @@ public static class RefinementCandidateBuilder
 
     // The bass junction's own search, built from the round's captures through the wizard's plant reader so the solver reads
     // the same spectra the wizard does.
-    private static SubSolveResult? SolveBass(
-        IReadOnlyList<ChannelConfig> channels,
-        RefinementCandidateContext context)
+    // The round's plants with `channels` as the dialled version; null when the captures cannot be read.
+    private static IReadOnlyList<WizardWay>? ReadWays(
+        IReadOnlyList<ChannelConfig> channels, RefinementCandidateContext context, params ChannelRole[] roles)
     {
         string candidateVersionId = "__refinement_candidate__";
         while (context.Project.ConfigVersion(candidateVersionId) is not null)
@@ -494,14 +529,22 @@ public static class RefinementCandidateBuilder
             candidateVersionId, versions.Count, ConfigKind.Manual, DateTimeOffset.UnixEpoch, null, null, channels));
 
         ProjectSnapshot project = context.Project with { ConfigVersions = Array.AsReadOnly(versions.ToArray()) };
-        IReadOnlyList<WizardWay> ways;
         try
         {
-            ways = WizardPlantReader.Read(
-                project, context.Captures, context.RoundId, candidateVersionId, context.Profile,
-                new[] { ChannelRole.Subwoofer, ChannelRole.Midbass });
+            return WizardPlantReader.Read(
+                project, context.Captures, context.RoundId, candidateVersionId, context.Profile, roles);
         }
         catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    private static SubSolveResult? SolveBass(
+        IReadOnlyList<ChannelConfig> channels,
+        RefinementCandidateContext context)
+    {
+        if (ReadWays(channels, context, ChannelRole.Subwoofer, ChannelRole.Midbass) is not { } ways)
         {
             return null;
         }
@@ -669,8 +712,11 @@ public static class RefinementCandidateBuilder
                     Preserved = !isUnchanged,
                     Reason = isUnchanged
                         ? "A configuração atual (A) é mantida: nenhum candidato superou a repetibilidade."
-                        : "Mantido A: o ganho deste candidato fica dentro da repetibilidade de " +
-                          PtBr.Number(RefinementRepeatability.GainDb, 1) + " dB."
+                        : candidate.Comparison.GainDb is { } gain && gain < -RefinementRepeatability.GainDb
+                            ? "Mantido A: este candidato piora o resultado em " +
+                              PtBr.Number(-gain, 1) + " dB."
+                            : "Mantido A: o ganho deste candidato não supera a repetibilidade de " +
+                              PtBr.Number(RefinementRepeatability.GainDb, 1) + " dB."
                 });
             }
 

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Junctions;
 using Resonalyze.Tuning.Profiles;
 using Resonalyze.Tuning.Projects;
@@ -22,6 +23,7 @@ public sealed record WizardInputProblem(string Code, string Message);
 /// <param name="IncludeRearFill">Whether the car's rear channels take part at all (Req. 17.1).</param>
 /// <param name="Target">The project's target curve; null levels on a flat target (Req. 18.3).</param>
 /// <param name="SubAdjustDb">The user's subwoofer level over the target, limited to ±6 dB by the level planner (Req. 18.6).</param>
+/// <param name="EnvelopeMap">The gain stage map, whose drivers may state an Fs the car does not; null when undeclared.</param>
 public sealed record WizardInputs(
     ProjectSnapshot Project,
     string RoundId,
@@ -30,7 +32,8 @@ public sealed record WizardInputs(
     ListeningPosition ListeningPosition,
     bool IncludeRearFill,
     TargetSpec? Target = null,
-    double SubAdjustDb = 0.0);
+    double SubAdjustDb = 0.0,
+    GainStageMap? EnvelopeMap = null);
 
 /// <summary>The decision log, in Portuguese, in the order the engine took each decision (Req. 16.5).</summary>
 public sealed class WizardDecisionLog

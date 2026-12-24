@@ -1,6 +1,7 @@
 using System.Numerics;
 using Resonalyze.Api.Services;
 using Resonalyze.Dsp;
+using Resonalyze.Tests.Generators;
 using Resonalyze.Tuning;
 using Resonalyze.Tuning.Envelope;
 using Resonalyze.Tuning.Eq;
