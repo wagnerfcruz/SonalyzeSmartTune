@@ -40,14 +40,16 @@ export class ApiError extends Error {
   }
 }
 
-function problem(status: number, body: Problem | null) {
+export function problem(status: number, body: Problem | null) {
   // The reason is the API's own, in Portuguese; `detail` is the ProblemDetails field a response without the extension
   // members still carries, and the status is the last resort.
   const message = body?.mensagem || body?.detail || body?.message || body?.title || `A API respondeu com HTTP ${status}.`;
   return new ApiError(status, body?.codigo ?? null, message);
 }
 
-async function request<T>(path: string, signal: AbortSignal, body?: BodyInit, contentType = 'application/json'): Promise<T> {
+export async function request<T>(
+  path: string, signal: AbortSignal, body?: BodyInit, contentType = 'application/json', method = 'POST'
+): Promise<T> {
   const url = base + path;
   signal.throwIfAborted();
   // Tauri v1 has no AbortSignal. Only reads can safely fall back after an ambiguous transport failure.
@@ -66,7 +68,7 @@ async function request<T>(path: string, signal: AbortSignal, body?: BodyInit, co
     }
   }
   const response = await fetch(url, {
-    method: body === undefined ? 'GET' : 'POST', body, signal,
+    method: body === undefined ? 'GET' : method, body, signal,
     headers: body === undefined ? undefined : { 'Content-Type': contentType },
   });
   if (!response.ok) throw problem(response.status, await response.json().catch(() => null));

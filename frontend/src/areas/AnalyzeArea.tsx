@@ -8,6 +8,9 @@ import { DistortionView } from '../components/DistortionView';
 import { FilteredIrView } from '../components/FilteredIrView';
 import { TargetCurveSelector } from '../components/TargetCurveSelector';
 import { VerifyArea } from '../features/verify/VerifyArea';
+import { MmmPanel } from '../features/tools/MmmPanel';
+import { EngineReviewPanel } from '../features/tools/EngineReviewPanel';
+import { ListeningPanel } from '../features/tools/ListeningPanel';
 import type { SessionTargetCurve } from '../measurement/targetCurves';
 import { buildAnalysisChartSpec } from '../charts/analysisSpec';
 import type { ChartView, IrSubView } from '../charts/analysisSpec';
@@ -40,7 +43,7 @@ const SMOOTHING_CHOICES: Array<{ code: number; label: string }> = [
  * 8.5 — the harmonic distortion and the filtered IR. They are views, not separate screens, because they read the same
  * capture the analysis views read.
  */
-type AnalyzeView = ChartView | 'spl-phase' | 'distortion' | 'filtered' | 'verify';
+type AnalyzeView = ChartView | 'spl-phase' | 'distortion' | 'filtered' | 'verify' | 'mmm' | 'engine-review' | 'listening';
 
 const VIEWS: Array<{ id: AnalyzeView; label: string }> = [
   { id: 'spl-phase', label: 'SPL + Fase' },
@@ -50,7 +53,10 @@ const VIEWS: Array<{ id: AnalyzeView; label: string }> = [
   { id: 'ir', label: 'Impulso' },
   { id: 'distortion', label: 'Distorção' },
   { id: 'filtered', label: 'IR filtrada' },
-  { id: 'verify', label: 'Verificação' }
+  { id: 'verify', label: 'Verificação' },
+  { id: 'mmm', label: 'Medidor MMM' },
+  { id: 'engine-review', label: 'Conferir motor' },
+  { id: 'listening', label: 'Audição às cegas' }
 ];
 
 const IR_VIEWS: Array<{ id: IrSubView; label: string }> = [
@@ -456,6 +462,12 @@ export function AnalyzeArea({
 
       {analyzeView === 'verify' ? (
         <VerifyArea audio={audio} settings={settings} />
+      ) : analyzeView === 'mmm' ? (
+        <MmmPanel />
+      ) : analyzeView === 'engine-review' ? (
+        <EngineReviewPanel />
+      ) : analyzeView === 'listening' ? (
+        <ListeningPanel />
       ) : analyzeView === 'distortion' ? (
         <DistortionView
           distortion={distortion}

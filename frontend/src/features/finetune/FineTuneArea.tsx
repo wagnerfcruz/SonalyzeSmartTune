@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { wizardApi } from '../../api/client';
+import { envelopeApi } from '../../api/tools';
 import type { Channel, Setup } from '../../api/types';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -10,6 +11,21 @@ import type { DelayGrid } from '../finetune/deviceGridInput';
 import { useWizardRequest } from '../wizard/useWizardRequest';
 import type { FineTuneContext } from './context';
 import { baseChannel } from './variant';
+
+/** The lowest safe high-pass by way ("Midbass:Left"), from the driver data the project declares. */
+export type SafeFloors = Record<string, number>;
+
+export function safeFloorsOf(
+  setup: Pick<Setup, 'car'>,
+  junctions: readonly { minSafeHighPassHzByChannel: Record<string, number> }[]
+): SafeFloors {
+  const floors: SafeFloors = {};
+  for (const channel of setup.car.channels) {
+    const values = junctions.map(item => item.minSafeHighPassHzByChannel[channel.channelId]).filter(value => value > 0);
+    if (values.length > 0) floors[`${channel.role}:${channel.side}`] = Math.max(...values);
+  }
+  return floors;
+}
 
 /** The gain grid the profile declares, as the fine tune's gain control reads it. */
 function gainGrid(setup: Setup): { gainMinDb: number; gainMaxDb: number; gainStepDb: number } {
@@ -42,7 +58,8 @@ export function FineTuneArea({
   onApplySessionDelay,
   selectedScenarioId,
   onScenarioChange,
-  preCrossedOver = true
+  preCrossedOver = true,
+  lrDeltaMs = null
 }: {
   /** The sheet's own context, when the tool was opened from it; null when it was opened from the area's button. */
   context?: FineTuneContext | null;
@@ -53,21 +70,31 @@ export function FineTuneArea({
   selectedScenarioId?: string;
   onScenarioChange?: (scenarioId: string) => void;
   preCrossedOver?: boolean;
+  /** Left minus right arrival of the upper way; null when only one side was measured. */
+  lrDeltaMs?: number | null;
 }) {
+  const [safeFloors, setSafeFloors] = useState<SafeFloors>({});
   const [setup, setSetup] = useState<Setup | null>(null);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const { run, busy, error } = useWizardRequest();
 
+  const load = useCallback(async (signal: AbortSignal) => {
+    const loaded = await wizardApi.setup(signal);
+    if (!signal.aborted) setSetup(loaded);
+    // Without declared drivers there is no floor to show, and the cockpit says so.
+    const floors = await envelopeApi.junctions(signal).then(items => safeFloorsOf(loaded, items)).catch(() => ({}));
+    if (!signal.aborted) setSafeFloors(floors);
+  }, []);
+
   useEffect(() => {
     void run(async signal => {
       try {
-        const loaded = await wizardApi.setup(signal);
-        if (!signal.aborted) setSetup(loaded);
+        await load(signal);
       } finally {
         if (!signal.aborted) setLoadedOnce(true);
       }
     });
-  }, [run]);
+  }, [run, load]);
 
   const channels = useMemo(() => (setup ? junctionChannels(setup) : null), [setup]);
   const baseVersionId = context?.configVersionId ?? setup?.currentVersion ?? null;
@@ -114,12 +141,7 @@ export function FineTuneArea({
           <Button
             variant="ghost"
             disabled={busy}
-            onClick={() =>
-              void run(async signal => {
-                const loaded = await wizardApi.setup(signal);
-                if (!signal.aborted) setSetup(loaded);
-              })
-            }
+            onClick={() => void run(load)}
           >
             Atualizar projeto
           </Button>
@@ -138,6 +160,8 @@ export function FineTuneArea({
           selectedScenarioId={selectedScenarioId}
           onScenarioChange={onScenarioChange}
           preCrossedOver={preCrossedOver}
+          lrDeltaMs={lrDeltaMs}
+          safeFloors={safeFloors}
         />
       </div>
     );
@@ -153,12 +177,7 @@ export function FineTuneArea({
         <Button
           variant="ghost"
           disabled={busy}
-          onClick={() =>
-            void run(async signal => {
-              const loaded = await wizardApi.setup(signal);
-              if (!signal.aborted) setSetup(loaded);
-            })
-          }
+          onClick={() => void run(load)}
         >
           Atualizar projeto
         </Button>
@@ -181,6 +200,8 @@ export function FineTuneArea({
         selectedScenarioId={selectedScenarioId}
         onScenarioChange={onScenarioChange}
         preCrossedOver={preCrossedOver}
+        lrDeltaMs={lrDeltaMs}
+        safeFloors={safeFloors}
         initial={{
           frontShiftTicks: 0,
           subInvert: baseSub?.invert ?? false,

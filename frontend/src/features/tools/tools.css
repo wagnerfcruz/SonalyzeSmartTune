@@ -1,0 +1,24 @@
+/* Layout shared by the tools of Ajustar and Analisar; colours and spacing come from the tokens. */
+.tool { display: flex; flex-direction: column; gap: var(--space-3); flex: 1; min-width: 0; overflow-y: auto; }
+.tool p { margin: 0; line-height: 1.5; font-size: var(--font-size-md); }
+.tool .ui-card-body { display: flex; flex-direction: column; gap: var(--space-3); }
+.tool-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); }
+.tool-field { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--font-size-md); color: var(--color-text-dim); }
+.tool-field input, .tool-field textarea, .tool-field select {
+  background: var(--color-surface-sunken); color: var(--color-text); border: 1px solid var(--color-border);
+  border-radius: var(--radius-1); padding: var(--space-2); font: inherit; min-width: 130px;
+}
+.tool-field textarea { min-height: 72px; resize: vertical; }
+.tool-row > .tool-field-wide { flex: 1 1 280px; }
+.tool-field-wide input, .tool-field-wide textarea { width: 100%; box-sizing: border-box; }
+.tool-problem { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-fail); border-radius: var(--radius-2); color: var(--color-fail); font-size: var(--font-size-md); }
+.tool-note { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-2); font-size: var(--font-size-md); }
+.tool-scroll { overflow-x: auto; }
+.tool-table { width: 100%; border-collapse: collapse; font-size: var(--font-size-md); }
+.tool-table th, .tool-table td { padding: var(--space-1) var(--space-2); text-align: left; border-bottom: 1px solid var(--color-border); }
+.tool-table th { color: var(--color-text-dim); font-weight: 600; }
+.tool-table input { width: 80px; background: var(--color-surface-sunken); color: var(--color-text); border: 1px solid var(--color-border); border-radius: var(--radius-1); padding: var(--space-1); }
+.tool-pre { margin: 0; max-height: 320px; overflow: auto; white-space: pre-wrap; font-family: var(--font-mono); font-size: var(--font-size-sm); color: var(--color-text-dim); }
+.tool-meter { font-family: var(--font-mono); font-size: 72px; line-height: 1; font-variant-numeric: tabular-nums; color: var(--color-text); }
+.tool-meter small { font-size: var(--font-size-xl); color: var(--color-text-dim); margin-left: var(--space-2); }
+.tool-chart { height: 300px; }

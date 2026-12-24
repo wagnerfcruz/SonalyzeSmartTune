@@ -139,6 +139,7 @@ export function CabinStageRadar({ metrics }: { metrics: CabinRadarMetrics }) {
         <div className="jft-radar-info">
           <div style={{ fontSize: 12, fontWeight: 700, color: orbColor, lineHeight: 1.3 }}>{metrics.statusLabel}</div>
           <p style={{ margin: '4px 0 0', fontSize: 10.5, color: '#94a3b8', lineHeight: 1.38 }}>{metrics.detailLabel}</p>
+          <p style={{ margin: '4px 0 0', fontSize: 10.5, color: '#94a3b8' }}>Estimativa calculada pela fase, não é medição do palco.</p>
         </div>
       </div>
     </div>

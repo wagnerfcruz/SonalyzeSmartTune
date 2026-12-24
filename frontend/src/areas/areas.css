@@ -182,6 +182,25 @@
   gap: var(--space-2);
 }
 
+/* Read from the driver's seat, at arm's length from the laptop. */
+.capture-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-left: 6px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+}
+.capture-telemetry small { flex-basis: 100%; font-size: 14px; }
+.capture-telemetry.is-busy { border-left-color: #00e5ff; }
+.capture-telemetry.is-ok { border-left-color: #69f0ae; }
+.capture-telemetry.is-hot,
+.capture-telemetry.is-low { border-left-color: #ffd740; }
+.capture-telemetry.is-clip { border-left-color: #ff5252; }
+
 .area-body {
   display: flex;
   gap: var(--space-3);
@@ -519,25 +538,6 @@
 .polarity-play-btn:disabled {
   opacity: 0.6;
   cursor: wait;
-}
-
-.polarity-sim-group {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.polarity-sim-btn {
-  padding: 6px 9px;
-  border-radius: 6px;
-  border: 1px solid #334155;
-  background: #0f172a;
-  color: #cbd5e1;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.polarity-sim-btn:hover:not(:disabled) {
-  background: #1e293b;
 }
 
 .polarity-invert-check {

@@ -69,6 +69,12 @@ export const AREAS: readonly AreaDefinition[] = [
         role: 'secondary'
       },
       {
+        id: 'rew-live',
+        label: 'Trazer direto do REW aberto',
+        description: 'Importa para o projeto uma medição da API local do REW.',
+        role: 'secondary'
+      },
+      {
         id: 'fingerprint',
         label: 'Impressão elétrica do DSP',
         description: 'Mede a saída do DSP ligada à entrada da interface para verificar filtros e leis.',
@@ -89,10 +95,16 @@ export const AREAS: readonly AreaDefinition[] = [
     showsSmoothingSelector: false,
     actions: [
       {
+        id: 'workbench',
+        label: 'Bancada unificada',
+        description: 'Rack de vias, ponte com o REW e cockpit de junção em uma tela só.',
+        role: 'primary'
+      },
+      {
         id: 'wizard',
         label: 'Assistente de alinhamento',
         description: 'Roda portões, crossovers, frente, sub e traseiros e entrega a folha do DSP.',
-        role: 'primary'
+        role: 'secondary'
       },
       {
         id: 'studio',
@@ -110,6 +122,36 @@ export const AREAS: readonly AreaDefinition[] = [
         id: 'time-alignment',
         label: 'Alinhamento de tempo por par',
         description: 'Chegada, envelope e fase na junção de um par de vias.',
+        role: 'secondary'
+      },
+      {
+        id: 'envelope',
+        label: 'Falantes e limites seguros',
+        description: 'Fs, potência e ensaio de ganho: definem o corte mínimo e a folga de cada canal.',
+        role: 'secondary'
+      },
+      {
+        id: 'eq',
+        label: 'Auto-EQ',
+        description: 'Propõe o banco PEQ do canal a partir do MMM, dentro do que o DSP aceita.',
+        role: 'secondary'
+      },
+      {
+        id: 'refinement',
+        label: 'Refinar preset',
+        description: 'Confere o ajuste atual contra a medição e testa mudanças pequenas na memória B.',
+        role: 'secondary'
+      },
+      {
+        id: 'copilot',
+        label: 'Copiloto IA',
+        description: 'Pede uma segunda opinião à IA sobre os candidatos já calculados pelo motor.',
+        role: 'secondary'
+      },
+      {
+        id: 'export',
+        label: 'Exportar para o DSP',
+        description: 'Gera os arquivos de EQ e confere o que o DSP devolveu.',
         role: 'secondary'
       }
     ]
@@ -142,6 +184,24 @@ export const AREAS: readonly AreaDefinition[] = [
         id: 'verify',
         label: 'Verificação e A/B',
         description: 'Confere as somas medidas contra a previsão e compara variantes.',
+        role: 'secondary'
+      },
+      {
+        id: 'mmm',
+        label: 'Medidor MMM',
+        description: 'Média com o microfone em movimento, ao vivo ou de um arquivo WAV.',
+        role: 'secondary'
+      },
+      {
+        id: 'engine-review',
+        label: 'Conferir o motor',
+        description: 'Refaz o cálculo em Python e guia o teste da sugestão no carro.',
+        role: 'secondary'
+      },
+      {
+        id: 'listening',
+        label: 'Audição às cegas',
+        description: 'Compara versões e variantes sem mostrar qual está tocando.',
         role: 'secondary'
       }
     ]

@@ -201,7 +201,8 @@ public static class CopilotEndpointPolicy
     public static IReadOnlySet<string> AllowedOpenAiCompatiblePaths { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         "/v1/chat/completions",
-        "/chat/completions"
+        "/chat/completions",
+        "/v1beta/openai/chat/completions" // Gemini's published OpenAI-compatible route.
     };
 
     /// <summary>

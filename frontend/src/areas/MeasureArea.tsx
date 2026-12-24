@@ -10,6 +10,7 @@ import type { ActiveAudioSummary } from '../components/AudioSettings';
 import { CAR_SPEAKER_SEQUENCE } from '../measurement/speakerSequence';
 import { FingerprintPanel } from '../features/fingerprint/FingerprintPanel';
 import { ProjectCard } from '../features/project/ProjectCard';
+import { RewBridgeCard } from '../features/tools/RewBridgeCard';
 import { RewImportCard } from '../features/rew/RewImportCard';
 import type { FingerprintCapture, FingerprintFitResult, FingerprintPlan } from '../features/fingerprint/types';
 import type { MeasurementRecord } from '../measurement/types';
@@ -146,6 +147,13 @@ export function MeasureArea({
         </div>
       </header>
 
+      <div className={`capture-telemetry is-${isMeasuring || level.isChecking ? 'busy' : level.status}`} role="status">
+        <strong>{isMeasuring ? 'Medindo' : level.isChecking ? 'Testando nível' : 'Próximo'}: {customChannelName || preset.name}</strong>
+        <span>Mic {level.micPeakDbfs === null ? '—' : `${level.micPeakDbfs.toFixed(1)} dBFS`}</span>
+        <span>Loop {level.loopbackPeakDbfs === null ? '—' : `${level.loopbackPeakDbfs.toFixed(1)} dBFS`}</span>
+        {level.message && <small>{level.message}</small>}
+      </div>
+
       <div className="area-body">
         <div className="area-column">
           <Card
@@ -227,6 +235,7 @@ export function MeasureArea({
             />
           </Card>
 
+          <RewBridgeCard onImported={() => onRewImported?.()} />
           <RewImportCard
             onImported={() => onRewImported?.()}
             onDeclareBaseline={onDeclareBaseline}

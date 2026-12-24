@@ -236,7 +236,7 @@ public sealed record CopilotComparisonDto(
 /// <c>GET /api/copilot/comparison</c> with <c>POST /api/copilot/comparison/cases</c>. The handlers are static so tests call
 /// them without a running server, and no route ever returns a credential: the seats answer only whether one is stored.
 /// </summary>
-public static class CopilotEndpoints
+public static partial class CopilotEndpoints
 {
     /// <summary>Problem code of a request that needs a model while the copilot is off.</summary>
     public const string OfflineModeCode = CopilotRefusal.OfflineModeCode;
@@ -263,6 +263,10 @@ public static class CopilotEndpoints
         endpoints.MapGet("/api/copilot/context", (WizardSessionState state) => Context(state));
         endpoints.MapPost("/api/copilot/opinions", (CopilotOpinionRequest? body, WizardSessionState state) =>
             AddOpinion(body, state));
+        endpoints.MapPost("/api/copilot/ask", (CopilotAskRequest body, WizardSessionState state,
+            ICopilotProviderRegistry providers, CancellationToken cancellationToken) =>
+            Ask(body, state, providers, secrets: null, cancellationToken));
+        endpoints.MapPut("/api/copilot/credential", (CopilotCredentialRequest body) => PutCredential(body));
         endpoints.MapGet("/api/copilot/opinions", (WizardSessionState state) => ListOpinions(state));
         endpoints.MapGet("/api/copilot/comparison", (CopilotComparisonRegistry registry) => Comparison(registry));
         endpoints.MapPost("/api/copilot/comparison/cases", (CopilotComparisonCaseRequest? body,
@@ -762,7 +766,9 @@ public static class CopilotEndpoints
             seat.ProviderId,
             seat.Model,
             safeEndpoint,
-            RequiresCredential: known ? provider!.RequiresCredential : true,
+            RequiresCredential: known
+                ? provider!.RequiresCredential && !(effectiveUri is not null && CopilotEndpointPolicy.IsLoopbackHost(effectiveUri))
+                : true,
             HasCredential: hasCredential);
     }
 

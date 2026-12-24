@@ -31,7 +31,8 @@ public sealed class CopilotProviderRegistry : ICopilotProviderRegistry
         var offline = new OfflineCopilotProvider();
         HttpClient client = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         {
-            Timeout = TimeSpan.FromSeconds(60)
+            // A reasoning model over a full session context can take minutes.
+            Timeout = TimeSpan.FromMinutes(3)
         };
         var httpProvider = new HttpCopilotProvider(client);
         providers = new Dictionary<string, ICopilotProvider>(StringComparer.OrdinalIgnoreCase)

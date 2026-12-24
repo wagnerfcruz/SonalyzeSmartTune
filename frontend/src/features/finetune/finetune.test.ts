@@ -106,6 +106,7 @@ function stubApi(
     if (path.endsWith('/project/wizard-setup')) {
       return Response.json(extra.setup ?? setupFixture());
     }
+    if (path.endsWith('/envelope/junctions')) return Response.json([]);
     if (path.endsWith('/wizard/junction/evaluate')) {
       return Response.json(evaluated);
     }

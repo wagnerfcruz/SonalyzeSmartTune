@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { formatDistanceCm } from '../features/finetune/deviceGridInput';
 
 export interface PulseSnippet {
   pulseIndex: number;
-  arrivalMs: number;
   snrDb: number;
   positivePeak: boolean;
   /** Normalized samples `[-1..1]` spanning `-6 ms` to `+34 ms` around the pulse peak. */
@@ -15,34 +13,21 @@ export interface PolarityPulseTesterProps {
   externalPolarity?: 'Positive' | 'Negative' | null;
 }
 
-function buildSyntheticSnippets(positive: boolean): PulseSnippet[] {
-  return [1, 2, 3].map((idx) => {
-    const samples: number[] = [];
-    const total = 80;
-    for (let i = 0; i < total; i += 1) {
-      const tMs = -6 + (i / (total - 1)) * 40;
-      let val = (Math.sin(i * 1.7 + idx) * 0.025);
-      if (tMs >= -0.4) {
-        const env = Math.exp(-Math.max(0, tMs) * 0.22);
-        const wave = Math.cos(tMs * 0.85) * env;
-        val += (positive ? 1 : -1) * wave * 0.88;
-      }
-      samples.push(Math.max(-1, Math.min(1, val)));
-    }
-    return {
-      pulseIndex: idx,
-      arrivalMs: 4.62 + (idx - 2) * 0.01,
-      snrDb: 26.6,
-      positivePeak: positive,
-      samples
-    };
-  });
+/** The peak of plain room noise sits about 12 dB above its own RMS, so a pulse has to clear that with margin. */
+const MIN_PULSE_SNR_DB = 20;
+
+/** The verdict of three pulses: null when any pulse is buried in noise or the three disagree. */
+export function pulseVerdict(pulses: readonly { snrDb: number; positivePeak: boolean }[]): boolean | null {
+  const first = pulses[0]?.positivePeak;
+  if (first === undefined) return null;
+  return pulses.every((pulse) => pulse.snrDb >= MIN_PULSE_SNR_DB && pulse.positivePeak === first) ? first : null;
 }
 
 /**
  * 3-Pulse Acoustic Polarity Tester inspired by Pro π (video_03):
  * Dispatches 3 short acoustic pulses spaced 0.5 s apart, captures/displays the 3 waveform snippets (-6..+34 ms),
- * arrival time (ms + cm), SNR (dB), SAME (+) / OPPOSITE (−) verdict banner, and mic-chain sign inversion option.
+ * SNR (dB), SAME (+) / OPPOSITE (−) verdict banner, and mic-chain sign inversion option. It shows no arrival time: the
+ * WebView's playback and capture are not synchronised, so that number would be latency, not distance.
  */
 export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTesterProps) {
   const [running, setRunning] = useState(false);
@@ -51,18 +36,13 @@ export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTe
   const [statusError, setStatusError] = useState<string | null>(null);
   const abortRef = useRef(false);
 
-  useEffect(() => {
-    if (externalPolarity && snippets === null) {
-      setSnippets(buildSyntheticSnippets(externalPolarity === 'Positive'));
-    }
-  }, [externalPolarity, snippets]);
-
   useEffect(() => () => {
     abortRef.current = true;
   }, []);
 
   async function runLiveThreePulseTest() {
     setStatusError(null);
+    setSnippets(null);
     setRunning(true);
     abortRef.current = false;
 
@@ -70,7 +50,7 @@ export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTe
     let ctx: AudioContext | null = null;
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error('Captura de microfone indisponível neste navegador; use os botões de simulação ao lado.');
+        throw new Error('Captura de microfone indisponível neste navegador.');
       }
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -145,7 +125,6 @@ export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTe
         }
         const noiseRms = Math.sqrt(noiseSq / Math.max(1, noiseCnt) + 1e-12);
         const snrDb = Math.max(0, Math.min(60, 20 * Math.log10(maxAbs / noiseRms)));
-        const arrivalMs = Math.max(0, ((peakIdx - winStart) / sr) * 1000);
         const positivePeak = (recorded[peakIdx] ?? 0) >= 0;
 
         // Extract 80 points spanning [-6 ms, +34 ms] around peakIdx
@@ -160,7 +139,6 @@ export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTe
 
         return {
           pulseIndex: idx + 1,
-          arrivalMs,
           snrDb,
           positivePeak,
           samples
@@ -184,12 +162,9 @@ export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTe
       effectivePositive: invertMicSign ? !s.positivePeak : s.positivePeak,
       effectiveSamples: invertMicSign ? s.samples.map((v) => -v) : s.samples
     }));
-    const posCount = adjusted.filter((s) => s.effectivePositive).length;
-    const isSame = posCount >= Math.ceil(adjusted.length / 2);
-    const matching = isSame ? posCount : adjusted.length - posCount;
-    const avgArrivalMs = adjusted.reduce((acc, s) => acc + s.arrivalMs, 0) / adjusted.length;
+    const isSame = pulseVerdict(adjusted.map((s) => ({ snrDb: s.snrDb, positivePeak: s.effectivePositive })));
     const avgSnrDb = adjusted.reduce((acc, s) => acc + s.snrDb, 0) / adjusted.length;
-    return { adjusted, isSame, matching, avgArrivalMs, avgSnrDb };
+    return { adjusted, isSame, avgSnrDb };
   }, [snippets, invertMicSign]);
 
   return (
@@ -220,33 +195,6 @@ export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTe
           {running ? '⏳ Disparando 3 pulsos (1,5 s)…' : '▶ Testar Polaridade (3 pulsos · 0,5 s)'}
         </button>
 
-        <div className="polarity-sim-group">
-          <button
-            type="button"
-            className="polarity-sim-btn"
-            disabled={running}
-            onClick={() => {
-              setStatusError(null);
-              setSnippets(buildSyntheticSnippets(true));
-            }}
-            title="Simular resposta de 3 pulsos em polaridade direta (+)"
-          >
-            Simular (+)
-          </button>
-          <button
-            type="button"
-            className="polarity-sim-btn"
-            disabled={running}
-            onClick={() => {
-              setStatusError(null);
-              setSnippets(buildSyntheticSnippets(false));
-            }}
-            title="Simular resposta de 3 pulsos com fio invertido (−)"
-          >
-            Simular (−)
-          </button>
-        </div>
-
         <label className="polarity-invert-check">
           <input
             type="checkbox"
@@ -263,21 +211,27 @@ export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTe
         </p>
       )}
 
+      {externalPolarity && (
+        <p>
+          Pela última varredura: polaridade {externalPolarity === 'Positive' ? 'direta (+)' : 'invertida (−)'}.
+        </p>
+      )}
+
       {summary && (
         <>
           <div
-            className={`polarity-verdict-banner ${summary.isSame ? 'is-same' : 'is-opposite'}`}
+            className={`polarity-verdict-banner ${summary.isSame === null ? '' : summary.isSame ? 'is-same' : 'is-opposite'}`}
             role="status"
           >
             <div>
               <strong>
-                {summary.isSame
+                {summary.isSame === null
+                  ? 'Inconclusivo: pulso fraco ou os 3 não concordam. Aumente o volume ou reduza o ruído e repita.'
+                  : summary.isSame
                   ? 'Resultado: SAME (+) · Polaridade OK nos bornes'
                   : 'Resultado: OPPOSITE (−) · Polaridade Invertida detectada'}
               </strong>
               <div className="polarity-verdict-meta">
-                Enviado (+) → Recebido ({summary.isSame ? '+' : '−'}) · {summary.matching}/3 pulsos consistentes ·
-                Chegada {summary.avgArrivalMs.toFixed(2).replace('.', ',')} ms ({formatDistanceCm(summary.avgArrivalMs)}) ·
                 SNR {summary.avgSnrDb.toFixed(1).replace('.', ',')} dB
               </div>
             </div>
@@ -303,7 +257,7 @@ export function PolarityPulseTester({ externalPolarity = null }: PolarityPulseTe
                   <line x1={x0} y1={midY} x2={x0 + w} y2={midY} stroke="#1e293b" strokeDasharray="2 2" />
                   <line x1={peakX} y1={14} x2={peakX} y2={86} stroke="#334155" strokeDasharray="2 2" />
                   <text x={x0 + 4} y={14} fill="#94a3b8" fontSize={9.5} fontFamily="monospace">
-                    Pulso #{snip.pulseIndex} · {snip.arrivalMs.toFixed(1).replace('.', ',')} ms ({snip.effectivePositive ? '+' : '−'})
+                    Pulso #{snip.pulseIndex} ({snip.effectivePositive ? '+' : '−'})
                   </text>
                   <path
                     d={path}

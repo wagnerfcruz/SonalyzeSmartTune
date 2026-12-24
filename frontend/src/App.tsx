@@ -1,3 +1,4 @@
+import { ApiError, problem } from './api/client';
 import { useEffect, useState } from 'react';
 import './App.css';
 import './styles/tokens.css';
@@ -11,7 +12,7 @@ import { Badge } from './components/ui/Badge';
 import { AREAS } from './areas/registry';
 import type { AreaId } from './areas/registry';
 import { MeasureArea } from './areas/MeasureArea';
-import { AdjustArea } from './areas/AdjustArea';
+import { AdjustArea, type AdjustTool } from './areas/AdjustArea';
 import { AnalyzeArea } from './areas/AnalyzeArea';
 import type { ChartView, IrSubView } from './charts/analysisSpec';
 import { COLORS } from './measurement/types';
@@ -104,7 +105,7 @@ function loadSavedTarget(): SessionTargetCurve {
 function App() {
   const [area, setArea] = useState<AreaId>('measure');
   // The tool another area asked Ajustar to open, e.g. the declaration the REW import needs before it can receive an IR.
-  const [adjustTool, setAdjustTool] = useState<'workbench' | 'wizard' | 'studio' | 'time-alignment' | 'finetune' | null>(null);
+  const [adjustTool, setAdjustTool] = useState<AdjustTool | null>(null);
   const [history, setHistory] = useState<MeasurementRecord[]>(loadSavedHistory);
   const [targetCurve, setTargetCurve] = useState<SessionTargetCurve>(loadSavedTarget);
   const [showTargetCurve, setShowTargetCurve] = useState<boolean>(true);
@@ -263,7 +264,7 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) throw problem(response.status, await response.json().catch(() => null));
       const data = await response.json();
       setLevel({
         micPeakDbfs: typeof data.micPeakDbfs === 'number' ? data.micPeakDbfs : null,
@@ -277,9 +278,13 @@ function App() {
       console.error(error);
       setLevel((prev) => ({
         ...prev,
+        micPeakDbfs: null,
+        loopbackPeakDbfs: null,
         isChecking: false,
         status: 'low',
-        message: 'Não foi possível medir o nível da interface. Verifique a seleção da placa CoreAudio.'
+        message: error instanceof ApiError
+          ? error.message
+          : 'Não foi possível medir o nível da interface. Verifique a seleção da placa CoreAudio.'
       }));
     }
   };
@@ -301,7 +306,7 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) throw problem(response.status, await response.json().catch(() => null));
       const data = (await response.json()) as MeasurementDto;
 
       if (!data || !data.impulse || !data.magnitude || !data.phase) {
@@ -342,7 +347,11 @@ function App() {
       );
     } catch (error) {
       console.error(error);
-      setMeasureStatus('Falha na medição de áudio. Verifique as permissões do CoreAudio ou use a demonstração sintética.');
+      const message = error instanceof ApiError
+        ? error.message
+        : 'Falha na medição de áudio. Verifique as permissões do CoreAudio ou use a demonstração sintética.';
+      setMeasureStatus(message);
+      setLevel((prev) => ({ ...prev, micPeakDbfs: null, loopbackPeakDbfs: null, status: 'low', message }));
     }
     setIsMeasuring(false);
   };

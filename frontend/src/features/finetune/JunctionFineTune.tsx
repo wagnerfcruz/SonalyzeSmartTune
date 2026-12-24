@@ -6,6 +6,7 @@ import { DEFAULT_SESSION_TARGET, evaluateTargetDb } from '../../measurement/targ
 import type { SessionTargetCurve } from '../../measurement/targetCurves';
 import type { MeasurementRecord } from '../../measurement/types';
 import { CabinStageRadar, computeCabinRadar } from './CabinStageRadar';
+import { channelIdentity } from './autoAlign';
 import { WaveletRidgeChart } from './WaveletRidgeChart';
 import type { WaveletBinSample } from './WaveletRidgeChart';
 import {
@@ -347,7 +348,12 @@ interface AutoPhaseCandidate {
   isCycleSkip: boolean;
 }
 
-type QualityTier = 'valid' | 'warn' | 'bad';
+type QualityTier = 'valid' | 'warn' | 'bad' | 'unknown';
+
+const TIER_COLOR: Record<QualityTier, string> = { valid: '#22c55e', warn: '#d97706', bad: '#dc2626', unknown: '#64748b' };
+
+/** A bin counts unless its coherence was measured and is poor: NaN means the capture carries no coherence at all. */
+const usableCoherence = (coh: number): boolean => Number.isNaN(coh) || coh >= 0.6;
 
 interface QualitySegment {
   tier: QualityTier;
@@ -463,7 +469,13 @@ export interface JunctionFineTuneProps {
   onScenarioChange?: (scenarioId: string) => void;
   /** True when the imported measurements were already crossed over in the car's DSP (Preset A / T23). */
   preCrossedOver?: boolean;
+  /** Left minus right arrival of the upper way; null when only one side was measured. */
+  lrDeltaMs?: number | null;
+  /** The lowest safe high-pass by way ("Midbass:Left"); a way left out has no declared driver data. */
+  safeFloors?: Record<string, number>;
 }
+
+const NO_FLOORS: Record<string, number> = {};
 
 export function JunctionFineTune({
   grid = DEFAULT_GRID,
@@ -483,7 +495,9 @@ export function JunctionFineTune({
   targetCurve = DEFAULT_SESSION_TARGET,
   selectedScenarioId,
   onScenarioChange,
-  preCrossedOver = true
+  preCrossedOver = true,
+  lrDeltaMs = null,
+  safeFloors = NO_FLOORS
 }: JunctionFineTuneProps) {
   const scenarios = useMemo(() => {
     const fromHistory = buildHistoryJunctionScenarios(history);
@@ -495,9 +509,15 @@ export function JunctionFineTune({
   const scenarioId = selectedScenarioId && scenarios.some((s) => s.id === selectedScenarioId)
     ? selectedScenarioId
     : internalScenarioId;
-  const scenario = useMemo(
+  const baseScenario = useMemo(
     () => scenarios.find((s) => s.id === scenarioId) ?? scenarios[0] ?? BUILTIN_SCENARIOS[0],
     [scenarios, scenarioId]
+  );
+  const upperWay = baseScenario.highTrace ? channelIdentity(baseScenario.highTrace) : null;
+  const floorHz = (upperWay && safeFloors[`${upperWay.role}:${upperWay.side}`]) ?? null;
+  const scenario = useMemo(
+    () => (floorHz === null ? baseScenario : { ...baseScenario, minSafeCrossoverHz: floorHz }),
+    [baseScenario, floorHz]
   );
 
   const baseSub = channelIds ? baseChannel(baseChannels, channelIds.sub) : null;
@@ -525,7 +545,9 @@ export function JunctionFineTune({
   const [delayText, setDelayText] = useState(() => formatDelayMs(initialShiftTicks, grid));
   const [delayError, setDelayError] = useState<string | null>(null);
 
-  const [crossoverHz, setCrossoverHz] = useState<number>(scenario.fc);
+  const [chosenCrossoverHz, setCrossoverHz] = useState<number>(scenario.fc);
+  // The floor arrives after the first render and may sit above the scenario's own crossover.
+  const crossoverHz = floorHz === null ? chosenCrossoverHz : Math.max(chosenCrossoverHz, floorHz);
   const [bandLowHz, setBandLowHz] = useState(scenario.defaultBandLow);
   const [bandHighHz, setBandHighHz] = useState(scenario.defaultBandHigh);
   const [hoverFreqHz, setHoverFreqHz] = useState(scenario.fc);
@@ -674,14 +696,11 @@ export function JunctionFineTune({
         return base;
       }
     }
-    if (f < sc.validMinHz) return 0.42;
-    const hfRedStart = Math.min(F_MAX, sc.validMaxHz * 1.32);
-    if (f >= hfRedStart) return 0.45;
-    if (f > sc.validMaxHz) return 0.68;
-    return 0.96;
+    return NaN;
   };
 
   const tierOfCoherence = (coh: number): QualityTier => {
+    if (Number.isNaN(coh)) return 'unknown';
     if (coh >= 0.75) return 'valid';
     if (coh >= 0.6) return 'warn';
     return 'bad';
@@ -766,7 +785,7 @@ export function JunctionFineTune({
       for (const b of arr) {
         const magLow = 20 * Math.log10(cAbs(b.low) + 1e-12);
         const magHigh = 20 * Math.log10(cAbs(b.high) + 1e-12);
-        if (b.coh >= 0.6 && magLow >= -24 && magHigh >= -24 && Math.abs(angleDiffDeg(b.low, b.high)) <= 30.0) {
+        if (usableCoherence(b.coh) && magLow >= -24 && magHigh >= -24 && Math.abs(angleDiffDeg(b.low, b.high)) <= 30.0) {
           if (start === null) start = b.f;
           best = Math.max(best, Math.log2(b.f / start));
         } else {
@@ -824,7 +843,7 @@ export function JunctionFineTune({
         }
       }
 
-      if (b.f < bandLowHz || b.f > bandHighHz || b.coh < 0.6) continue;
+      if (b.f < bandLowHz || b.f > bandHighHz || !usableCoherence(b.coh)) continue;
       const magA = cAbs(b.low);
       const magB = cAbs(b.high);
       const magSum = cAbs(b.sum);
@@ -864,7 +883,8 @@ export function JunctionFineTune({
       larguraOct,
       isCycleSkip,
       avgLossDb,
-      isBassJunction: scenario.junctionKind === 'bass'
+      isBassJunction: scenario.junctionKind === 'bass',
+      lrDeltaMs: lrDeltaMs ?? 0
     });
 
     return {
@@ -899,7 +919,8 @@ export function JunctionFineTune({
     scenario,
     evaluation,
     rotationDegrees,
-    targetCurve
+    targetCurve,
+    lrDeltaMs
   ]);
 
   const impulseSvg = useMemo(() => {
@@ -1236,7 +1257,7 @@ export function JunctionFineTune({
           const f = FREQS[i];
           if (f < bandLowHz || f > bandHighHz) continue;
           const b = evaluateBin(i, d, subLevelDb, inv, true, scenario, crossoverHz);
-          if (b.coh < 0.6) continue;
+          if (!usableCoherence(b.coh)) continue;
           const diffRad = (angleDiffDeg(b.low, b.high) * Math.PI) / 180;
           matchAcc += (1 + Math.cos(diffRad)) / 2;
           count += 1;
@@ -1268,7 +1289,7 @@ export function JunctionFineTune({
           const f = FREQS[i];
           if (f < bandLowHz || f > bandHighHz) continue;
           const b = evaluateBin(i, d, subLevelDb, cand.inverted, true, scenario, crossoverHz);
-          if (b.coh < 0.6) continue;
+          if (!usableCoherence(b.coh)) continue;
           acc += (1 + Math.cos((angleDiffDeg(b.low, b.high) * Math.PI) / 180)) / 2;
           cnt += 1;
         }
@@ -1462,7 +1483,7 @@ export function JunctionFineTune({
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
                   <span className="jft-chart-title">
-                    {timeViewMode === 'wavelet' ? 'WAVELET · CRISTA TEMPORAL (0 ms)' : 'IMPULSE RESPONSE'}
+                    {timeViewMode === 'wavelet' ? 'MAPA DE CHEGADA · MODELO (0 ms)' : 'IMPULSE RESPONSE'}
                   </span>
                   <span className="jft-cursor-pill jft-mono">
                     Cursor: {fmtPt(impulseSvg.peakMs, 2)} ms - {fmtPt(impulseSvg.peakCm, 1)} cm
@@ -1497,7 +1518,7 @@ export function JunctionFineTune({
                     className={`jft-view-tab-btn ${timeViewMode === 'wavelet' ? 'is-active' : ''}`}
                     onClick={() => setTimeViewMode('wavelet')}
                   >
-                    Wavelet 2D
+                    Mapa de chegada (modelo)
                   </button>
                   <button
                     type="button"
@@ -1667,7 +1688,9 @@ export function JunctionFineTune({
           <div className="jft-panel jft-panel-compact" role="region" aria-label="Qualidade Espectral (IR Filter)">
             <div className="jft-chart-head" style={{ marginBottom: 5 }}>
               <span className="jft-chart-title jft-mono">
-                QUALIDADE ESPECTRAL (IR FILTER) — {fmtFreq(computed.validRange[0])} ↔ {fmtFreq(computed.validRange[1])}
+                QUALIDADE ESPECTRAL (IR FILTER) — {mainValidSeg
+                  ? `${fmtFreq(computed.validRange[0])} ↔ ${fmtFreq(computed.validRange[1])}`
+                  : computed.qualitySegments.some((s) => s.tier !== 'unknown') ? 'SEM FAIXA VÁLIDA' : 'COERÊNCIA NÃO MEDIDA'}
               </span>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -1676,22 +1699,21 @@ export function JunctionFineTune({
                     <span
                       style={{
                         color:
-                          qualityTip.tier === 'valid'
-                            ? '#4ade80'
-                            : qualityTip.tier === 'warn'
-                              ? '#fbbf24'
-                              : '#f87171',
+                          TIER_COLOR[qualityTip.tier],
                         fontWeight: 600
                       }}
                     >
                       ●{' '}
-                      {qualityTip.tier === 'valid'
+                      {qualityTip.tier === 'unknown'
+                        ? 'Coerência não medida'
+                        : qualityTip.tier === 'valid'
                         ? 'Faixa Útil Válida'
                         : qualityTip.tier === 'warn'
                           ? 'Transição / Atenção'
                           : 'Rejeitado / Ruído'}
                     </span>{' '}
-                    · {fmtFreq(qualityTip.freqHz)} · Coerência {Math.round(qualityTip.coh * 100)}%
+                    · {fmtFreq(qualityTip.freqHz)}
+                    {qualityTip.tier !== 'unknown' && ` · Coerência ${Math.round(qualityTip.coh * 100)}%`}
                   </span>
                 )}
 
@@ -1740,7 +1762,7 @@ export function JunctionFineTune({
                 <g clipPath="url(#jft-ir-bar-clip)">
                   {computed.qualitySegments.map((seg, idx) => {
                     const fill =
-                      seg.tier === 'valid' ? '#22c55e' : seg.tier === 'warn' ? '#d97706' : '#dc2626';
+                      TIER_COLOR[seg.tier];
                     return (
                       <rect
                         key={idx}
@@ -1828,7 +1850,7 @@ export function JunctionFineTune({
                     y={phaseAndMagSvg.phaseTop}
                     width={Math.max(1, seg.xEnd - seg.xStart)}
                     height={phaseAndMagSvg.phaseBottom - phaseAndMagSvg.phaseTop}
-                    fill={seg.tier === 'valid' ? '#10b981' : seg.tier === 'warn' ? '#f59e0b' : '#ef4444'}
+                    fill={TIER_COLOR[seg.tier]}
                     opacity={seg.tier === 'valid' ? 0.06 : 0.12}
                   />
                 ))}
@@ -2079,7 +2101,7 @@ export function JunctionFineTune({
                     y={phaseAndMagSvg.magTop}
                     width={Math.max(1, seg.xEnd - seg.xStart)}
                     height={phaseAndMagSvg.magBottom - phaseAndMagSvg.magTop}
-                    fill={seg.tier === 'valid' ? '#10b981' : seg.tier === 'warn' ? '#f59e0b' : '#ef4444'}
+                    fill={TIER_COLOR[seg.tier]}
                     opacity={seg.tier === 'valid' ? 0.06 : 0.12}
                   />
                 ))}
@@ -2114,7 +2136,7 @@ export function JunctionFineTune({
                     className="jft-mono"
                     textAnchor="end"
                   >
-                    Piso 2×Fs / THD&gt;{scenario.thdLimitPct}%
+                    {floorHz !== null ? 'Piso pela Fs / distorção' : 'Referência genérica (Fs não informada)'}
                   </text>
                 </g>
               )}
@@ -2492,7 +2514,7 @@ export function JunctionFineTune({
               <div className="jft-gain-compact">
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                   <label htmlFor="jft-xover-hz" className="jft-param-sub" style={{ color: '#cbd5e1', fontWeight: 600 }}>
-                    Crossover Elétrico LR24 (Piso ≥ {fmtFreq(scenario.minSafeCrossoverHz)})
+                    Crossover Elétrico LR24 ({floorHz !== null ? 'piso do falante' : 'referência genérica'} ≥ {fmtFreq(scenario.minSafeCrossoverHz)})
                   </label>
                   <span className="jft-mono" style={{ fontSize: 11.5, fontWeight: 700, color: '#7dd3fc' }}>
                     {fmtFreq(crossoverHz)}
@@ -2503,13 +2525,10 @@ export function JunctionFineTune({
                   type="range"
                   className="jft-dsp-slider"
                   min={scenario.minSafeCrossoverHz}
-                  max={
-                    scenario.junctionKind === 'bass'
-                      ? 180
-                      : scenario.junctionKind === 'midbass-mid'
-                        ? 950
-                        : 5500
-                  }
+                  max={Math.max(
+                    scenario.minSafeCrossoverHz,
+                    scenario.junctionKind === 'bass' ? 180 : scenario.junctionKind === 'midbass-mid' ? 950 : 5500
+                  )}
                   step={scenario.junctionKind === 'mid-tweeter' ? 50 : 5}
                   value={crossoverHz}
                   onChange={(e) => setCrossoverHz(Number(e.target.value))}

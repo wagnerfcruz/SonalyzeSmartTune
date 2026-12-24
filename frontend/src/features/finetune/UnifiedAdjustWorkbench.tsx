@@ -7,6 +7,8 @@ import type { SessionTargetCurve } from '../../measurement/targetCurves';
 import { COLORS, type MeasurementRecord } from '../../measurement/types';
 import { FineTuneArea } from './FineTuneArea';
 import type { FineTuneContext } from './context';
+import { buildAutoAlignRequest, clampDelay, DEFAULT_LIMITS, readAutoAlign, sideDeltaMs, type Corners } from './autoAlign';
+import { useSetup } from '../tools/common';
 import { buildHistoryJunctionScenarios, type JunctionScenarioDef } from './JunctionFineTune';
 
 const SPEED_OF_SOUND_CM_PER_MS = 34.3;
@@ -151,6 +153,12 @@ export function UnifiedAdjustWorkbench({
   const [selectedScenarioId, setSelectedScenarioId] = useState<string | undefined>(undefined);
   const [channelOverrides, setChannelOverrides] = useState<Record<number, { invert?: boolean; gainDb?: number }>>({});
   const [autoAlignBusy, setAutoAlignBusy] = useState(false);
+  const [alignStatus, setAlignStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const { setup } = useSetup();
+  const limits = useMemo(
+    () => (setup ? { maxDelayMs: setup.profile.grid.maxDelayMs, delayStepMs: setup.profile.grid.delayStepMs ?? 0 } : DEFAULT_LIMITS),
+    [setup]
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const visibleHistory = useMemo(() => history.filter((h) => h.visible), [history]);
@@ -172,7 +180,7 @@ export function UnifiedAdjustWorkbench({
     return visibleHistory.map((rec) => {
       const isAnchor = anchorRecord ? rec.id === anchorRecord.id : rec.peakMs === anchorMs;
       const rawMs = Number((rec.peakMs || 0).toFixed(2));
-      const defaultDspDelay = isAnchor ? 0 : Math.max(0, Math.min(20, Number((anchorMs - rawMs).toFixed(2))));
+      const defaultDspDelay = isAnchor ? 0 : clampDelay(anchorMs - rawMs, limits);
       const simulated = simulations[rec.id];
       const dspDelayMs = isAnchor ? 0 : simulated !== undefined ? Number(simulated.toFixed(2)) : defaultDspDelay;
       const ov = channelOverrides[rec.id];
@@ -190,13 +198,18 @@ export function UnifiedAdjustWorkbench({
         gainDb: ov?.gainDb ?? 0
       };
     });
-  }, [visibleHistory, anchorRecord, simulations, channelOverrides]);
+  }, [visibleHistory, anchorRecord, simulations, channelOverrides, limits]);
 
   const activeScenarioId = useMemo(() => {
     if (selectedScenarioId) return selectedScenarioId;
     if (historyScenarios.length > 0) return historyScenarios[0].id;
     return 'sub';
   }, [selectedScenarioId, historyScenarios]);
+
+  const lrDeltaMs = useMemo(() => {
+    const upper = historyScenarios.find((s) => s.id === activeScenarioId)?.highTrace;
+    return upper ? sideDeltaMs(upper, visibleHistory, (id) => rackRows.find((row) => row.id === id)?.dspDelayMs ?? 0) : null;
+  }, [historyScenarios, activeScenarioId, visibleHistory, rackRows]);
 
   // Connect live to REW REST API (Preferences -> API -> Start Server on port 4735)
   async function connectRewLiveApi() {
@@ -332,48 +345,46 @@ export function UnifiedAdjustWorkbench({
   async function autoAlignAllChannels() {
     if (visibleHistory.length < 2) return;
     setAutoAlignBusy(true);
+    setAlignStatus(null);
     try {
-      const anchorMs = anchorRecord?.peakMs ?? Math.max(...visibleHistory.map((h) => h.peakMs || 0));
-      // Try C# Resonalyze.Dsp AutoAlignmentEngine via /api/VirtualDsp/auto-align first
-      let appliedFromBackend = false;
+      // The upper way of a junction gets its high-pass and the lower one its low-pass, unless the car already had them on.
+      const corners: Corners = {};
+      if (!preCrossedOver) {
+        for (const sc of historyScenarios) {
+          if (sc.highTrace) corners[sc.highTrace.id] = { ...corners[sc.highTrace.id], highPassHz: sc.fc };
+          if (sc.lowTrace) corners[sc.lowTrace.id] = { ...corners[sc.lowTrace.id], lowPassHz: sc.fc };
+        }
+      }
+      let answer: ReturnType<typeof readAutoAlign> = null;
       try {
-        const payload = {
-          channels: visibleHistory.map((h) => ({
-            id: String(h.id),
-            name: h.name,
-            sampleRate: h.sampleRate || 48000,
-            impulse: h.impulse.filter((pt): pt is [number, number] => pt[1] !== null)
-          }))
-        };
         const resp = await fetch(`${API_HOST}/api/VirtualDsp/auto-align`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(buildAutoAlignRequest(visibleHistory, limits, corners))
         });
-        if (resp.ok) {
-          const data = (await resp.json()) as { delaysMs?: Record<string, number> };
-          if (data?.delaysMs) {
-            for (const rec of visibleHistory) {
-              const isAnchor = anchorRecord ? rec.id === anchorRecord.id : false;
-              const d = isAnchor ? 0 : data.delaysMs[String(rec.id)];
-              if (typeof d === 'number' && Number.isFinite(d)) {
-                onApplyDelay(rec.id, Math.max(0, Math.min(20, Number(d.toFixed(2)))));
-              }
-            }
-            appliedFromBackend = true;
-          }
-        }
+        if (resp.ok) answer = readAutoAlign(await resp.json(), visibleHistory, anchorRecord?.id ?? null, limits);
       } catch {
-        // Fallback to exact acoustic flight difference relative to Sub = 0.00 ms
+        // The engine is out of reach: the arrival difference below stands in, and the message says so.
       }
 
-      if (!appliedFromBackend) {
-        for (const rec of visibleHistory) {
-          const isAnchor = anchorRecord ? rec.id === anchorRecord.id : rec.peakMs === anchorMs;
-          const d = isAnchor ? 0 : Math.max(0, Math.min(20, Number((anchorMs - (rec.peakMs || 0)).toFixed(2))));
-          onApplyDelay(rec.id, d);
-        }
+      if (answer) {
+        answer.channels.forEach((channel) => onApplyDelay(channel.id, channel.delayMs));
+        setChannelOverrides(Object.fromEntries(answer.channels.map(({ id, invert, gainDb }) => [id, { invert, gainDb }])));
+        setAlignStatus(
+          answer.clipped.length > 0
+            ? { ok: false, text: `Alinhado pelo motor, mas o delay não coube no DSP em: ${answer.clipped.join(', ')}. Confira essas vias antes de usar.` }
+            : { ok: true, text: 'Alinhado pelo motor: delay e polaridade de todas as vias. Confirme com uma nova medição.' }
+        );
+        return;
       }
+      const anchorMs = anchorRecord?.peakMs ?? Math.max(...visibleHistory.map((h) => h.peakMs || 0));
+      for (const rec of visibleHistory) {
+        onApplyDelay(rec.id, rec.id === anchorRecord?.id ? 0 : clampDelay(anchorMs - (rec.peakMs || 0), limits));
+      }
+      setAlignStatus({
+        ok: false,
+        text: 'O motor não respondeu. Usei só a diferença de chegada; a fase nas junções não foi conferida.'
+      });
     } finally {
       setAutoAlignBusy(false);
     }
@@ -390,7 +401,7 @@ export function UnifiedAdjustWorkbench({
     if (sc?.lowTrace && anchorRecord && sc.lowTrace.id !== anchorRecord.id) {
       const lowRow = rackRows.find((r) => r.id === sc.lowTrace!.id);
       const lowDspDelay = lowRow ? lowRow.dspDelayMs : Math.max(0, (anchorRecord.peakMs || 0) - (sc.lowTrace.peakMs || 0));
-      cumulativeDelayMs = Math.max(0, Math.min(20, Number((lowDspDelay + junctionRelativeDelayMs).toFixed(2))));
+      cumulativeDelayMs = clampDelay(lowDspDelay + junctionRelativeDelayMs, limits);
     }
     onApplyDelay(traceId, cumulativeDelayMs);
     if (extra) {
@@ -491,12 +502,18 @@ export function UnifiedAdjustWorkbench({
         </div>
       )}
 
+      {alignStatus && (
+        <div role="status" className={`uwb-api-feedback ${alignStatus.ok ? 'uwb-api-feedback--ok' : 'uwb-api-feedback--warn'}`}>
+          {alignStatus.text}
+        </div>
+      )}
+
       {/* 2. RACK MULTICANAL DO SISTEMA (TODAS AS VIAS + ÂNCORA SUB 0,00 ms + SELETOR DE JUNÇÕES) */}
       <section className="uwb-rack-card" aria-label="Rack Multicanal do DSP">
         <div className="uwb-rack-header">
           <div>
             <span className="uwb-rack-title">
-              RACK MULTICANAL DSP · {visibleHistory.length > 0 ? `${visibleHistory.length} VIAS MEDIDAS` : 'REFERÊNCIA 4 VIAS (SUB + MB + MR + TW)'}
+              RACK MULTICANAL DSP · {visibleHistory.length > 0 ? `${visibleHistory.length} VIAS MEDIDAS` : 'EXEMPLO ILUSTRATIVO, NÃO É O SEU CARRO'}
             </span>
             <span className="uwb-rack-sub">
               Subwoofer travado em <strong>0,00 ms</strong> no DSP · Todas as vias frontais atrasadas para baterem juntas no painel
@@ -580,6 +597,7 @@ export function UnifiedAdjustWorkbench({
         selectedScenarioId={activeScenarioId}
         onScenarioChange={setSelectedScenarioId}
         preCrossedOver={preCrossedOver}
+        lrDeltaMs={lrDeltaMs}
       />
     </div>
   );

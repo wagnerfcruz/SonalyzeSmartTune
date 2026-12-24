@@ -11,9 +11,24 @@ import { UnifiedAdjustWorkbench } from '../features/finetune/UnifiedAdjustWorkbe
 import type { FineTuneContext } from '../features/finetune/context';
 import type { SessionTargetCurve } from '../measurement/targetCurves';
 import type { MeasurementRecord } from '../measurement/types';
+import { CopilotPanel } from '../features/tools/CopilotPanel';
+import { EqPanel } from '../features/tools/EqPanel';
+import { RefinementPanel } from '../features/tools/RefinementPanel';
+import { EnvelopePanel } from '../features/tools/EnvelopePanel';
+import { ExportPanel } from '../features/tools/ExportPanel';
+
+/** The tools that work on the saved project and need nothing from the session's traces. */
+const PROJECT_TOOLS = {
+  envelope: { label: 'Falantes e limites', Panel: EnvelopePanel },
+  eq: { label: 'Auto-EQ', Panel: EqPanel },
+  refinement: { label: 'Refinar preset', Panel: RefinementPanel },
+  copilot: { label: 'Copiloto IA', Panel: CopilotPanel },
+  export: { label: 'Exportar DSP', Panel: ExportPanel }
+};
+type ProjectTool = keyof typeof PROJECT_TOOLS;
 
 /** The adjustment tools of the Ajustar area ('workbench' unifies Rack + REW API + FineTune Cockpit). */
-export type AdjustTool = 'workbench' | 'wizard' | 'studio' | 'time-alignment' | 'finetune';
+export type AdjustTool = 'workbench' | 'wizard' | 'studio' | 'time-alignment' | 'finetune' | ProjectTool;
 
 export function AdjustArea({
   audio,
@@ -54,6 +69,7 @@ export function AdjustArea({
   }, [openTool]);
   const [isWide, setIsWide] = useState(false);
 
+  const ProjectPanel = tool in PROJECT_TOOLS ? PROJECT_TOOLS[tool as ProjectTool].Panel : null;
   const isWorkbench = tool === 'workbench' || tool === 'finetune';
 
   return (
@@ -89,6 +105,11 @@ export function AdjustArea({
           >
             Alinhamento por par
           </Button>
+          {(Object.keys(PROJECT_TOOLS) as ProjectTool[]).map((id) => (
+            <Button key={id} onClick={() => setTool(id)} disabled={tool === id}>
+              {PROJECT_TOOLS[id].label}
+            </Button>
+          ))}
           {targetCurve && onTargetCurveChange && (
             <TargetCurveSelector value={targetCurve} onChange={onTargetCurveChange} />
           )}
@@ -118,9 +139,10 @@ export function AdjustArea({
             }}
           />
         )}
+        {ProjectPanel && <ProjectPanel />}
         <Card
           title={tool === 'studio' ? 'Estúdio automático (6 fases)' : 'Alinhamento de tempo por par'}
-          style={{ flex: 1, minWidth: 0, display: tool === 'wizard' || isWorkbench ? 'none' : undefined }}
+          style={{ flex: 1, minWidth: 0, display: tool === 'wizard' || isWorkbench || ProjectPanel ? 'none' : undefined }}
         >
           {history.length === 0 ? (
             <p className="field-hint">

@@ -31,7 +31,7 @@
 - [x] **Gráfico de Distorção padrão REW (`DistortionView.tsx` / `distortionSpec.ts`)** com modos `SPL (dB)`, `dBr` e `%`, seletor individual por alto-falante e piso de ruído esmaecido.
 - [x] **Curva-Alvo (`TargetCurve`) ponta a ponta** em `WizardPlannerInputs.cs`, `TargetStep.tsx` e `JunctionFineTune.tsx` com 7 presets (`Flat`, `EMMA / AYA`, `Harman Automotiva`, `Audiofrog`, `RAW-Cat`, `ResoNix 2026`, `Socket`).
 - [x] **Reconstrução causal de IR (2.048 amostras via Cepstrum/IFFT Radix-2) em `rewParser.ts`** para arquivos `.txt` do REW (eliminando o pulso seco de 1 amostra enquanto a ponte REST da `T24` é construída).
-- [ ] *Polimento residual para abrir a Onda 2:* atalho global `Space` hands-free com barra de telemetria gigante na captura.
+- [x] **Captura à distância (`MeasureArea.tsx`):** atalho `Space` e barra grande com canal, picos de microfone e loopback e o motivo da recusa, quando houver.
 
 ---
 
@@ -86,6 +86,16 @@ Todas as 7 entregas abaixo já estão implementadas e ativas no frontend (`Unifi
 | **Onda 2 — Bancada Unificada, Ponte REW & Auto-EQ** | Conexão REW Live (`T24`); Rack Multicanal unificado + Cockpit para **todas as junções** + Inovações #1, #2, #3, #4 e #6; Medidor `SPL / LUFS` contínuo com histórico (`T21`); Envelope operacional/ganhos (`T20`); Modal `Auto EQ` + `Auto PEQ Table` com linha `Max Gain` e `Erro RMS antes/depois` (`T22`); Exportação + conferência round-trip (`T25`); `Wavelet / Echogram` (Inovação #5). | **`T20`, `T21`, `T22`, `T24`, `T25`** |
 | **Onda 3 — Copiloto IA Multi-Provedor & Dual-Engine** | Painel lateral contextual (`Offline` / `Copiloto` / `Copiloto + Revisor` com **Claude, Gemini, ChatGPT, Kiro** via Keychain, `T27`); Comparador visual `C# vs Python` na junção do grave (`T29`); Roteiro guiado no carro para medição discriminante e 1º ensaio do midbass esquerdo com selo `Inconclusivo` (`T30`). | **`T27`, `T28`, `T29`, `T30`** |
 | **Onda 4 — Refinamento v3.x & Escuta Cega EMMA/AYA** | Fluxo guiado sobre carro já ajustado/cortado comparando `A`, `A retimado`, `B mínimo` e `B estrutural` com retorno seguro a `A` (`T23`); Ficha de escuta cega A/B EMMA/AYA registrando ataque do grave no painel, foco, altura, largura, profundidade, timbre e dinâmica (`T26`). | **`T23`, `T26`** |
+
+### Situação das Ondas 2, 3 e 4 (24/12/2026)
+
+Telas em `frontend/src/features/tools/`, conferidas no navegador contra a API real com o carro sintético:
+
+- [x] **Onda 2:** `Ajustar > Falantes e limites` (`T20`), `Analisar > Medidor MMM` (`T21`), `Ajustar > Auto-EQ` (`T22`), `Medir > Trazer direto do REW aberto` (`T24`), `Ajustar > Exportar DSP` (`T25`).
+- [x] **Onda 3:** `Ajustar > Copiloto IA` (`T27`), com `POST /api/copilot/ask` e chave no Keychain; `Analisar > Conferir motor` com C# vs Python e roteiro guiado (`T29`, `T30`). Kiro não tem conexão nativa.
+- [x] **Onda 4:** `Ajustar > Refinar preset` (`T23`) e `Analisar > Audição às cegas` (`T26`).
+
+Pendente de conferência em uso real: chave de um provedor de IA, REW aberto, microfone no app desktop, `Refinar preset` com somas de verificação medidas e medição em carro. A vista `Wavelet 2D` é um modelo de chegada, não uma medição, e aparece na tela como `Mapa de chegada (modelo)`.
 
 ---
 

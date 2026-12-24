@@ -24,7 +24,9 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend",
-        policy => policy.AllowAnyOrigin()
+        // Only the app itself: with a provider key stored, any open web page could otherwise spend it.
+        policy => policy.SetIsOriginAllowed(origin => Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri) &&
+                            uri.Host is "localhost" or "127.0.0.1" or "tauri.localhost")
                         .AllowAnyHeader()
                         .AllowAnyMethod());
 });
@@ -35,6 +37,7 @@ builder.Services.AddControllers();
 // on the first save.
 builder.Services.AddSingleton(new ProjectRepository(
     ProjectRepository.ResolveRootDirectory(builder.Configuration["Projects:Root"])));
+builder.Services.AddApiJson();
 builder.Services.AddSingleton<WizardSessionState>();
 builder.Services.AddSingleton<CopilotComparisonRegistry>();
 builder.Services.AddSingleton<ICopilotProviderRegistry>(_ => CopilotProviderRegistry.Default);
